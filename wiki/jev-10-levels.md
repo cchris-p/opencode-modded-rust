@@ -372,6 +372,10 @@ Additional constraints implied by the source:
 - `wiki/provider-side-visibility.md` — relevant if a hosted classifier is ever wired
   in, because of what leaves the machine.
 
+## Board Items
+
+- `FEAT-068` — Evaluate generic safety gating for the bash tool (levels 4 and 6).
+
 ## Open Questions
 
 - Is a hosted decision API acceptable at all under the local-first posture, or does

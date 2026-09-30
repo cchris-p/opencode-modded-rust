@@ -277,6 +277,14 @@ Talks already extracted for research: "10 Levels of Jev For Agentic Engineers" a
 - [Pi CEO Agents. Claude 1M Context. Multi-Agent Teams.](https://www.youtube.com/watch?v=TqjmTZRL31E) (`TqjmTZRL31E`)
 - [My M5 Max, Gemma 4, MLX LOCAL Stack.](https://www.youtube.com/watch?v=00Y-p62sk0s) (`00Y-p62sk0s`)
 
+### Board items
+
+Cards created from this note:
+
+- `START-033` — Design the V1 review stage from the reviewer-agent research (reviewer talk).
+- `FEAT-067` — Strengthen the plan stage and plan-file workflow (plan-skill talk).
+- `FEAT-068` — Evaluate generic safety gating for the bash tool (DELETE-the-BASH talk).
+
 ### Open questions
 
 - Which tier to acquire first? Recommended default is Tier 1 (6 videos); Tier 2 is a

@@ -1297,10 +1297,14 @@ they bound the retrieval-quality direction in `wiki/scopemux-integration-plan.md
 - The ontology/knowledge-graph talks are also surfaced in the focused section above
   regardless of their catalog category.
 
+## Board items
+
+- `SCOPE-006` — Evaluate an ontology/semantic layer as the ScopeMux vocabulary.
+
 ## Open questions
 
 - Is the ontology/semantic-layer direction something `ScopeMux` should absorb as its
-  vocabulary, or is `ScopeMux` a narrower structural-retrieval engine?
+  vocabulary, or is `ScopeMux` a narrower structural-retrieval engine? (`SCOPE-006`)
 - Which remaining knowledge-graph/GraphRAG talks are worth pulling next (see related list)?
 - Should this channel's catalog be pruned to retrieval/context/evals-only, or kept whole as an index?
 
