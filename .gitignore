@@ -27,3 +27,6 @@
 
 # Vendored native dependency (scopemux-core), fetched via scripts/fetch-scopemux-core.sh
 /third_party/
+
+# Local research transcripts (pulled via the youtube-transcript skill; not shared)
+/transcripts/

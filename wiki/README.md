@@ -19,6 +19,9 @@ The wiki contains architecture direction, version planning, and product-boundary
 - `scopemux-map-integration.md` defines the idealized `scopemux` map model: current/target state, delta views, observability and refactor nodes, incremental reconciliation, and the runtime integration phases.
 - `laya-integration.md` defines what `laya` is, its candidate integration surfaces (MCP tools or a decision-provider boundary), and the guardrails that keep runtime authority intact.
 - `jev-ultrafast-integration.md` defines what Jev UltraFast is, records that it is not planned for integration, and scopes the boundary and guardrails that would apply if a browser-automation capability were ever adopted.
+- `jev-10-levels.md` breaks down the "10 Levels of Jev" talk about using a cheap, JSON-programmable decision model inside an agent harness, folds in the companion "Self-Compact Pi Agent" harness for Level 7, and maps those patterns to candidate `scopemux-code` surfaces as a reference only.
+- `indydevdan-videos.md` indexes the IndyDevDan YouTube catalog (latest 30 uploads separated from the earlier archive) as a transcript-sourcing aid, with prioritized acquisition recommendations tied to V1 workflow surfaces and open questions.
+- `ai-engineer-videos.md` indexes and categorizes the AI Engineer YouTube channel (1199 talks), with a focused research section on ontologies and the semantic layer.
 - `agent-debugging-without-tui.md` defines the preferred non-TUI QA/debug path for agent-session runtime work.
 - `cli-surface.md` is the canonical reference for CLI task-surface and TUI launch/detach/attach behavior, and maps the owning `CLI-*` board items.
 - `advanced-coding-session-polling.md` defines the low-context waits on coding-session state, including the agreed first agent-tool slice and its follow-up cards.
