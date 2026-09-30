@@ -375,6 +375,8 @@ Additional constraints implied by the source:
 ## Board Items
 
 - `FEAT-068` — Evaluate generic safety gating for the bash tool (levels 4 and 6).
+- `RESEARCH-007` — Tracks creating/refining the remaining board items from this research
+  (self-compaction, cheap reads/files-at-scale, intent/model routing).
 
 ## Open Questions
 

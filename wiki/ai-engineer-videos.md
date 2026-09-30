@@ -1300,6 +1300,7 @@ they bound the retrieval-quality direction in `wiki/scopemux-integration-plan.md
 ## Board items
 
 - `SCOPE-006` — Evaluate an ontology/semantic layer as the ScopeMux vocabulary.
+- `RESEARCH-007` — Tracks creating/refining the remaining board items from this research index.
 
 ## Open questions
 

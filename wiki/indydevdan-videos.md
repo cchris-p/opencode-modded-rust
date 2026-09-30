@@ -284,6 +284,8 @@ Cards created from this note:
 - `START-033` — Design the V1 review stage from the reviewer-agent research (reviewer talk).
 - `FEAT-067` — Strengthen the plan stage and plan-file workflow (plan-skill talk).
 - `FEAT-068` — Evaluate generic safety gating for the bash tool (DELETE-the-BASH talk).
+- `RESEARCH-007` — Tracks creating/refining the remaining board items from this index (Tier 1
+  observability/prompt/operating-level, Tier 2 harness/eval/routing/skills/teams).
 
 ### Open questions
 
