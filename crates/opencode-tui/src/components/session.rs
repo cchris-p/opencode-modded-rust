@@ -1374,6 +1374,7 @@ fn message_sig(ctx: &MessageRenderCtx, msg: &Message, idx: usize, globals_hash: 
 
     let is_queued = is_queue_message(msg, idx, ctx.pending_assistant_idx);
     is_queued.hash(&mut h);
+    msg.acknowledged.hash(&mut h);
 
     let is_active = matches!(msg.role, MessageRole::Assistant)
         && ctx.last_assistant_idx == Some(idx)
@@ -1447,6 +1448,7 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                     ctx.show_timestamps,
                     msg.agent.as_deref(),
                     is_queued,
+                    msg.acknowledged,
                 );
             code_blocks.extend(user_code_blocks);
             append_message_lines(
@@ -2819,6 +2821,7 @@ mod tests {
                     error: None,
                     completed_at: Some(chrono::Utc::now()),
                     queued: false,
+                    acknowledged: false,
                     cost: 0.0,
                     tokens: Default::default(),
                     parts: vec![MessagePart::ToolCall {
@@ -2936,6 +2939,7 @@ mod tests {
             error: None,
             completed_at: completed.then(chrono::Utc::now),
             queued: false,
+            acknowledged: false,
             cost: 0.0,
             tokens: Default::default(),
             parts: vec![MessagePart::Text {
@@ -3517,6 +3521,7 @@ mod tests {
             error: None,
             completed_at: Some(chrono::Utc::now()),
             queued: false,
+            acknowledged: false,
             cost: 0.0,
             tokens: Default::default(),
             parts: vec![
@@ -3569,6 +3574,7 @@ mod tests {
             error: None,
             completed_at: Some(chrono::Utc::now()),
             queued: false,
+            acknowledged: false,
             cost: 0.0,
             tokens: Default::default(),
             parts: vec![MessagePart::Reasoning {

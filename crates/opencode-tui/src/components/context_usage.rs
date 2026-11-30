@@ -140,6 +140,7 @@ mod tests {
             },
             parts: Vec::new(),
             queued: false,
+            acknowledged: false,
         }
     }
 

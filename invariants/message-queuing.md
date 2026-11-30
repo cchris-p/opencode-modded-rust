@@ -234,7 +234,10 @@ The TUI and CLI behavior below is implemented; the API item is implemented throu
 6. **Queue bound and overflow:** per-session default 32 with an explicit `queue is full` rejection.
 7. **TUI queued-message rendering:** pending `QUEUED` badge plus explicit cancel; pending
    messages render above the live assistant turn until consumed, then return to transcript
-   order (updated 2026-11-11 from the original "no reorder in V1").
+   order (updated 2026-11-11 from the original "no reorder in V1"). Since 2026-11-30 (`FEAT-083`)
+   queued and previously-queued prompts also carry an acknowledgement footer (`✓ acknowledged ·
+   will be considered` while queued, `✓ acknowledged · now being considered` once a run consumes
+   it); ordinary prompts sent from idle are unchanged.
 8. **`--stream` while queued:** return queued immediately (session, message id, position); `--stream` follows once active. Implemented in `CLI-001` (`done`).
 9. **Status vocabulary:** `idle | busy | queued` with position/depth; `retry` retained.
 
