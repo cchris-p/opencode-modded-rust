@@ -4757,6 +4757,7 @@ impl App {
             cost: 0.0,
             tokens: TokenUsage::default(),
             queued,
+            acknowledged: false,
             parts: vec![ContextMessagePart::Text {
                 text: content.to_string(),
             }],
@@ -5542,6 +5543,7 @@ fn map_api_message(message: &MessageInfo) -> Message {
             cache_write: message.tokens.cache_write,
         },
         queued: message.queued,
+        acknowledged: false,
         parts,
     }
 }
@@ -6347,6 +6349,7 @@ mod tests {
             cost: 0.0,
             tokens: TokenUsage::default(),
             queued: false,
+            acknowledged: false,
             parts,
         }
     }
@@ -6369,6 +6372,7 @@ mod tests {
             cost: 0.0,
             tokens: TokenUsage::default(),
             queued: false,
+            acknowledged: false,
             parts: Vec::new(),
         }
     }
