@@ -1,72 +1,67 @@
-# Where We Left Off - 2026-11-25 22:00 EST
+# Where We Left Off - 2026-12-01 12:36 EST
 
 ## Where We Left Off
-The short recommendation list is complete. `TUI-001` merged via PR #208, then
-`BUG-074` (truncated native tool-call recovery, PR #209) and `BUG-058` (revise
-earlier `question` answers, PR #210) merged into `development`; all three cards
-are in `qa` awaiting live QA. `INFRA-003` (CI clean-clone native build guard) was
-closed as already delivered by `ci.yml`/`native-artifacts.yml` now that
-`scopemux-core` is public. `BUG-056` and `INFRA-017` remain merged and awaiting
-live QA. No `doing` cards and no live handoffs. The queue is dominated by the
-stale `qa` lane (~74 cards) and the `todo` backlog (~53 cards).
+Since the last review (2026-11-25) three merges landed on `development`:
+`TUI-002`/`TUI-003` (paste summary + `@file` styling, PR #211), `FEAT-083`
+(queued-prompt acknowledgement, PR #212, 2026-11-30), and the `BUG-076`
+context-overflow fix (HEAD `4d81540`, 2026-12-01). All are in `qa` awaiting live
+QA. The only live handoff is `H-023` (boards-workflow streamlining, status
+`ready`, created/refined 2026-11-29, nothing implemented yet). No cards are in
+`doing`. The queue is dominated by the stale `qa` lane (~77 cards) and the `todo`
+backlog (~54 cards). The decision-layer substrate (`DECISION-003`-`006`) is
+still `todo`, so `DECISION-018` (Jev board classification) remains blocked behind
+it; `FEAT-082` (board-aware ORT `bd` tool) is parallel-safe.
 
 ## Needs Human Intervention
-- Live QA for the three TUI/bug merges: `TUI-001` (context percentage fills like
-  vanilla), `BUG-074` (truncated block with complete call executes; invalid JSON
-  does not), `BUG-058` (Tab back to Q1, edit, submit uses the edit).
+Staleness/attention flags only (no explicit `attention:` reasons beyond lane age);
+do not auto-resume:
+- Recent merges awaiting live QA: `TUI-001`, `TUI-002`, `TUI-003`, `FEAT-083`,
+  `BUG-076`, plus `BUG-074`, `BUG-058`, `BUG-056`.
 - Deployment cards in `qa` (`INFRA-009/010/011/012/013/014/015`, `INFRA-017`):
   owner QA sweep; watch the first automatic `main` release→deploy run.
-- `BUG-056` (qa): live subagent `question` must show "Asked by a subagent" in the
-  parent TUI, keep the parent parked, and deliver the answer as the tool result.
-- `qa` lane overall (most cards have no activity since 2026-10-23): needs a
-  dedicated owner QA sweep or batch closeout; `bd --check-attention` lists them.
-- `hold` and `refinement` lanes have stale, human-clearance items (`BUG-035`,
-  `BUG-057`, `CLI-002`, `CLI-009`, `FEAT-036`, `FEAT-062`, `RESEARCH-002`,
-  `START-020…024`, `DECISION-001`, `EPIC-001`, `FUTURE-PROOFING-001/013`,
-  `SKILLS-002/004`, `START-029`). Their `bd` flags are staleness, not explicit
-  `attention:` reasons.
+- `qa` lane overall (~77 cards, most no activity since 2026-10-23): needs an
+  owner QA sweep or batch closeout. `bd --check-attention` lists them.
+- `hold`/`refinement` stale items (`BUG-035`, `BUG-057`, `CLI-002`, `CLI-009`,
+  `FEAT-036`, `FEAT-062`, `RESEARCH-002`, `START-020`-`024`, `DECISION-001`,
+  `EPIC-001`, `FUTURE-PROOFING-001/013`, `SKILLS-002/004`, `START-029`): flags are
+  staleness, not explicit human reasons; owner clearance required before ranking.
 
 ## Stale Handoffs
-- None live. `handoffs/` contains only `handoffs/archive/` (populated); no
-  non-archived handoff represents pending work.
-- Untracked branch note: `origin/fix/START-036-image-attachments` still exists with
-  no open PR or board card activity on it; not deleted (out of scope).
+- `H-023` (boards-workflow streamlining): `partial`/not-started -> still the best
+  next execution packet, not archive-ready. Covers `DECISION-011`, `DECISION-018`,
+  `FEAT-082`. `FEAT-082` is parallel-safe; `DECISION-018` needs the
+  `DECISION-003`-`006` substrate first.
+- No archive-ready handoffs; `handoffs/archive/` is already populated.
 
 ## Doing Review
 - No cards in `doing`.
 
 ## Recommended Order
-1. Owner QA sweep — `TUI-001`, `BUG-074`, `BUG-058`, then the deployment cards
-   and `BUG-056`; complete or archive `qa` cards that pass. (human gate)
-2. First automatic release→deploy proof — confirm the poller deploys once, reports
-   skips, and `release-retry` recovers a failed attempt. (human watch)
-3. Next agent-executable candidates when QA is not the blocker: `BUG-050`
-   (permanent-allow config write failures), `FEAT-069` (Flameox CPU profiling),
-   or a `DECISION-*` Wave 1 gate. (P2/P3, `todo`)
+1. `H-023` -> `FEAT-082` (board-aware ORT `bd` tool + card-aware claims) - the
+   live handoff's parallel-safe first slice; refined P2; read-only board surface +
+   claim binding do not need the decision engine.
+2. `DECISION-003` (engine-neutral decision boundary + registry) - P1 foundational
+   unblocker for the whole decision layer and for `DECISION-018`.
+3. `DECISION-004` -> `DECISION-005` -> `DECISION-006` (engine client, shadow log,
+   eval harness) - substrate chain gating `DECISION-018`.
+4. `DECISION-018` (Jev board-task classification, advisory) - after the substrate;
+   shadow-mode on the ~200-card holdout before any promotion past `advisory`.
+5. `BUG-050` (permanent-allow config write failures) - independent P2 bug; [quick
+   win] if you want a small standalone fix between larger items.
+6. Owner QA sweep - human gate; close out the recently merged `qa` cards.
 
 ## Best Next Step
-- Owner QA sweep across the freshly merged `qa` cards; no short-list
-  agent-executable item remains.
+- Start `H-023` with `FEAT-082` because the handoff already packages coherent
+  work, `FEAT-082` is refined and parallel-safe, and it does not wait on the
+  decision substrate. Follow with the `DECISION-003` P1 substrate chain.
 
 ## Offer
-- The short list is done. If you want, I can pick the next `todo` card
-  (`BUG-050` is the top P2 bug) and run it through `board-item-to-pr`. [awaiting
-  your OK]
+- I can execute these in order, one at a time (starting with `FEAT-082` via
+  `board-item-to-pr`) and trim this file as each is done. Proceed? [awaiting your OK]
 
-## Completed
-- 2026-11-25: `BUG-074` truncated native tool-call recovery, PR #209 merged
-  (`97a4a4b`); branch deleted; card in `qa`.
-- 2026-11-25: `BUG-058` earlier-question answer revision, PR #210 merged
-  (`5130c61`); branch deleted; card in `qa`.
-- 2026-11-25: `INFRA-003` closed as delivered by `ci.yml` + `native-artifacts.yml`
-  (public `scopemux-core`, no secret needed); documented in `AGENTS.md`.
-- 2026-11-24: `TUI-001` vanilla context/token parity, PR #208 merged (`c6ad0cc`);
-  card in `qa` awaiting live QA.
-- 2026-11-20: `INFRA-017` bounded release retry, PR #207 merged (`a059d09`);
-  card in `qa` until the next real release proves it.
-- 2026-11-18: `BUG-056` Option A implemented, PR #206 merged (`ec5c024`); card in
-  `qa` awaiting the live subagent-question check.
-- 2026-11-18: `INFRA-012` control plane live (`standards-deploy-ort-poll` on
-  `matrillobase1`); `H-019`/`H-021` archived (`e637752`).
-- 2026-11-17: `H-019` board closeout (`187dfd8`); `DECISION-002` delivered
-  `docs/decision-inventory.md` (`29633e1`).
+## Notes
+- `agent_roles.py list` shows `agent-1` held by a different live session
+  (`ses_dd07102a0ffe6scom3jcJHuBJB`, pid 2808182) than this session
+  (`ses_dcd537869ffeLQHDIsAZYz55FD`, pid 2967949); claim was refused. This is a
+  read-only review, so no write scope was duplicated, but the identity mismatch
+  is the known `STD-047` claiming-friction defect.
