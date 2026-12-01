@@ -251,6 +251,7 @@ pub async fn create_default_registry() -> ToolRegistry {
     registry.register(crate::lsp_tool::LspTool).await;
     registry.register(crate::codesearch::CodeSearchTool).await;
     registry.register(crate::plan::PlanExitTool).await;
+    registry.register(crate::boards::BoardsTool).await;
     registry.register(crate::invalid::InvalidTool).await;
 
     registry

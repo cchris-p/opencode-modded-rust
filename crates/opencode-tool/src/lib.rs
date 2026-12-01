@@ -1,5 +1,6 @@
 pub mod apply_patch;
 pub mod bash;
+pub mod boards;
 pub mod code_search_tool;
 pub mod codesearch;
 pub mod edit;
