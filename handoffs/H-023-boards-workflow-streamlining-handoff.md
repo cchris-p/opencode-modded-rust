@@ -94,21 +94,25 @@ Live in this workspace (2026-11-29):
 
 ## Next Agent Instructions
 
-**Current state:** Three cards refined and committed on `development`; nothing implemented.
-`DECISION-011` renamed/narrowed; `DECISION-018` and `FEAT-082` created. Cross-refs updated
-in `wiki/decision-layer.md` and the `DECISION-001` epic.
+**Current state:** `FEAT-082` section 1 (read-mostly `boards` tool) is merged on
+`development` (PR #213 / `b3e4761`) and its card sits in `qa`. `FEAT-082` sections
+2-3 (claim banner; lifecycle hook) and `DECISION-018` remain unimplemented.
+`DECISION-011` is narrowed to model-tier routing. Decision-layer substrate
+(`DECISION-003`-`006`) is still `todo`.
 
-**Start here:** read `boards/todo/Board-task classification gate (Jev).md` and
-`boards/todo/Board-aware ORT integration: bd tool and card-aware session claims.md`; confirm
-the substrate status of `DECISION-003`…`DECISION-006`.
+**Start here:** read `boards/qa/Board-aware ORT integration: bd tool and card-aware session claims.md`
+("Dev Notes" -> deferred) and `boards/todo/Board-task classification gate (Jev).md`;
+confirm the substrate status of `DECISION-003`-`DECISION-006`.
 
-**Verify (before implementing):**
-- `bd --list-columns todo | grep -E 'DECISION-018|FEAT-082'`
-- `git log --oneline -3` shows the refinement commit on `development`.
+**Verify (current state):**
+- `bd --status FEAT-082` -> `qa`; `bd --list-columns todo | grep -E 'DECISION-018'`
+  still lists it.
+- `git log --oneline -3` shows the PR #213 merge on `development`.
+- `cargo test -p opencode-tool boards` -> 7 boards tests pass.
 
-**Known issues:** decision-layer substrate (`DECISION-003`–`006`) is still `todo`;
-`agent_roles.py` identity mismatch needs a standards fix before lifecycle claims are
-reliable.
+**Known issues:** decision-layer substrate (`DECISION-003`-`006`) is still `todo`;
+`agent_roles.py` identity mismatch needs a standards fix (`STD-047`) before lifecycle
+claims (FEAT-082 section 3) are reliable.
 
 **Gates:** `DECISION-018` cannot pass `advisory` without the `DECISION-006` eval pack and an
 owner sign-off. No card goes to `done` without recorded QA.
