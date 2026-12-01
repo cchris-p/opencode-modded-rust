@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: "wiki/decision-layer.md"
-status: "todo"
+status: "qa"
 created: "2026-11-29"
 ---
 
@@ -137,3 +137,47 @@ already effectively owned. Identity resolution is inconsistent (
 - Standards `STD-047`, `STD-048` (agent work-claiming convention)
 - `wiki/decision-layer.md`, `wiki/workspace-intelligence.md`
 - `invariants/decision-layer.md`, `board.toml`
+
+## Dev Notes
+
+### 2026-12-01 - first slice: in-product `boards` tool
+
+Implemented section 1 (the read-mostly `bd`/boards tool) as a real built-in
+tool, wrapping the `bd` CLI so the boards plugin stays the single source of
+truth:
+
+- New `crates/opencode-tool/src/boards.rs` (`BoardsTool`, tool id `boards`),
+  registered in `create_default_registry`.
+- Read actions: `list` (by lane or `all`, validated against `board.toml`),
+  `show`, `status`, `attention`, `duplicates`, `claims`, `check_claims`.
+  `attention`/`duplicates` are surfaced verbatim and never cleared; their
+  non-zero `bd` exit (issues found) is treated as a successful read.
+- Explicit write actions only: `new` (name + optional area), `promote`,
+  `demote`, `remove`. Each requires a card id or a new-card payload and asks
+  permission. `notes`/`--edit` is intentionally not exposed because it opens an
+  interactive editor; use `bd --edit <id>` for that.
+- Unknown lanes are rejected against the active `board.toml`; lane/board
+  semantics are never re-implemented. Output is bounded to 50 KB.
+
+### Deferred (not in this slice)
+
+- **Section 2 lifecycle surfacing**: `claims`/`check_claims` now expose live
+  claims and card ownership from inside ORT (`agent_roles.py --items` is the
+  store); a richer "claim + card" session-context banner is not added yet.
+- **Section 3 session lifecycle hook** (auto claim on start / release on exit):
+  deferred behind the standards `agent_roles.py` identity fix (`STD-047`), which
+  this card's Dependencies already name as a prerequisite.
+- No decision-engine wiring yet (`DECISION-018` proposals are advisory and still
+  gated on `DECISION-003`-`006`).
+
+### Verification
+
+- `cargo check -p opencode-tool` clean.
+- `cargo test -p opencode-tool` clean (7 new `boards::tests` cover lane parsing,
+  read-only read actions, all-lane default, unknown-lane rejection, explicit-id
+  writes, write flagging, and unknown-action rejection).
+- `cargo clippy -p opencode-tool` has no warnings for `boards.rs` (remaining
+  warnings are pre-existing in other modules).
+- Integration smoke: `bd --list-columns`, `bd --view`, `bd --check-attention`,
+  `bd --claims`, and `bd --check-claims FEAT-082` all behave as the tool maps
+  them.
