@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: "wiki/decision-layer.md"
-status: "doing"
+status: "qa"
 created: "2026-11-29"
 ---
 
