@@ -181,3 +181,16 @@ truth:
 - Integration smoke: `bd --list-columns`, `bd --view`, `bd --check-attention`,
   `bd --claims`, and `bd --check-claims FEAT-082` all behave as the tool maps
   them.
+
+### 2026-12-01 - merged (PR #213), remaining scope stays open
+
+- **Merged** into `development` as PR #213 (`b3e4761`); remote and local
+  `feature/FEAT-082-board-aware-bd-tool` branches deleted.
+- This landed **section 1 only** (the read-mostly `boards` tool). Sections 2-3
+  remain open on this card and are **not** delivered by the merge:
+  - Section 2: richer "claim + card" session-context banner (read access via
+    `claims`/`check_claims` is delivered).
+  - Section 3: session lifecycle auto-claim/release on start/exit, blocked behind
+    the standards `agent_roles.py` identity fix (`STD-047`).
+- Card stays in `qa` (no QA report recorded; merge alone does not complete it).
+  Remaining sections 2-3 need a follow-up pass before this card can go `done`.

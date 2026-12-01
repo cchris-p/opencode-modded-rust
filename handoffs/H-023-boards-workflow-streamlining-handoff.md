@@ -125,3 +125,12 @@ owner sign-off. No card goes to `done` without recorded QA.
 - Cross-refs: `wiki/decision-layer.md`, `boards/refinement/System-1 decision layer (Jev-Laya) epic.md`.
 - Remaining gate: implement `FEAT-082` (parallel-safe) and, after the decision substrate,
   `DECISION-018` in shadow mode.
+
+## Completed with
+
+- 2026-12-01: `FEAT-082` **section 1** (read-mostly `boards` tool wrapping `bd`)
+  merged into `development` via PR #213 (`b3e4761`). Card left in `qa`.
+  Sections 2-3 (claim banner; lifecycle hook behind `STD-047`) remain open on the
+  card, so this handoff is still **partial**, not archive-ready.
+- Still pending in this handoff: `DECISION-018` (after the `DECISION-003`-`006`
+  substrate) and `FEAT-082` sections 2-3.
