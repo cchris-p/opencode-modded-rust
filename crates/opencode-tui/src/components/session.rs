@@ -1123,6 +1123,13 @@ impl SessionView {
         self.scroll_offset = (self.scroll_offset + step).min(max_scroll);
     }
 
+    /// Jump the transcript to the newest content and resume following so
+    /// streamed output stays pinned at the bottom.
+    pub fn scroll_to_bottom(&mut self) {
+        self.scroll_offset = self.max_scroll_offset();
+        self.follow_suspended = false;
+    }
+
     pub fn scroll_to_message(&mut self, message_id: &str) {
         if let Some(first_line) = self.message_first_line(message_id) {
             self.scroll_offset = first_line.min(self.max_scroll_offset());
@@ -3447,6 +3454,40 @@ mod tests {
         assert!(
             !row_containing(&terminal, "NEWEST-TAIL-MARKER").is_empty(),
             "follow must keep the newest content pinned at the bottom"
+        );
+    }
+
+    #[test]
+    fn scroll_to_bottom_jumps_to_max_offset_and_resumes_follow() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        let session_id = "bottom-session".to_string();
+        long_session(&session_id, &context, 80);
+
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id.clone());
+        let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
+        for _ in 0..3 {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), &prompt);
+                })
+                .expect("draw");
+        }
+
+        session.scroll_up_by(50);
+        assert!(
+            session.scroll_offset() < session.scroll_limits().1,
+            "scrolling up must move away from the bottom"
+        );
+
+        session.scroll_to_bottom();
+        assert_eq!(
+            session.scroll_offset(),
+            session.scroll_limits().1,
+            "scroll_to_bottom must land on the max offset"
         );
     }
 

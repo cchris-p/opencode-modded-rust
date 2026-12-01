@@ -2148,6 +2148,11 @@ impl App {
             CommandAction::ToggleSidebar => self.context.toggle_sidebar(),
             CommandAction::ToggleHeader => self.context.toggle_header(),
             CommandAction::ToggleScrollbar => self.context.toggle_scrollbar(),
+            CommandAction::ScrollToBottom => {
+                if let Some(sv) = self.session_view.as_mut() {
+                    sv.scroll_to_bottom();
+                }
+            }
             CommandAction::SwitchSession => {
                 self.refresh_session_list_dialog();
                 self.session_list_dialog

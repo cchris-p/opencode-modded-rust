@@ -79,6 +79,7 @@ pub enum CommandAction {
     ToggleSemanticHighlight,
     ToggleHeader,
     ToggleScrollbar,
+    ScrollToBottom,
     ToggleSidebar,
     ToggleMcp,
     ToggleTips,
@@ -505,6 +506,17 @@ impl CommandRegistry {
             keybind: None,
             suggested: false,
             action: CommandAction::ToggleScrollbar,
+        });
+
+        self.register(SlashCommand {
+            name: "/bottom".to_string(),
+            aliases: vec!["/scroll-bottom".to_string(), "/jump-bottom".to_string()],
+            title: "Scroll to Bottom".to_string(),
+            description: "Scroll the chat to the latest message".to_string(),
+            category: CommandCategory::Navigation,
+            keybind: None,
+            suggested: false,
+            action: CommandAction::ScrollToBottom,
         });
 
         self.register(SlashCommand {
