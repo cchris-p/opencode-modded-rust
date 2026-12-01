@@ -336,45 +336,6 @@ pub async fn refresh_models_dev_cache() -> bool {
     registry.refresh(true).await
 }
 
-pub fn default_model_limits() -> (u64, u64) {
-    (4096, 128000)
-}
-
-pub fn get_model_context_limit(model_id: &str) -> u64 {
-    let lower = model_id.to_lowercase();
-
-    if lower.contains("gpt-4") || lower.contains("gpt-4") {
-        if lower.contains("32k") {
-            return 32768;
-        }
-        if lower.contains("128k") || lower.contains("turbo") {
-            return 128000;
-        }
-        return 8192;
-    }
-
-    if lower.contains("claude-3") || lower.contains("claude-3") {
-        return 200000;
-    }
-
-    if lower.contains("claude-2") {
-        return 100000;
-    }
-
-    if lower.contains("gemini") {
-        if lower.contains("pro") || lower.contains("ultra") {
-            return 1000000;
-        }
-        return 32000;
-    }
-
-    if lower.contains("llama") {
-        return 128000;
-    }
-
-    128000
-}
-
 pub fn supports_vision(model_id: &str) -> bool {
     let lower = model_id.to_lowercase();
 

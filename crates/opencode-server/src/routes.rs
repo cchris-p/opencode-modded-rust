@@ -3761,6 +3761,10 @@ async fn run_child_task(
     promoted: Arc<AtomicBool>,
 ) {
     let outcome = tokio::select! {
+        // Prefer cancellation deterministically: if the token is already
+        // cancelled, the child must not run (and must not inject a result into
+        // the parent) even if the prompt future would fail or finish quickly.
+        biased;
         _ = abort.cancelled() => {
             TASK_RUNS.lock().await.remove(&child_id);
             return;

@@ -2356,6 +2356,13 @@ fn model_to_bootstrap(id: &str, model: &opencode_config::ModelConfig) -> Bootstr
             }
         }),
         options: (!options.is_empty()).then_some(options),
+        limit: model
+            .limit
+            .as_ref()
+            .map(|limit| opencode_provider::bootstrap::ConfigModelLimit {
+                context: limit.context,
+                output: limit.output,
+            }),
         variants,
         ..Default::default()
     }

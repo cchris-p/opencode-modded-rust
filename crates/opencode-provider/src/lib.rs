@@ -58,8 +58,8 @@ pub use transform::{
 };
 
 pub use models::{
-    cache_mtime_is_fresh, ensure_models_dev_cache, get_model_context_limit,
-    refresh_models_dev_cache, supports_function_calling, supports_vision, ModelCost,
-    ModelInfo as ModelsDevInfo, ModelLimit, ModelModalities, ModelsData, ModelsRegistry,
-    ProviderInfo as ModelsProviderInfo, MODELS_DEV_TTL, MODELS_DEV_URL,
+    cache_mtime_is_fresh, ensure_models_dev_cache, refresh_models_dev_cache,
+    supports_function_calling, supports_vision, ModelCost, ModelInfo as ModelsDevInfo, ModelLimit,
+    ModelModalities, ModelsData, ModelsRegistry, ProviderInfo as ModelsProviderInfo,
+    MODELS_DEV_TTL, MODELS_DEV_URL,
 };
