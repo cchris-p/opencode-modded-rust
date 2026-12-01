@@ -1,22 +1,22 @@
-# Where We Left Off - 2026-12-01 12:36 EST
+# Where We Left Off - 2026-12-01 12:49 EST
 
 ## Where We Left Off
-Since the last review (2026-11-25) three merges landed on `development`:
-`TUI-002`/`TUI-003` (paste summary + `@file` styling, PR #211), `FEAT-083`
-(queued-prompt acknowledgement, PR #212, 2026-11-30), and the `BUG-076`
-context-overflow fix (HEAD `4d81540`, 2026-12-01). All are in `qa` awaiting live
-QA. The only live handoff is `H-023` (boards-workflow streamlining, status
-`ready`, created/refined 2026-11-29, nothing implemented yet). No cards are in
-`doing`. The queue is dominated by the stale `qa` lane (~77 cards) and the `todo`
-backlog (~54 cards). The decision-layer substrate (`DECISION-003`-`006`) is
-still `todo`, so `DECISION-018` (Jev board classification) remains blocked behind
-it; `FEAT-082` (board-aware ORT `bd` tool) is parallel-safe.
+Since the 2026-11-25 review, `TUI-002`/`TUI-003` (PR #211), `FEAT-083` (PR #212),
+and `BUG-076` (HEAD `4d81540`) landed and are in `qa`. This pass executed the
+top recommendation: **`FEAT-082`** (board-aware ORT integration) is implemented
+through its first slice and open as **PR #213** on
+`feature/FEAT-082-board-aware-bd-tool`, card in `qa` awaiting QA. The only live
+handoff is `H-023` (`ready`), which now has its parallel-safe `FEAT-082` slice
+done, with `DECISION-018` still blocked behind the `DECISION-003`-`006`
+substrate. No cards are in `doing`. The queue is dominated by the stale `qa`
+lane (~77 cards) and the `todo` backlog (~53 cards).
 
 ## Needs Human Intervention
 Staleness/attention flags only (no explicit `attention:` reasons beyond lane age);
 do not auto-resume:
-- Recent merges awaiting live QA: `TUI-001`, `TUI-002`, `TUI-003`, `FEAT-083`,
-  `BUG-076`, plus `BUG-074`, `BUG-058`, `BUG-056`.
+- QA for PR #213 (`FEAT-082` boards tool) plus recent merges awaiting live QA:
+  `TUI-001`, `TUI-002`, `TUI-003`, `FEAT-083`, `BUG-076`, `BUG-074`, `BUG-058`,
+  `BUG-056`.
 - Deployment cards in `qa` (`INFRA-009/010/011/012/013/014/015`, `INFRA-017`):
   owner QA sweep; watch the first automatic `main` release→deploy run.
 - `qa` lane overall (~77 cards, most no activity since 2026-10-23): needs an
@@ -27,41 +27,41 @@ do not auto-resume:
   staleness, not explicit human reasons; owner clearance required before ranking.
 
 ## Stale Handoffs
-- `H-023` (boards-workflow streamlining): `partial`/not-started -> still the best
-  next execution packet, not archive-ready. Covers `DECISION-011`, `DECISION-018`,
-  `FEAT-082`. `FEAT-082` is parallel-safe; `DECISION-018` needs the
-  `DECISION-003`-`006` substrate first.
-- No archive-ready handoffs; `handoffs/archive/` is already populated.
+- `H-023` (boards-workflow streamlining): `partial` -> `FEAT-082` first slice now
+  delivered (PR #213). Remaining: `DECISION-018` (needs substrate) and the
+  deferred `FEAT-082` sections 2-3 (claim banner, lifecycle hook behind `STD-047`).
+  Not archive-ready.
 
 ## Doing Review
-- No cards in `doing`.
+- No cards in `doing` (FEAT-082 moved to `qa`).
 
 ## Recommended Order
-1. `H-023` -> `FEAT-082` (board-aware ORT `bd` tool + card-aware claims) - the
-   live handoff's parallel-safe first slice; refined P2; read-only board surface +
-   claim binding do not need the decision engine.
-2. `DECISION-003` (engine-neutral decision boundary + registry) - P1 foundational
+1. `DECISION-003` (engine-neutral decision boundary + registry) - P1 foundational
    unblocker for the whole decision layer and for `DECISION-018`.
-3. `DECISION-004` -> `DECISION-005` -> `DECISION-006` (engine client, shadow log,
+2. `DECISION-004` -> `DECISION-005` -> `DECISION-006` (engine client, shadow log,
    eval harness) - substrate chain gating `DECISION-018`.
-4. `DECISION-018` (Jev board-task classification, advisory) - after the substrate;
+3. `DECISION-018` (Jev board-task classification, advisory) - after the substrate;
    shadow-mode on the ~200-card holdout before any promotion past `advisory`.
-5. `BUG-050` (permanent-allow config write failures) - independent P2 bug; [quick
+4. `BUG-050` (permanent-allow config write failures) - independent P2 bug; [quick
    win] if you want a small standalone fix between larger items.
-6. Owner QA sweep - human gate; close out the recently merged `qa` cards.
+5. Owner QA sweep - human gate; close out the recently merged `qa` cards,
+   including PR #213.
 
 ## Best Next Step
-- Start `H-023` with `FEAT-082` because the handoff already packages coherent
-  work, `FEAT-082` is refined and parallel-safe, and it does not wait on the
-  decision substrate. Follow with the `DECISION-003` P1 substrate chain.
+- Start `DECISION-003` because it is the P1 substrate unblocker that releases the
+  whole decision-layer chain (including the deferred `DECISION-018` half of
+  `H-023`). QA of PR #213 is a human gate in parallel.
 
 ## Offer
-- I can execute these in order, one at a time (starting with `FEAT-082` via
-  `board-item-to-pr`) and trim this file as each is done. Proceed? [awaiting your OK]
+- I can take `DECISION-003` next via `board-item-to-pr` and keep trimming this
+  file as each step completes. Proceed? [awaiting your OK]
+
+## Completed
+- 2026-12-01: `FEAT-082` first slice (read-mostly `boards` tool wrapping `bd`),
+  PR #213 open; card in `qa`. Deferred: claim banner + lifecycle hook (STD-047).
 
 ## Notes
-- `agent_roles.py list` shows `agent-1` held by a different live session
+- `agent_roles.py list` showed `agent-1` held by a different live session
   (`ses_dd07102a0ffe6scom3jcJHuBJB`, pid 2808182) than this session
-  (`ses_dcd537869ffeLQHDIsAZYz55FD`, pid 2967949); claim was refused. This is a
-  read-only review, so no write scope was duplicated, but the identity mismatch
-  is the known `STD-047` claiming-friction defect.
+  (`ses_dcd537869ffeLQHDIsAZYz55FD`, pid 2967949); this session claimed the free
+  `agent-2` slot with scope `FEAT-082`. Known `STD-047` identity mismatch.
