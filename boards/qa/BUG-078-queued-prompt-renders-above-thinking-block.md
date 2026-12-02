@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/message-queuing.md"
-status: "doing"
+status: "qa"
 created: "2026-12-02"
 ---
 
