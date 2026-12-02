@@ -7,7 +7,7 @@ area: "BUG"
 spec: "invariants/coding-session-behavior.md"
 status: "qa"
 created: "2026-09-30"
-updated: "2026-11-18"
+updated: "2026-12-02"
 ---
 
 # Session continues instead of stopping when the question tool is presented to the user
@@ -284,3 +284,16 @@ answer reaches the subagent as the tool result.
 - Branch `feature/BUG-056-subagent-question-suspend` deleted remotely and locally; the
   temporary worktree was removed and `origin` pruned.
 - Card stays in `qa`. Remaining gate is the live subagent-question check listed above.
+
+## Recheck — 2026-12-02
+
+- Re-verified the ask path on `development`: main and child runners both install
+  `question_callback_for`, the prompt loop awaits tool execution before another
+  model step, and the TUI captures input while the prompt is open. The suspend
+  contract is present in code. Details:
+  `work-logs/2026-12-02-question-pause-investigation.md`.
+- Caveat: the fix (`ec5c024`) is **not on `main`** (main is 66 commits behind
+  `development`), so a stable/fleet release build still shows the old
+  non-pausing behavior until the next `development -> main` release.
+- Remaining gates unchanged: live subagent-question check and the missing
+  "no second provider step" regression test.
