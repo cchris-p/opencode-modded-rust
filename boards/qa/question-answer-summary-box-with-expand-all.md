@@ -200,3 +200,7 @@ Consequences:
 - `cargo test -p opencode-tui` — 256 passed, 0 failed (includes the new question-render tests).
 - `cargo clippy -p opencode-tui --all-targets` — no errors; only pre-existing warnings.
 - Manual TUI check not performed in this pass.
+## Merge closeout (2026-12-02)
+
+- PR #214 merges into `development`; feature branch deleted after merge. Card stays in `qa`
+  pending a recorded QA report / live TUI verification.
