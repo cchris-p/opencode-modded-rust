@@ -204,3 +204,12 @@ Consequences:
 
 - PR #214 merges into `development`; feature branch deleted after merge. Card stays in `qa`
   pending a recorded QA report / live TUI verification.
+
+## Next Agent Instructions
+
+**Current state:** FEAT-085 implemented and merged into `development` via PR #214 (`c5fce00`). Card is in `qa`; no live TUI QA report is recorded yet.
+**Start here:** `boards/qa/question-answer-summary-box-with-expand-all.md`, then `crates/opencode-tui/src/components/session_tool.rs` (`render_question_block`, `parse_question_answers`).
+**Verify:** `cargo test -p opencode-tui`, then `ort-build && ort`; trigger a two-question request, submit it, confirm the summary box appears and `Expand all questions` shows the unchosen options.
+**Known issues:** compact/expanded answer extraction splits multi-select answers on the literal `, `; labels containing that separator would be split. The box is currently hidden behind the separate `show_tool_calls` toggle when tool calls are fully collapsed.
+**Gates:** record live QA evidence; then promote to `done`.
+**Do not:** merge into or push `main`.
