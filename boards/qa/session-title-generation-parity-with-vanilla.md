@@ -7,7 +7,7 @@ area: "FEAT"
 spec: ""
 status: "qa"
 created: "2026-11-11"
-updated: "2026-11-11"
+updated: "2026-12-02"
 ---
 
 # Session title generation parity with vanilla OpenCode
@@ -146,3 +146,29 @@ Merge:
 - Reference behavior is from the pinned `dev` commit `f54ce313b99a6661d7758ad042f7a6e05c8e0972`.
 - The `title` agent is hidden/internal, so changing its mode should not add a picker entry.
 - Keep the existing durable-write and retry guards; the change is what supplies the title content, not when it is persisted.
+
+## QA follow-up - 2026-12-02 (auto-naming still non-functional)
+
+The failure reproduced on a fresh dev build as well as the installed stable artifact, so it was a code defect, not a stale deploy. Reproduced with an isolated `serve` + `POST /session/{id}/prompt` on `opencode-go/deepseek-v4.1-flash` (a reasoning model).
+
+Root causes:
+
+1. The title request was non-streaming with `max_tokens: 100`. Reasoning models spend that budget on hidden `reasoning_content` and return empty visible `content` (`finish_reason=length`), so generation returned `None` and the placeholder stayed. Direct gateway evidence: `max_tokens=100` produced empty content; `max_tokens>=200` produced a title.
+2. The OpenCode Go gateway rate-limited (429) non-streaming title requests while the streaming main request succeeded. Vanilla streams title generation (`llm.stream`).
+3. `merge_session_snapshot` deliberately never adopted `snapshot.title` ("shared session stays authoritative for identity and title"), so even a successfully generated title was discarded before it reached shared state or storage.
+
+Fixes:
+
+- `generate_session_title_llm` now streams the request (`chat_stream` + accumulate `TextDelta`) like vanilla and uses `min(model.max_output_tokens, SESSION_TITLE_MAX_OUTPUT_TOKENS = 4096)` instead of `100`. This leaves room for reasoning plus the short title while staying under a provider gateway's per-request output meter (OpenCode Go returned 429 for a `32000` request that the same shape at `4096` accepted).
+- `merge_session_snapshot` now adopts a non-default snapshot title while the shared title is still the default placeholder; a non-default shared title (an already-applied generated title or a user rename that landed mid-run) still wins.
+- Tests added for streaming title requests, the output budget, and merge adoption vs user-rename preservation.
+
+Verification:
+
+- `cargo test -p opencode-session --lib`: 192 passed (16 title tests).
+- `cargo test -p opencode-server --lib merge_session_snapshot`: 8 passed.
+- E2E: isolated `serve` + prompt on `opencode-go/deepseek-v4.1-flash` produced title `Flaky Login Test Failure Investigation` in both `GET /session/{id}` and the SQLite `sessions.title`.
+
+Deploy note: `ort` resolves `~/.local/share/ort/bin/current` first, so a dev build is not used unless `OPENCODE_RUST_USE_CHECKOUT=1 ort` or after a stable release. The 2026-11-16 stable artifact predates this fix.
+
+Disposition: fix implemented and verified on the dev binary; card remains in `qa` pending owner verification.

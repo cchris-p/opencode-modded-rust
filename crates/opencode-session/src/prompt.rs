@@ -4076,6 +4076,15 @@ fn clean_session_title(text: &str) -> Option<String> {
     Some(truncate_session_title(title))
 }
 
+/// Upper bound on the title-generation output budget.
+///
+/// This must be large enough for a reasoning model to finish its hidden
+/// reasoning and still emit the short visible title, but not so large that a
+/// provider gateway treats the request as an over-quota burst. Some gateways
+/// (for example OpenCode Go) reject very large `max_tokens` values with a 429
+/// while the same request at a few thousand tokens succeeds.
+const SESSION_TITLE_MAX_OUTPUT_TOKENS: u64 = 4096;
+
 /// Generate a session title with the vanilla title-agent prompt and model
 /// priority (agent/utility model when the caller supplied one, otherwise the
 /// session model). Returns `None` on failure or when the model only echoes the
@@ -4088,6 +4097,18 @@ pub async fn generate_session_title_llm(
 ) -> Option<String> {
     let mut provider_options = std::collections::HashMap::new();
     opencode_provider::inject_session_headers(&mut provider_options, provider.id(), session_id);
+
+    // Vanilla does not cap title generation at a tiny fixed budget: reasoning
+    // models spend output tokens on hidden reasoning before emitting the visible
+    // title, so a 100-token cap can end the turn with empty content and leave the
+    // session on its placeholder. Use the model's advertised limit, bounded so a
+    // provider gateway with per-request output meters does not reject the call.
+    let title_max_tokens = provider
+        .get_model(model_id)
+        .map(|model| model.max_output_tokens)
+        .filter(|limit| *limit > 0)
+        .unwrap_or(SESSION_TITLE_MAX_OUTPUT_TOKENS)
+        .min(SESSION_TITLE_MAX_OUTPUT_TOKENS);
 
     let request = ChatRequest {
         model: model_id.to_string(),
@@ -4107,10 +4128,10 @@ pub async fn generate_session_title_llm(
         ],
         tools: None,
         system: Some(opencode_core::SESSION_TITLE_PROMPT.to_string()),
-        max_tokens: Some(100),
+        max_tokens: Some(title_max_tokens),
         temperature: Some(0.5),
         top_p: None,
-        stream: None,
+        stream: Some(true),
         provider_options: if provider_options.is_empty() {
             None
         } else {
@@ -4125,33 +4146,36 @@ pub async fn generate_session_title_llm(
         backoff_factor: 2,
         ..Default::default()
     };
-    let response = opencode_provider::with_retry(&retry_config, || {
+    let stream_result = opencode_provider::with_retry(&retry_config, || {
         let provider = provider.clone();
         let request = request.clone();
-        async move { provider.chat(request).await }
+        async move { provider.chat_stream(request).await }
     })
     .await;
 
-    let response = match response {
-        Ok(response) => response,
+    let mut stream = match stream_result {
+        Ok(stream) => stream,
         Err(error) => {
             tracing::warn!(error = %error, "Failed to generate title via LLM; keeping default title");
             return None;
         }
     };
 
-    let text = response
-        .choices
-        .first()
-        .map(|choice| match &choice.message.content {
-            Content::Text(text) => text.clone(),
-            Content::Parts(parts) => parts
-                .iter()
-                .filter_map(|part| part.text.clone())
-                .collect::<Vec<_>>()
-                .join(""),
-        })
-        .unwrap_or_default();
+    // Stream like vanilla (`llm.stream`) instead of issuing a non-streaming
+    // completion: some gateways (for example OpenCode Go) rate-limit
+    // non-streaming requests far more aggressively, and a reasoning model only
+    // emits the visible title after its reasoning deltas finish.
+    let mut text = String::new();
+    while let Some(event) = stream.next().await {
+        match event {
+            Ok(StreamEvent::TextDelta(delta)) => text.push_str(&delta),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(error = %error, "Failed to generate title via LLM; keeping default title");
+                return None;
+            }
+        }
+    }
 
     let cleaned = clean_session_title(&text)?;
 
@@ -4493,6 +4517,14 @@ mod tests {
         }
 
         async fn chat_stream(&self, _request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            if let Some(text) = &self.chat_text {
+                let events = vec![StreamEvent::TextDelta(text.clone())];
+                return Ok(Box::pin(stream::iter(
+                    events
+                        .into_iter()
+                        .map(Result::<StreamEvent, ProviderError>::Ok),
+                )));
+            }
             Ok(Box::pin(stream::iter(
                 self.events
                     .clone()
@@ -4579,8 +4611,14 @@ mod tests {
             })
         }
 
-        async fn chat_stream(&self, _request: ChatRequest) -> Result<StreamResult, ProviderError> {
-            Ok(Box::pin(stream::empty()))
+        async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            *self.captured.lock().unwrap() = request.provider_options;
+            let events = vec![StreamEvent::TextDelta("Go title".to_string())];
+            Ok(Box::pin(stream::iter(
+                events
+                    .into_iter()
+                    .map(Result::<StreamEvent, ProviderError>::Ok),
+            )))
         }
     }
 
@@ -4610,6 +4648,126 @@ mod tests {
             options["headers"]["x-opencode-session"],
             serde_json::json!("ses_abc")
         );
+    }
+
+    struct TitleBudgetProvider {
+        model: ModelInfo,
+        captured_max_tokens: Arc<StdMutex<Option<u64>>>,
+        reasoning_tokens: u64,
+    }
+
+    #[async_trait]
+    impl Provider for TitleBudgetProvider {
+        fn id(&self) -> &str {
+            "mock"
+        }
+
+        fn name(&self) -> &str {
+            "Mock"
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![self.model.clone()]
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            (self.model.id == id).then_some(&self.model)
+        }
+
+        async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ProviderError> {
+            *self.captured_max_tokens.lock().unwrap() = request.max_tokens;
+            let budget = request.max_tokens.unwrap_or(0);
+            // Emulate a reasoning model: too small a visible budget is spent
+            // entirely on hidden reasoning and produces no title text.
+            let answered = budget > self.reasoning_tokens;
+            Ok(ChatResponse {
+                id: "chat_mock".to_string(),
+                model: self.model.id.clone(),
+                choices: vec![opencode_provider::Choice {
+                    index: 0,
+                    message: Message {
+                        role: Role::Assistant,
+                        content: Content::Text(if answered {
+                            "Flaky login test investigation".to_string()
+                        } else {
+                            String::new()
+                        }),
+                        cache_control: None,
+                        provider_options: None,
+                    },
+                    finish_reason: Some(if answered { "stop" } else { "length" }.to_string()),
+                }],
+                usage: None,
+            })
+        }
+
+        async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            *self.captured_max_tokens.lock().unwrap() = request.max_tokens;
+            let budget = request.max_tokens.unwrap_or(0);
+            // Emulate a reasoning model: too small a visible budget is spent
+            // entirely on hidden reasoning and produces no title text.
+            let answered = budget > self.reasoning_tokens;
+            let events = if answered {
+                vec![StreamEvent::TextDelta(
+                    "Flaky login test investigation".to_string(),
+                )]
+            } else {
+                Vec::new()
+            };
+            Ok(Box::pin(stream::iter(
+                events
+                    .into_iter()
+                    .map(Result::<StreamEvent, ProviderError>::Ok),
+            )))
+        }
+    }
+
+    #[tokio::test]
+    async fn title_request_uses_model_output_budget_not_a_tiny_cap() {
+        let captured = Arc::new(StdMutex::new(None));
+        let mut model = title_test_provider_model();
+        model.max_output_tokens = 384_000;
+        let provider: Arc<dyn Provider> = Arc::new(TitleBudgetProvider {
+            model,
+            captured_max_tokens: captured.clone(),
+            reasoning_tokens: 300,
+        });
+
+        let title = generate_session_title_llm(
+            "Investigate flaky login tests",
+            provider,
+            "test-model",
+            "ses_budget",
+        )
+        .await;
+
+        assert_eq!(title.as_deref(), Some("Flaky login test investigation"));
+        assert_eq!(
+            *captured.lock().unwrap(),
+            Some(SESSION_TITLE_MAX_OUTPUT_TOKENS)
+        );
+    }
+
+    #[tokio::test]
+    async fn title_request_respects_smaller_model_output_limit() {
+        let captured = Arc::new(StdMutex::new(None));
+        let mut model = title_test_provider_model();
+        model.max_output_tokens = 1024;
+        let provider: Arc<dyn Provider> = Arc::new(TitleBudgetProvider {
+            model,
+            captured_max_tokens: captured.clone(),
+            reasoning_tokens: 300,
+        });
+
+        let _ = generate_session_title_llm(
+            "Investigate flaky login tests",
+            provider,
+            "test-model",
+            "ses_budget_small",
+        )
+        .await;
+
+        assert_eq!(*captured.lock().unwrap(), Some(1024));
     }
 
     #[tokio::test]
@@ -6187,7 +6345,12 @@ mod tests {
             ))
         }
 
-        async fn chat_stream(&self, _request: ChatRequest) -> Result<StreamResult, ProviderError> {
+        async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            // Automatic title generation is an auxiliary call; it must not
+            // consume a scripted reply from this sequenced provider.
+            if request.system.as_deref() == Some(opencode_core::SESSION_TITLE_PROMPT) {
+                return Ok(Box::pin(stream::empty()));
+            }
             Ok(Box::pin(stream::iter(
                 self.reply_stream()
                     .into_iter()
