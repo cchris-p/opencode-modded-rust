@@ -747,9 +747,10 @@ impl SessionView {
             animations_enabled,
             session_active,
         };
-        // Pending queue rows render above the live assistant turn; ingested
-        // messages keep their normal transcript order.
-        let order = render_order(messages, pending_assistant_idx);
+        // Queued messages keep their natural transcript order (below the live
+        // assistant turn, including its thinking block) and rely on the
+        // explicit `queued` marker for the QUEUED badge.
+        let order = render_order(messages);
 
         // Revert card: rendered only when its inputs change, otherwise reused.
         if revert_info.is_none() {
@@ -1142,8 +1143,7 @@ impl SessionView {
     fn message_first_line(&self, message_id: &str) -> Option<usize> {
         let session_ctx = self.context.session.read();
         let messages = session_ctx.messages.get(&self.session_id)?;
-        let pending_assistant_idx = compute_pending_assistant_idx(messages);
-        let order = render_order(messages, pending_assistant_idx);
+        let order = render_order(messages);
         let pos = order
             .iter()
             .position(|&idx| messages[idx].id == message_id)?;
@@ -1204,37 +1204,13 @@ fn is_queue_message(msg: &Message, idx: usize, pending_assistant_idx: Option<usi
         && (msg.queued || pending_assistant_idx.is_some_and(|pending| idx > pending))
 }
 
-/// Render order for the transcript. Queued user messages are lifted above the
-/// live assistant turn (the "build text") so the pending queue is visibly not
-/// part of the conversation, then the live assistant renders last. Once the
-/// server consumes a queued prompt it clears `queued`, and ordering returns to
-/// the normal transcript order automatically.
-fn render_order(messages: &[Message], pending_assistant_idx: Option<usize>) -> Vec<usize> {
-    let queued: Vec<usize> = messages
-        .iter()
-        .enumerate()
-        .filter(|(idx, msg)| is_queue_message(msg, *idx, pending_assistant_idx))
-        .map(|(idx, _)| idx)
-        .collect();
-    if queued.is_empty() {
-        return (0..messages.len()).collect();
-    }
-
-    let anchor = messages
-        .iter()
-        .rposition(|m| matches!(m.role, MessageRole::Assistant));
-    let mut order = Vec::with_capacity(messages.len());
-    for idx in 0..messages.len() {
-        if Some(idx) == anchor || queued.contains(&idx) {
-            continue;
-        }
-        order.push(idx);
-    }
-    order.extend(queued);
-    if let Some(anchor) = anchor {
-        order.push(anchor);
-    }
-    order
+/// Render order for the transcript. Queued user messages keep their natural
+/// transcript position, below the live assistant turn (including its thinking
+/// block), and rely on the explicit `queued` marker for the QUEUED badge and
+/// the acknowledgement footer. Vanilla renders queued messages in place rather
+/// than lifting them above the live turn, so this preserves parity.
+fn render_order(messages: &[Message]) -> Vec<usize> {
+    (0..messages.len()).collect()
 }
 
 fn ordered_spacing(messages: &[Message], order: &[usize], pos: usize) -> usize {
@@ -3120,7 +3096,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_messages_render_above_the_live_assistant_turn() {
+    fn queued_messages_render_below_the_live_assistant_turn() {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
 
@@ -3160,13 +3136,14 @@ mod tests {
         assert!(!queue_one.is_empty(), "queued message must be visible");
         assert!(!queue_two.is_empty(), "queued message must be visible");
         assert!(!build.is_empty(), "live assistant turn must be visible");
+        let build_bottom = *build.iter().max().expect("live turn rows");
         assert!(
-            queue_one.iter().all(|row| *row < build[0]),
-            "queue row {queue_one:?} must render above the live turn {build:?}"
+            queue_one.iter().all(|row| *row > build_bottom),
+            "queue row {queue_one:?} must render below the live turn {build:?}"
         );
         assert!(
-            queue_two.iter().all(|row| *row < build[0]),
-            "queue row {queue_two:?} must render above the live turn {build:?}"
+            queue_two.iter().all(|row| *row > build_bottom),
+            "queue row {queue_two:?} must render below the live turn {build:?}"
         );
         assert!(
             !row_containing(&terminal, "QUEUED").is_empty(),
@@ -3175,7 +3152,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_message_stays_above_a_finalized_tool_call_turn() {
+    fn queued_message_stays_below_a_finalized_tool_call_turn() {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
 
@@ -3226,12 +3203,67 @@ mod tests {
         let build_rows = row_containing(&terminal, "BUILD-STEP");
         assert!(!queue_rows.is_empty() && !build_rows.is_empty());
         assert!(
-            queue_rows[0] < build_rows[0],
-            "queue row {queue_rows:?} must render above the live tool-call turn {build_rows:?}"
+            queue_rows[0] > *build_rows.iter().max().expect("live turn rows"),
+            "queue row {queue_rows:?} must render below the live tool-call turn {build_rows:?}"
         );
         assert!(
             !row_containing(&terminal, "QUEUED").is_empty(),
             "a queued message during a tool call must keep the QUEUED badge"
+        );
+    }
+
+    #[test]
+    fn queued_message_renders_below_a_live_thinking_block() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        *context.show_thinking.write() = true;
+        let session_id = "queued-thinking".to_string();
+        context
+            .session
+            .write()
+            .set_status(&session_id, SessionStatus::Running);
+
+        let mut assistant = message("a1", MessageRole::Assistant, "", false);
+        assistant.parts = vec![MessagePart::Reasoning {
+            text: "THINKING-BEFORE-QUEUE".to_string(),
+        }];
+
+        let mut queued = message("q1", MessageRole::User, "QUEUE-DURING-THINKING", true);
+        queued.queued = true;
+
+        context.session.write().set_messages(
+            &session_id,
+            vec![
+                message("u1", MessageRole::User, "start prompt", true),
+                assistant,
+                queued,
+            ],
+        );
+
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id);
+        let mut terminal = Terminal::new(TestBackend::new(80, 40)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                session.render(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+
+        let thinking_rows = row_containing(&terminal, "THINKING-BEFORE-QUEUE");
+        let queued_rows = row_containing(&terminal, "QUEUE-DURING-THINKING");
+        assert!(!thinking_rows.is_empty(), "thinking block must be visible");
+        assert!(!queued_rows.is_empty(), "queued message must be visible");
+        assert!(
+            thinking_rows
+                .iter()
+                .all(|row| *row < *queued_rows.iter().min().expect("queued rows")),
+            "queued row {queued_rows:?} must render below the thinking block {thinking_rows:?}"
+        );
+        assert!(
+            !row_containing(&terminal, "QUEUED").is_empty(),
+            "a queued message below the thinking block must keep the QUEUED badge"
         );
     }
 
