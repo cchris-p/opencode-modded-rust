@@ -37,6 +37,12 @@ pub struct Message {
     /// assistant position when this marker is unavailable.
     #[serde(default)]
     pub queued: bool,
+    /// Set once a previously queued user message is consumed by a run. Only
+    /// meaningful for messages that were observed `queued` in this view; the
+    /// transcript shows an acknowledgement footer so the user can tell a queued
+    /// message was actually ingested and is being considered.
+    #[serde(default)]
+    pub acknowledged: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -187,6 +193,49 @@ impl SessionContext {
     }
 
     pub fn set_messages(&mut self, session_id: &str, messages: Vec<Message>) {
+        // Carry the queued -> acknowledged transition across snapshots. A message
+        // observed `queued` earlier and now no longer queued has just been
+        // consumed by a run, so mark it acknowledged (and keep that state sticky
+        // for the life of the in-memory session).
+        let prior: Vec<Message> = self.messages.get(session_id).cloned().unwrap_or_default();
+        let prior_by_id: HashMap<String, (bool, bool)> = prior
+            .iter()
+            .map(|m| (m.id.clone(), (m.queued, m.acknowledged)))
+            .collect();
+        // An optimistic queued submission uses a local id until the server
+        // snapshot replaces it. When the server message arrives already
+        // consumed (the turn ended before the first sync), reconcile by content
+        // so the acknowledgement is not lost.
+        let server_ids: std::collections::HashSet<&str> =
+            messages.iter().map(|m| m.id.as_str()).collect();
+        let mut pending_optimistic: Vec<(String, bool)> = prior
+            .iter()
+            .filter(|m| {
+                m.id.starts_with("local_user_") && m.queued && !server_ids.contains(m.id.as_str())
+            })
+            .map(|m| (m.content.clone(), m.acknowledged))
+            .collect();
+        let messages = messages
+            .into_iter()
+            .map(|mut message| {
+                if let Some((was_queued, was_acknowledged)) = prior_by_id.get(&message.id) {
+                    if message.queued {
+                        message.acknowledged = false;
+                    } else if *was_queued || *was_acknowledged {
+                        message.acknowledged = true;
+                    }
+                } else if !message.queued && matches!(message.role, MessageRole::User) {
+                    if let Some(pos) = pending_optimistic
+                        .iter()
+                        .position(|(content, _)| content == &message.content)
+                    {
+                        message.acknowledged = true;
+                        pending_optimistic.remove(pos);
+                    }
+                }
+                message
+            })
+            .collect();
         self.messages.insert(session_id.to_string(), messages);
     }
 
@@ -204,5 +253,92 @@ impl SessionContext {
         self.session_status
             .get(session_id)
             .unwrap_or(&SessionStatus::Idle)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(id: &str, role: MessageRole, content: &str, queued: bool) -> Message {
+        Message {
+            id: id.to_string(),
+            role,
+            content: content.to_string(),
+            created_at: Utc::now(),
+            agent: None,
+            model: None,
+            mode: None,
+            finish: None,
+            error: None,
+            completed_at: None,
+            cost: 0.0,
+            tokens: TokenUsage::default(),
+            queued,
+            acknowledged: false,
+            parts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn queued_snapshot_then_ingest_marks_acknowledged() {
+        let mut ctx = SessionContext::new();
+        ctx.set_messages(
+            "s",
+            vec![message("u1", MessageRole::User, "queued prompt", true)],
+        );
+        assert!(!ctx.messages["s"][0].acknowledged);
+
+        ctx.set_messages(
+            "s",
+            vec![message("u1", MessageRole::User, "queued prompt", false)],
+        );
+        assert!(
+            ctx.messages["s"][0].acknowledged,
+            "a consumed queued prompt must be marked acknowledged"
+        );
+
+        // Stays sticky across later snapshots.
+        ctx.set_messages(
+            "s",
+            vec![message("u1", MessageRole::User, "queued prompt", false)],
+        );
+        assert!(ctx.messages["s"][0].acknowledged);
+    }
+
+    #[test]
+    fn normal_prompt_is_not_acknowledged() {
+        let mut ctx = SessionContext::new();
+        ctx.set_messages(
+            "s",
+            vec![message("u1", MessageRole::User, "idle prompt", false)],
+        );
+        assert!(!ctx.messages["s"][0].acknowledged);
+    }
+
+    #[test]
+    fn optimistic_queued_prompt_reconciled_by_content() {
+        let mut ctx = SessionContext::new();
+        ctx.set_messages(
+            "s",
+            vec![message(
+                "local_user_1",
+                MessageRole::User,
+                "fast queued prompt",
+                true,
+            )],
+        );
+        // The server consumed it before the first sync, so the first server id
+        // we see is already un-queued; content reconciliation keeps the ack.
+        ctx.set_messages(
+            "s",
+            vec![message(
+                "msg_server",
+                MessageRole::User,
+                "fast queued prompt",
+                false,
+            )],
+        );
+        assert!(ctx.messages["s"][0].acknowledged);
     }
 }

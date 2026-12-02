@@ -553,8 +553,21 @@ pub struct ModelConfig {
     pub api_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// Provider-declared token limits. ORT refuses to run a model whose context
+    /// window is unknown, so a custom model that is not in the provider catalog
+    /// must declare `limit.context` (and `limit.output`) here (BUG-076).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<ModelLimitConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variants: Option<HashMap<String, ModelVariantConfig>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ModelLimitConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1105,7 +1118,15 @@ impl DeepMerge for ModelConfig {
         merge_option_replace(&mut self.model, other.model);
         merge_option_replace(&mut self.api_key, other.api_key);
         merge_option_replace(&mut self.base_url, other.base_url);
+        merge_option_deep(&mut self.limit, other.limit);
         merge_option_map_deep_values(&mut self.variants, other.variants);
+    }
+}
+
+impl DeepMerge for ModelLimitConfig {
+    fn deep_merge(&mut self, other: Self) {
+        merge_option_replace(&mut self.context, other.context);
+        merge_option_replace(&mut self.output, other.output);
     }
 }
 
@@ -1302,6 +1323,17 @@ impl Config {
             .and_then(|experimental| experimental.background_subagents)
             .unwrap_or(false);
         from_env || from_config
+    }
+
+    /// Whether large pastes are collapsed to a `[Pasted ~N lines]` placeholder.
+    /// Matches the reference `experimental.disable_paste_summary` flag: the
+    /// summary is shown by default and only hidden when explicitly disabled.
+    pub fn paste_summary_enabled(&self) -> bool {
+        !self
+            .experimental
+            .as_ref()
+            .and_then(|experimental| experimental.disable_paste_summary)
+            .unwrap_or(false)
     }
 
     pub fn merge(&mut self, other: Config) {
@@ -1664,5 +1696,30 @@ mod tests {
         if let Some(previous) = previous {
             std::env::set_var("OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS", previous);
         }
+    }
+
+    #[test]
+    fn paste_summary_enabled_defaults_on_and_honors_disable_flag() {
+        assert!(Config::default().paste_summary_enabled());
+
+        let mut base = Config::default();
+        base.merge(Config {
+            experimental: Some(ExperimentalConfig {
+                disable_paste_summary: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!(!base.paste_summary_enabled());
+
+        let mut base = Config::default();
+        base.merge(Config {
+            experimental: Some(ExperimentalConfig {
+                disable_paste_summary: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!(base.paste_summary_enabled());
     }
 }

@@ -56,8 +56,11 @@ Examples:
 
 ## Current decision inventory
 
-The first inventory pass should confirm and extend this list. The current code
-already contains decision points that are either deterministic or generative:
+The first inventory pass is recorded in [`docs/decision-inventory.md`](../docs/decision-inventory.md)
+(`DECISION-002`): exact code locations, implementation kind, baseline status, sensitivity
+tier, and proposed authority per class. The table below is the short summary; keep the two
+in sync when a class moves. The current code already contains decision points that are
+either deterministic or generative:
 
 | Decision point | Current implementation | System-1 candidate |
 | --- | --- | --- |
@@ -271,7 +274,8 @@ and the next frontier. The short version:
 - `DECISION-008` — Wave 1: review triage
 - `DECISION-009` — Wave 1: compaction trigger and retrieval sufficiency
 - `DECISION-010` — Wave 2: tool-call normalization and repair
-- `DECISION-011` — Wave 2: model-tier routing and board-task classification
+- `DECISION-011` — Wave 2: model-tier routing
+- `DECISION-018` — Wave 2: board-task classification (split from `DECISION-011`)
 - `DECISION-012` — Wave 3: permission and risk classification (advisory)
 - `DECISION-013` — Wave 3: safety screening and memory write policy
 - `DECISION-014` — Laya alignment and engine-swap playbook

@@ -1,49 +1,67 @@
-# Where We Left Off - 2026-11-08 (H-019 in progress)
+# Where We Left Off - 2026-12-01 12:49 EST
 
-## H-019 Main-Release Fleet Deployment Program
+## Where We Left Off
+Since the 2026-11-25 review, `TUI-002`/`TUI-003` (PR #211), `FEAT-083` (PR #212),
+and `BUG-076` (HEAD `4d81540`) landed and are in `qa`. This pass executed the
+top recommendation: **`FEAT-082`** (board-aware ORT integration) is implemented
+through its first slice and open as **PR #213** on
+`feature/FEAT-082-board-aware-bd-tool`, card in `qa` awaiting QA. The only live
+handoff is `H-023` (`ready`), which now has its parallel-safe `FEAT-082` slice
+done, with `DECISION-018` still blocked behind the `DECISION-003`-`006`
+substrate. No cards are in `doing`. The queue is dominated by the stale `qa`
+lane (~77 cards) and the `todo` backlog (~53 cards).
 
-Merged into `development`:
+## Needs Human Intervention
+Staleness/attention flags only (no explicit `attention:` reasons beyond lane age);
+do not auto-resume:
+- QA for PR #213 (`FEAT-082` boards tool) plus recent merges awaiting live QA:
+  `TUI-001`, `TUI-002`, `TUI-003`, `FEAT-083`, `BUG-076`, `BUG-074`, `BUG-058`,
+  `BUG-056`.
+- Deployment cards in `qa` (`INFRA-009/010/011/012/013/014/015`, `INFRA-017`):
+  owner QA sweep; watch the first automatic `main` release→deploy run.
+- `qa` lane overall (~77 cards, most no activity since 2026-10-23): needs an
+  owner QA sweep or batch closeout. `bd --check-attention` lists them.
+- `hold`/`refinement` stale items (`BUG-035`, `BUG-057`, `CLI-002`, `CLI-009`,
+  `FEAT-036`, `FEAT-062`, `RESEARCH-002`, `START-020`-`024`, `DECISION-001`,
+  `EPIC-001`, `FUTURE-PROOFING-001/013`, `SKILLS-002/004`, `START-029`): flags are
+  staleness, not explicit human reasons; owner clearance required before ranking.
 
-- `INFRA-015` - `invariants/release-deployment.md` + `docs/release-deployment.md` runbook,
-  AGENTS/README pointers.
-- `INFRA-009` - `.github/workflows/ci.yml` (fmt/check/clippy/test/native + portable query
-  smoke); repaired two stale architecture-guard tests. Card in `qa`.
-- `INFRA-011` - `.github/workflows/release.yml` immutable `v<version>` release + manifest.
-  Card in `qa`.
-- `INFRA-010` - `docs/main-ruleset.json`, `docs/main-protection.md`,
-  `.github/workflows/main-gate.yml` (`release-source`). Ruleset `main-release-only`
-  (id `26794977`) applied to `main` with the OpenBao classic `GH_TOKEN`. Card in `qa`.
+## Stale Handoffs
+- `H-023` (boards-workflow streamlining): `partial` -> `FEAT-082` first slice now
+  delivered (PR #213). Remaining: `DECISION-018` (needs substrate) and the
+  deferred `FEAT-082` sections 2-3 (claim banner, lifecycle hook behind `STD-047`).
+  Not archive-ready.
 
-Implemented in `~/standards` (commit `d34ed93`):
+## Doing Review
+- No cards in `doing` (FEAT-082 moved to `qa`).
 
-- `INFRA-013` stable ORT channel (stable default, preview opt-in) - card in `qa`.
-- `INFRA-014` `utilities/ort-verify` + verification integrated in the deploy driver - `qa`.
-- `INFRA-012` `utilities/standards-deploy-ort` (canary, verify, rollback, inactive report,
-  serialized) - card in `doing`.
+## Recommended Order
+1. `DECISION-003` (engine-neutral decision boundary + registry) - P1 foundational
+   unblocker for the whole decision layer and for `DECISION-018`.
+2. `DECISION-004` -> `DECISION-005` -> `DECISION-006` (engine client, shadow log,
+   eval harness) - substrate chain gating `DECISION-018`.
+3. `DECISION-018` (Jev board-task classification, advisory) - after the substrate;
+   shadow-mode on the ~200-card holdout before any promotion past `advisory`.
+4. `BUG-050` (permanent-allow config write failures) - independent P2 bug; [quick
+   win] if you want a small standalone fix between larger items.
+5. Owner QA sweep - human gate; close out the recently merged `qa` cards,
+   including PR #213.
 
-## Released And Deployed (2026-11-08)
+## Best Next Step
+- Start `DECISION-003` because it is the P1 substrate unblocker that releases the
+  whole decision-layer chain (including the deferred `DECISION-018` half of
+  `H-023`). QA of PR #213 is a human gate in parallel.
 
-- The approval requirement was removed from the main ruleset (`required_approving_review_count:
-  0`); `main` still requires a PR + required checks + conversation resolution.
-- Release PR #175 merged (`eeb608f`); `v0.1.0` published
-  (https://github.com/cchris-p/opencode-modded-rust/releases/tag/v0.1.0) with Linux and
-  macOS CLI assets, native bundles, checksums, and `release-manifest.json`.
-- macOS asset was built on `j8rsxy` because the GitHub macOS runner is unavailable; the
-  automated `publish` job was skipped (see INFRA-011).
-- Fleet deploy via `standards-deploy-ort --rev eeb608f...`: 8 active machines verified at
-  `0.1.0` (canary `jasper` first), `webappssub2` skipped (`disabled`).
-- Report: `~/.local/share/ort/deploy-reports/standards-deploy-ort-20261108T121056Z.tsv`.
+## Offer
+- I can take `DECISION-003` next via `board-item-to-pr` and keep trimming this
+  file as each step completes. Proceed? [awaiting your OK]
 
-## Remaining
+## Completed
+- 2026-12-01: `FEAT-082` first slice (read-mostly `boards` tool wrapping `bd`),
+  PR #213 open; card in `qa`. Deferred: claim banner + lifecycle hook (STD-047).
 
-1. `moldavite` (offline ~18d) and `xp-farmer` (offline ~1h) could not be deployed; bring them
-   online and re-run the deploy, or mark them `pending`/`disabled`.
-2. Enable macOS Actions minutes or install a self-hosted macOS runner on `j8rsxy`, so future
-   releases do not require the manual macOS build.
-3. Wire a release-triggered control-plane job on `matrillobase1` (systemd unit/timer or a
-   self-hosted runner). Hosted runners must never receive fleet credentials.
-
-## Known Issues
-
-- `git push --dry-run` does not evaluate the main ruleset, so the live direct-push rejection
-  is verified during the next release attempt (or by a ruleset test).
+## Notes
+- `agent_roles.py list` showed `agent-1` held by a different live session
+  (`ses_dd07102a0ffe6scom3jcJHuBJB`, pid 2808182) than this session
+  (`ses_dcd537869ffeLQHDIsAZYz55FD`, pid 2967949); this session claimed the free
+  `agent-2` slot with scope `FEAT-082`. Known `STD-047` identity mismatch.

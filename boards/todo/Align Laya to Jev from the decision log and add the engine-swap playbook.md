@@ -72,5 +72,9 @@ execution.
 - `DECISION-015`
 - `STD-089` Jev/Laya umbrella
 - `TP-026` / `TP-029` (benchmark and economics reference)
+- `jev-vs-laya` skill (standards) — the invocation point for every Jev/Laya
+  use case; the swap comparison lands in the `STD-183` registry
+- Registry repo `admin-xx/jev-laya-benchmarks` — canonical home for the swap
+  comparison matrices
 - `wiki/post-jev-roadmap.md`
 - `wiki/decision-log-egress.md`

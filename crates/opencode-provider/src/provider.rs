@@ -142,6 +142,15 @@ static OVERFLOW_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
         Regex::new(r"(?i)context window exceeds limit").unwrap(),
         Regex::new(r"(?i)exceeded model token limit").unwrap(),
         Regex::new(r"(?i)context[_ ]length[_ ]exceeded").unwrap(),
+        // Novita / DeepSeek gateway phrasing (BUG-076): 400 "The input is
+        // longer than the model's context length". Must be recognized as an
+        // overflow so the prompt loop compacts instead of wedging.
+        Regex::new(r"(?i)input is longer than .*context length").unwrap(),
+        Regex::new(r"(?i)longer than the model'?s context length").unwrap(),
+        Regex::new(
+            r"(?i)input is longer than the (?:model'?s )?maximum (?:input |context )?length",
+        )
+        .unwrap(),
     ]
 });
 
@@ -491,6 +500,24 @@ mod tests {
     fn test_overflow_detection_bedrock() {
         assert!(ProviderError::is_overflow(
             "input is too long for requested model"
+        ));
+    }
+
+    #[test]
+    fn test_overflow_detection_novita_deepseek_context_length() {
+        // BUG-076 live phrasing from novita-ai:
+        assert!(ProviderError::is_overflow(
+            "The input is longer than the model's context length"
+        ));
+        assert!(ProviderError::is_overflow(
+            "the input is longer than the models context length"
+        ));
+        assert!(ProviderError::is_overflow(
+            "Input is longer than the maximum input length"
+        ));
+        // A full API-error wrapper must still be detected.
+        assert!(ProviderError::is_overflow(
+            "API error: 400 Bad Request: {\"message\":\"The input is longer than the model's context length\",\"type\":\"invalid_request_error\"}"
         ));
     }
 

@@ -28,9 +28,35 @@ manual interim step and record it on the release.
    checksums, `.rev` sidecars, manifest, and release notes.
 6. Confirm the release manifest and all assets are present before deployment starts.
 
-Manual interim (no release workflow yet): build with
+Fallback (workflow unavailable, for example no hosted macOS runner): build with
 `scripts/package-native-artifacts.sh` and `scripts/publish-cli-artifact.sh`, then verify the
 uploaded assets and record the commit SHA, scopemux pin, and query-set key on the card.
+Tree-identical commits may reuse assets from an earlier successful build, but you must
+rewrite the `.rev` sidecar to the release commit and re-verify every checksum. Hosted macOS
+availability required this recovery for `v0.1.0`, `v0.1.3`, `v0.1.4`, and `v0.1.5`; the
+automatic retry below removes that manual step for future releases.
+
+### Automatic retry (`INFRA-017`)
+
+`release-retry.yml` listens for a completed `Release` run on `main` and, when the run ended
+`failure` or `cancelled`, retries it after a 10-minute delay so hosted macOS capacity can
+recover.
+
+- It uses its own `GITHUB_TOKEN` with `permissions: actions: write`, so no personal token
+  scope is needed for the automatic path.
+- It is bounded: retries stop once the run reaches attempt 3, then the failure is left
+  visible for a human.
+- It skips runs that already published (the `publish` job succeeded), so it cannot republish.
+- `release.yml` builds with `fail-fast: false`, so a cancelled macOS job no longer cancels
+  the Linux job, and `publish` is idempotent: an existing release for the same commit is
+  verified and completed rather than re-created.
+
+`workflow_run` only fires for workflows present on `main`, so this takes effect for the first
+release merged after it lands. A personal token with `actions:write` is still useful for
+manual `gh run rerun`; grant it in the PAT settings if an agent must re-run by hand.
+
+Manual escalation when attempt 3 fails: use the fallback above, or ask a repository admin to
+re-run the macOS job.
 
 ## Read The Release Manifest
 
@@ -64,6 +90,37 @@ cat <asset>.rev   # must equal the manifest commit
 
 Manual interim: run the deploy driver on the control host with `--dry-run` first, then for
 real; never expose fleet credentials to a GitHub-hosted runner.
+
+### Automatic control plane (live)
+
+The control host is **`matrillobase1`**. `standards-deploy-ort-poll` polls the stable
+release list every 5 minutes (user `crontab`, no GitHub runner and no fleet credentials
+leaving the host) and runs `standards-deploy-ort` once per new `v<version>` commit. The
+rolling `native-artifacts` preview is ignored.
+
+```bash
+~/standards/utilities/standards-deploy-ort-poll --status
+~/standards/utilities/standards-deploy-ort-poll --dry-run
+~/standards/utilities/standards-deploy-ort-poll --install-cron --interval 5
+```
+
+Operator controls:
+
+- **Pause a rollout** — `standards-deploy-ort-poll --pause "<reason>"` writes
+  `~/.local/share/ort/deploy-paused`; the timer skips until `--resume`.
+- **State** — `~/.local/share/ort/deploy-state` holds the last deployed tag + commit.
+  Delete it only to force a re-deploy of the current release.
+- **Backoff** — a failed deploy records `~/.local/share/ort/deploy-last-failure` and
+  retries after `ORT_DEPLOY_BACKOFF_SECS` (default 3600), not on every tick.
+- **Reports** — `~/.local/share/ort/deploy-reports/`; poll log at
+  `~/.local/share/ort/logs/deploy-poll.log`.
+- **Offline machines** — set lifecycle state to `pending`/`disabled`
+  (`secret/standards/machines/<name>`) so they are reported and skipped, never silently
+  dropped. `moldavite` and `xp-farmer` are `pending` while Tailscale-offline.
+
+The owner gate still applies to the **release** (the `development -> main` merge). Once a
+`main` release is published, deployment is automatic; pause the poller if a rollout must
+wait.
 
 ## Verify
 

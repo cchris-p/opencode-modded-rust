@@ -72,3 +72,7 @@ review triage. Every class needs its own evidence.
 - `DECISION-014`
 - `wiki/decision-layer.md`
 - `wiki/agent-evaluation-strategy.md`
+- `jev-vs-laya` skill (standards) — the invocation point that registers this
+  class in the benchmark registry (`STD-183`) and reports its Jev-vs-Laya result
+- Registry repo `admin-xx/jev-laya-benchmarks` — canonical registry; the
+  `ort-decision-classes` entry is seeded there and gains per-class metrics here

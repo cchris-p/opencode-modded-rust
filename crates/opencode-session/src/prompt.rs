@@ -11,9 +11,9 @@ use futures::StreamExt;
 use opencode_plugin::{HookContext, HookEvent};
 use opencode_provider::transform::{apply_caching, ProviderType};
 use opencode_provider::{
-    get_model_context_limit, stream_budget_from_env, stream_idle_timeout_from_env,
-    with_idle_timeout, with_stream_budget, ChatRequest, ChatResponse, Content, ContentPart,
-    Message, Provider, Role, StreamEvent, ToolDefinition,
+    stream_budget_from_env, stream_idle_timeout_from_env, with_idle_timeout, with_stream_budget,
+    ChatRequest, ChatResponse, Content, ContentPart, Message, Provider, ProviderError, Role,
+    StreamEvent, ToolDefinition,
 };
 
 use crate::compaction::{
@@ -1278,6 +1278,18 @@ impl SessionPrompt {
             "Tool execution did not complete before the previous run ended".to_string(),
         );
 
+        // Resolve the model's token limits from the provider catalog up front.
+        // ORT must never guess a context window: a wrong guess defeats proactive
+        // compaction and lets the conversation grow past the provider's real
+        // limit (BUG-076). A model without a provider-declared context window is
+        // not runnable, so fail here with an actionable error instead of sending
+        // a request that will eventually wedge the session.
+        let model_limits =
+            Self::resolve_model_limits(provider.as_ref(), &model_id, agent_params.max_tokens)?;
+        // Bound reactive overflow recovery to a single compact-and-retry per
+        // turn so a provider that keeps rejecting the prompt cannot loop forever.
+        let mut reactive_compacted = false;
+
         loop {
             if token.is_cancelled() {
                 tracing::info!("Prompt loop cancelled for session {}", session_id);
@@ -1349,12 +1361,7 @@ impl SessionPrompt {
 
             step += 1;
 
-            if Self::should_compact(
-                &filtered_messages,
-                provider.as_ref(),
-                &model_id,
-                agent_params.max_tokens,
-            ) {
+            if Self::should_compact(&filtered_messages, &model_limits) {
                 tracing::info!(
                     "Context overflow detected, triggering compaction for session {}",
                     session_id
@@ -1435,6 +1442,38 @@ impl SessionPrompt {
             let stream = match provider.chat_stream(request).await {
                 Ok(s) => s,
                 Err(e) => {
+                    // Reactive overflow recovery (BUG-076): proactive compaction
+                    // only helps if the declared context window is accurate. When
+                    // the provider still rejects the request as an overflow,
+                    // compact once and retry instead of surfacing an error that
+                    // permanently wedges the session. Bounded to one retry per
+                    // turn; if there is nothing older to compact, return a clear
+                    // terminal error rather than looping.
+                    if Self::provider_error_is_overflow(&e) {
+                        if !reactive_compacted {
+                            match Self::reactive_compact(session) {
+                                Some(summary) => {
+                                    reactive_compacted = true;
+                                    step = step.saturating_sub(1);
+                                    tracing::warn!(
+                                        session = %session_id,
+                                        "Provider reported context overflow; compacted and retrying once: {}",
+                                        summary
+                                    );
+                                    Self::emit_session_update(update_hook.as_ref(), session);
+                                    continue;
+                                }
+                                None => {
+                                    return Err(anyhow::anyhow!(
+                                        "Context overflow from provider and no older messages could be compacted; start a new session. Original error: {e}"
+                                    ));
+                                }
+                            }
+                        }
+                        return Err(anyhow::anyhow!(
+                            "Context overflow persisted after compaction; start a new session. Original error: {e}"
+                        ));
+                    }
                     tracing::error!("Provider error for session {}: {}", session_id, e);
                     return Err(anyhow::anyhow!("{}", e));
                 }
@@ -2764,25 +2803,60 @@ impl SessionPrompt {
         usage
     }
 
-    fn should_compact(
-        messages: &[SessionMessage],
+    /// Resolve the model's context/output limits from the provider's model
+    /// catalog. Limits are never guessed by model name (BUG-076): a model with
+    /// no provider-declared context window is not runnable and the caller must
+    /// refuse it rather than assume a window such as 128k.
+    fn resolve_model_limits(
         provider: &dyn Provider,
         model_id: &str,
         max_output_tokens: Option<u64>,
-    ) -> bool {
-        let usage = Self::token_usage_from_messages(messages);
-        let model = provider.get_model(model_id);
-        let limits = ModelLimits {
-            context: model
-                .map(|info| info.context_window)
-                .unwrap_or_else(|| get_model_context_limit(model_id)),
+    ) -> anyhow::Result<ModelLimits> {
+        let model = provider.get_model(model_id).ok_or_else(|| {
+            anyhow::anyhow!(
+                "Model '{model_id}' has no provider-declared token limits; ORT refuses to run \
+                 models with unknown context windows. Add provider.<id>.models.{model_id}.limit.{{context,output}} \
+                 to your config or select a model that publishes its limits."
+            )
+        })?;
+
+        if model.context_window == 0 {
+            return Err(anyhow::anyhow!(
+                "Model '{model_id}' is missing a provider-declared context limit \
+                 (limit.context); ORT refuses to run models with unknown context windows. \
+                 Set provider.<id>.models.{model_id}.limit.context or use a catalog model."
+            ));
+        }
+
+        let max_output = max_output_tokens
+            .or_else(|| Some(model.max_output_tokens).filter(|value| *value > 0))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Model '{model_id}' is missing a provider-declared output limit \
+                     (limit.output) and no max_tokens is configured; set \
+                     provider.<id>.models.{model_id}.limit.output or use a catalog model."
+                )
+            })?;
+
+        Ok(ModelLimits {
+            context: model.context_window,
             max_input: None,
-            max_output: max_output_tokens
-                .or_else(|| model.map(|info| info.max_output_tokens))
-                .unwrap_or(8192),
-        };
+            max_output,
+        })
+    }
+
+    /// Whether a provider error means the request exceeded the model's context
+    /// window. Checks the typed variant and the formatted message, because not
+    /// every provider module maps its 400 into `ProviderError::ContextOverflow`.
+    fn provider_error_is_overflow(error: &ProviderError) -> bool {
+        matches!(error, ProviderError::ContextOverflow(_))
+            || ProviderError::is_overflow(&error.to_string())
+    }
+
+    fn should_compact(messages: &[SessionMessage], limits: &ModelLimits) -> bool {
+        let usage = Self::token_usage_from_messages(messages);
         let engine = CompactionEngine::new(CompactionConfig::default());
-        if engine.is_overflow(&usage, &limits) {
+        if engine.is_overflow(&usage, limits) {
             return true;
         }
 
@@ -3160,16 +3234,49 @@ impl SessionPrompt {
         session.touch();
     }
 
+    /// Proactive compaction, triggered before a step when the token estimate
+    /// says the conversation has overflowed. Keeps the previous cadence guard
+    /// (short sessions are left alone) and delegates to [`Self::compact_history`].
     fn trigger_compaction(session: &mut Session, messages: &[SessionMessage]) -> Option<String> {
-        let total_messages = messages.len();
-        if total_messages < 10 {
+        if messages.len() < 10 {
+            return None;
+        }
+        Self::compact_history(session)
+    }
+
+    /// Reactive compaction, triggered when the provider itself rejects a
+    /// request as a context overflow (BUG-076). Unlike the proactive path this
+    /// has no minimum-length guard: recovering a wedged session is more
+    /// important than compaction cadence. Returns `None` when there is nothing
+    /// older than the newest user prompt to compact.
+    fn reactive_compact(session: &mut Session) -> Option<String> {
+        Self::compact_history(session)
+    }
+
+    /// Summarize the history that precedes the newest user prompt and insert a
+    /// compaction marker immediately *before* that prompt.
+    ///
+    /// The marker must sit before the newest user message, not at the end:
+    /// `filter_compacted_messages` keeps everything from the last compaction
+    /// part onward, so inserting at the end would drop the pending prompt (and
+    /// the follow-up `last_user_idx` lookup would fail). Inserting before the
+    /// prompt drops the overflowing history while preserving the request the
+    /// user is waiting on.
+    fn compact_history(session: &mut Session) -> Option<String> {
+        let insert_at = session
+            .messages
+            .iter()
+            .rposition(|m| matches!(m.role, MessageRole::User))?;
+        if insert_at == 0 {
+            // Nothing older than the newest user prompt to compact (for example
+            // a single oversized paste). The caller must surface a terminal
+            // error instead of looping.
             return None;
         }
 
-        let keep_count = total_messages / 2;
-        let summary_parts: Vec<String> = messages
+        let compacted = insert_at;
+        let summary_parts: Vec<String> = session.messages[..insert_at]
             .iter()
-            .take(keep_count)
             .flat_map(|m| m.parts.iter())
             .filter_map(|p| match &p.part_type {
                 PartType::Text { text, .. } => Some(text.clone()),
@@ -3179,7 +3286,7 @@ impl SessionPrompt {
 
         let summary = format!(
             "Compacted {} messages. Summary: {}...",
-            total_messages - keep_count,
+            compacted,
             summary_parts
                 .join(" ")
                 .chars()
@@ -3187,9 +3294,10 @@ impl SessionPrompt {
                 .collect::<String>()
         );
 
-        // Persist the compaction summary as a Compaction part on a new assistant message.
-        // This mirrors the TS behavior where compaction creates an assistant message with
-        // summary=true and a compaction part, so that filter_compacted_messages can find it.
+        // Persist the compaction summary as a Compaction part on a new assistant
+        // message placed just before the pending user prompt, mirroring the TS
+        // behavior where compaction creates an assistant message with
+        // summary=true and a compaction part.
         let mut compaction_msg = SessionMessage::assistant(session.id.clone());
         compaction_msg.parts.push(crate::MessagePart {
             id: format!("prt_{}", uuid::Uuid::new_v4()),
@@ -3199,7 +3307,7 @@ impl SessionPrompt {
             created_at: chrono::Utc::now(),
             message_id: None,
         });
-        session.messages.push(compaction_msg);
+        session.messages.insert(insert_at, compaction_msg);
 
         // Set the compacting timestamp on the session.
         session.time.compacting = Some(chrono::Utc::now().timestamp_millis());
@@ -3968,6 +4076,15 @@ fn clean_session_title(text: &str) -> Option<String> {
     Some(truncate_session_title(title))
 }
 
+/// Upper bound on the title-generation output budget.
+///
+/// This must be large enough for a reasoning model to finish its hidden
+/// reasoning and still emit the short visible title, but not so large that a
+/// provider gateway treats the request as an over-quota burst. Some gateways
+/// (for example OpenCode Go) reject very large `max_tokens` values with a 429
+/// while the same request at a few thousand tokens succeeds.
+const SESSION_TITLE_MAX_OUTPUT_TOKENS: u64 = 4096;
+
 /// Generate a session title with the vanilla title-agent prompt and model
 /// priority (agent/utility model when the caller supplied one, otherwise the
 /// session model). Returns `None` on failure or when the model only echoes the
@@ -3980,6 +4097,18 @@ pub async fn generate_session_title_llm(
 ) -> Option<String> {
     let mut provider_options = std::collections::HashMap::new();
     opencode_provider::inject_session_headers(&mut provider_options, provider.id(), session_id);
+
+    // Vanilla does not cap title generation at a tiny fixed budget: reasoning
+    // models spend output tokens on hidden reasoning before emitting the visible
+    // title, so a 100-token cap can end the turn with empty content and leave the
+    // session on its placeholder. Use the model's advertised limit, bounded so a
+    // provider gateway with per-request output meters does not reject the call.
+    let title_max_tokens = provider
+        .get_model(model_id)
+        .map(|model| model.max_output_tokens)
+        .filter(|limit| *limit > 0)
+        .unwrap_or(SESSION_TITLE_MAX_OUTPUT_TOKENS)
+        .min(SESSION_TITLE_MAX_OUTPUT_TOKENS);
 
     let request = ChatRequest {
         model: model_id.to_string(),
@@ -3999,10 +4128,10 @@ pub async fn generate_session_title_llm(
         ],
         tools: None,
         system: Some(opencode_core::SESSION_TITLE_PROMPT.to_string()),
-        max_tokens: Some(100),
+        max_tokens: Some(title_max_tokens),
         temperature: Some(0.5),
         top_p: None,
-        stream: None,
+        stream: Some(true),
         provider_options: if provider_options.is_empty() {
             None
         } else {
@@ -4017,33 +4146,36 @@ pub async fn generate_session_title_llm(
         backoff_factor: 2,
         ..Default::default()
     };
-    let response = opencode_provider::with_retry(&retry_config, || {
+    let stream_result = opencode_provider::with_retry(&retry_config, || {
         let provider = provider.clone();
         let request = request.clone();
-        async move { provider.chat(request).await }
+        async move { provider.chat_stream(request).await }
     })
     .await;
 
-    let response = match response {
-        Ok(response) => response,
+    let mut stream = match stream_result {
+        Ok(stream) => stream,
         Err(error) => {
             tracing::warn!(error = %error, "Failed to generate title via LLM; keeping default title");
             return None;
         }
     };
 
-    let text = response
-        .choices
-        .first()
-        .map(|choice| match &choice.message.content {
-            Content::Text(text) => text.clone(),
-            Content::Parts(parts) => parts
-                .iter()
-                .filter_map(|part| part.text.clone())
-                .collect::<Vec<_>>()
-                .join(""),
-        })
-        .unwrap_or_default();
+    // Stream like vanilla (`llm.stream`) instead of issuing a non-streaming
+    // completion: some gateways (for example OpenCode Go) rate-limit
+    // non-streaming requests far more aggressively, and a reasoning model only
+    // emits the visible title after its reasoning deltas finish.
+    let mut text = String::new();
+    while let Some(event) = stream.next().await {
+        match event {
+            Ok(StreamEvent::TextDelta(delta)) => text.push_str(&delta),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(error = %error, "Failed to generate title via LLM; keeping default title");
+                return None;
+            }
+        }
+    }
 
     let cleaned = clean_session_title(&text)?;
 
@@ -4385,6 +4517,14 @@ mod tests {
         }
 
         async fn chat_stream(&self, _request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            if let Some(text) = &self.chat_text {
+                let events = vec![StreamEvent::TextDelta(text.clone())];
+                return Ok(Box::pin(stream::iter(
+                    events
+                        .into_iter()
+                        .map(Result::<StreamEvent, ProviderError>::Ok),
+                )));
+            }
             Ok(Box::pin(stream::iter(
                 self.events
                     .clone()
@@ -4471,8 +4611,14 @@ mod tests {
             })
         }
 
-        async fn chat_stream(&self, _request: ChatRequest) -> Result<StreamResult, ProviderError> {
-            Ok(Box::pin(stream::empty()))
+        async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            *self.captured.lock().unwrap() = request.provider_options;
+            let events = vec![StreamEvent::TextDelta("Go title".to_string())];
+            Ok(Box::pin(stream::iter(
+                events
+                    .into_iter()
+                    .map(Result::<StreamEvent, ProviderError>::Ok),
+            )))
         }
     }
 
@@ -4502,6 +4648,126 @@ mod tests {
             options["headers"]["x-opencode-session"],
             serde_json::json!("ses_abc")
         );
+    }
+
+    struct TitleBudgetProvider {
+        model: ModelInfo,
+        captured_max_tokens: Arc<StdMutex<Option<u64>>>,
+        reasoning_tokens: u64,
+    }
+
+    #[async_trait]
+    impl Provider for TitleBudgetProvider {
+        fn id(&self) -> &str {
+            "mock"
+        }
+
+        fn name(&self) -> &str {
+            "Mock"
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![self.model.clone()]
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            (self.model.id == id).then_some(&self.model)
+        }
+
+        async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ProviderError> {
+            *self.captured_max_tokens.lock().unwrap() = request.max_tokens;
+            let budget = request.max_tokens.unwrap_or(0);
+            // Emulate a reasoning model: too small a visible budget is spent
+            // entirely on hidden reasoning and produces no title text.
+            let answered = budget > self.reasoning_tokens;
+            Ok(ChatResponse {
+                id: "chat_mock".to_string(),
+                model: self.model.id.clone(),
+                choices: vec![opencode_provider::Choice {
+                    index: 0,
+                    message: Message {
+                        role: Role::Assistant,
+                        content: Content::Text(if answered {
+                            "Flaky login test investigation".to_string()
+                        } else {
+                            String::new()
+                        }),
+                        cache_control: None,
+                        provider_options: None,
+                    },
+                    finish_reason: Some(if answered { "stop" } else { "length" }.to_string()),
+                }],
+                usage: None,
+            })
+        }
+
+        async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            *self.captured_max_tokens.lock().unwrap() = request.max_tokens;
+            let budget = request.max_tokens.unwrap_or(0);
+            // Emulate a reasoning model: too small a visible budget is spent
+            // entirely on hidden reasoning and produces no title text.
+            let answered = budget > self.reasoning_tokens;
+            let events = if answered {
+                vec![StreamEvent::TextDelta(
+                    "Flaky login test investigation".to_string(),
+                )]
+            } else {
+                Vec::new()
+            };
+            Ok(Box::pin(stream::iter(
+                events
+                    .into_iter()
+                    .map(Result::<StreamEvent, ProviderError>::Ok),
+            )))
+        }
+    }
+
+    #[tokio::test]
+    async fn title_request_uses_model_output_budget_not_a_tiny_cap() {
+        let captured = Arc::new(StdMutex::new(None));
+        let mut model = title_test_provider_model();
+        model.max_output_tokens = 384_000;
+        let provider: Arc<dyn Provider> = Arc::new(TitleBudgetProvider {
+            model,
+            captured_max_tokens: captured.clone(),
+            reasoning_tokens: 300,
+        });
+
+        let title = generate_session_title_llm(
+            "Investigate flaky login tests",
+            provider,
+            "test-model",
+            "ses_budget",
+        )
+        .await;
+
+        assert_eq!(title.as_deref(), Some("Flaky login test investigation"));
+        assert_eq!(
+            *captured.lock().unwrap(),
+            Some(SESSION_TITLE_MAX_OUTPUT_TOKENS)
+        );
+    }
+
+    #[tokio::test]
+    async fn title_request_respects_smaller_model_output_limit() {
+        let captured = Arc::new(StdMutex::new(None));
+        let mut model = title_test_provider_model();
+        model.max_output_tokens = 1024;
+        let provider: Arc<dyn Provider> = Arc::new(TitleBudgetProvider {
+            model,
+            captured_max_tokens: captured.clone(),
+            reasoning_tokens: 300,
+        });
+
+        let _ = generate_session_title_llm(
+            "Investigate flaky login tests",
+            provider,
+            "test-model",
+            "ses_budget_small",
+        )
+        .await;
+
+        assert_eq!(*captured.lock().unwrap(), Some(1024));
     }
 
     #[tokio::test]
@@ -4625,6 +4891,57 @@ mod tests {
             .parts
             .iter()
             .any(|p| matches!(p.part_type, PartType::Compaction { .. })));
+    }
+
+    #[test]
+    fn reactive_compact_preserves_pending_user_prompt() {
+        // Reproduces the BUG-076 reactive path: the overflowing history must be
+        // dropped while the newest user prompt (the one being retried) and any
+        // messages after it survive.
+        let mut session = Session::new("proj", ".");
+        let session_id = session.id.clone();
+
+        for i in 0..12 {
+            session
+                .messages
+                .push(SessionMessage::user(session_id.clone(), format!("old {i}")));
+            session
+                .messages
+                .push(SessionMessage::assistant(session_id.clone()));
+        }
+        session
+            .messages
+            .push(SessionMessage::user(session_id.clone(), "continue"));
+
+        let summary = SessionPrompt::reactive_compact(&mut session)
+            .expect("history before the pending prompt is compactable");
+        assert!(!summary.is_empty());
+
+        let filtered = SessionPrompt::filter_compacted_messages(&session.messages);
+        let texts: Vec<String> = filtered.iter().map(collect_text).collect();
+        assert!(
+            texts.iter().any(|text| text == "continue"),
+            "pending user prompt must survive compaction; got {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.starts_with("old ")),
+            "overflowing history must be dropped; got {texts:?}"
+        );
+        assert!(filtered[0]
+            .parts
+            .iter()
+            .any(|p| matches!(p.part_type, PartType::Compaction { .. })));
+    }
+
+    #[test]
+    fn reactive_compact_returns_none_without_older_history() {
+        let mut session = Session::new("proj", ".");
+        let session_id = session.id.clone();
+        session
+            .messages
+            .push(SessionMessage::user(session_id, "single oversized prompt"));
+
+        assert!(SessionPrompt::reactive_compact(&mut session).is_none());
     }
 
     fn collect_text(message: &SessionMessage) -> String {
@@ -5426,13 +5743,50 @@ mod tests {
 
     #[test]
     fn should_compact_prefers_provider_model_limits() {
-        let provider = StaticModelProvider::with_model("tiny-model", 1000, 100);
         let mut msg = SessionMessage::user("ses_test", "hello");
         msg.metadata
             .insert("tokens_input".to_string(), serde_json::json!(950_u64));
 
-        let compact = SessionPrompt::should_compact(&[msg], &provider, "tiny-model", None);
+        let limits = ModelLimits {
+            context: 1000,
+            max_input: None,
+            max_output: 100,
+        };
+        let compact = SessionPrompt::should_compact(&[msg], &limits);
         assert!(compact);
+    }
+
+    #[test]
+    fn resolve_model_limits_uses_provider_catalog() {
+        let provider = StaticModelProvider::with_model("catalog-model", 1_048_576, 131_072);
+        let limits = SessionPrompt::resolve_model_limits(&provider, "catalog-model", None).unwrap();
+        assert_eq!(limits.context, 1_048_576);
+        assert_eq!(limits.max_output, 131_072);
+    }
+
+    #[test]
+    fn resolve_model_limits_refuses_unknown_context_window() {
+        // A model registered with a 0 context window has no provider-declared
+        // limit; ORT must refuse to run it instead of guessing 128k (BUG-076).
+        let provider = StaticModelProvider::with_model("undeclared-model", 0, 4_096);
+        let err = SessionPrompt::resolve_model_limits(&provider, "undeclared-model", None)
+            .expect_err("unknown context window must be refused");
+        assert!(
+            err.to_string().contains("context limit"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn resolve_model_limits_refuses_model_not_in_catalog() {
+        let provider = StaticModelProvider::with_model("catalog-model", 1_048_576, 131_072);
+        let err = SessionPrompt::resolve_model_limits(&provider, "not-registered", None)
+            .expect_err("unregistered model must be refused");
+        assert!(
+            err.to_string()
+                .contains("no provider-declared token limits"),
+            "unexpected error: {err}"
+        );
     }
 
     // ── PartInput serde round-trip tests ──
@@ -5991,7 +6345,12 @@ mod tests {
             ))
         }
 
-        async fn chat_stream(&self, _request: ChatRequest) -> Result<StreamResult, ProviderError> {
+        async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            // Automatic title generation is an auxiliary call; it must not
+            // consume a scripted reply from this sequenced provider.
+            if request.system.as_deref() == Some(opencode_core::SESSION_TITLE_PROMPT) {
+                return Ok(Box::pin(stream::empty()));
+            }
             Ok(Box::pin(stream::iter(
                 self.reply_stream()
                     .into_iter()

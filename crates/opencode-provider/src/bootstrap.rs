@@ -2502,20 +2502,26 @@ fn config_to_provider_model(
         }
     };
 
+    // Token limits must come from the provider catalog or the user's explicit
+    // model config. Do NOT invent a window when neither declares one: a guessed
+    // limit (historically 128k) defeats proactive compaction and lets a session
+    // grow past the provider's real window (BUG-076). `0` is the "unspecified"
+    // sentinel; the session runtime refuses to run a model with a 0 context
+    // limit rather than send a request that will overflow.
     let limit = ProviderModelLimit {
         context: cfg
             .limit
             .as_ref()
             .and_then(|l| l.context)
             .or_else(|| base_limit.map(|l| l.context))
-            .unwrap_or(128000),
+            .unwrap_or(0),
         input: base_limit.and_then(|l| l.input),
         output: cfg
             .limit
             .as_ref()
             .and_then(|l| l.output)
             .or_else(|| base_limit.map(|l| l.output))
-            .unwrap_or(4096),
+            .unwrap_or(0),
     };
 
     let modalities_input = cfg
@@ -3089,6 +3095,7 @@ impl RuntimeProvider for AliasedProvider {
         &self,
         mut request: crate::ChatRequest,
     ) -> Result<crate::ChatResponse, crate::ProviderError> {
+        self.ensure_model_has_limits(&request.model)?;
         self.resolve_api_model(&mut request);
         self.inner.chat(request).await
     }
@@ -3097,8 +3104,38 @@ impl RuntimeProvider for AliasedProvider {
         &self,
         mut request: crate::ChatRequest,
     ) -> Result<crate::StreamResult, crate::ProviderError> {
+        self.ensure_model_has_limits(&request.model)?;
         self.resolve_api_model(&mut request);
         self.inner.chat_stream(request).await
+    }
+}
+
+impl AliasedProvider {
+    /// Refuse to run a model whose token limits were never declared by the
+    /// provider catalog or the user's config (BUG-076). This is the last line of
+    /// defense and covers every caller (the TUI prompt loop, `run`, and the
+    /// standalone agent executor), so a model with an unknown context window
+    /// cannot reach the network and wedge a session. `0` is the "unspecified"
+    /// sentinel set by bootstrap when no catalog/config limit exists.
+    fn ensure_model_has_limits(&self, model: &str) -> Result<(), crate::ProviderError> {
+        let Some(info) = self.model_index.get(model) else {
+            return Ok(());
+        };
+        if info.context_window == 0 {
+            return Err(crate::ProviderError::InvalidRequest(format!(
+                "Model '{model}' is missing a provider-declared context limit (limit.context); \
+                 ORT refuses to run models with unknown context windows. Set \
+                 provider.<id>.models.{model}.limit.context or use a catalog model."
+            )));
+        }
+        if info.max_output_tokens == 0 {
+            return Err(crate::ProviderError::InvalidRequest(format!(
+                "Model '{model}' is missing a provider-declared output limit (limit.output); \
+                 ORT refuses to run models with unknown token limits. Set \
+                 provider.<id>.models.{model}.limit.output or use a catalog model."
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -3536,6 +3573,57 @@ mod tests {
             options: HashMap::new(),
             models: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn config_model_without_limits_does_not_guess_a_context_window() {
+        // BUG-076: an unknown model must not silently inherit a 128k window.
+        let model = config_to_provider_model(
+            "test",
+            "custom-model",
+            &ConfigModel::default(),
+            None,
+            &ConfigProvider::default(),
+            None,
+        );
+        assert_eq!(model.limit.context, 0, "unknown context must stay unknown");
+        assert_eq!(model.limit.output, 0, "unknown output must stay unknown");
+    }
+
+    #[test]
+    fn config_model_with_explicit_limits_uses_them() {
+        let cfg = ConfigModel {
+            limit: Some(ConfigModelLimit {
+                context: Some(32_768),
+                output: Some(4_096),
+            }),
+            ..Default::default()
+        };
+        let model = config_to_provider_model(
+            "test",
+            "custom-model",
+            &cfg,
+            None,
+            &ConfigProvider::default(),
+            None,
+        );
+        assert_eq!(model.limit.context, 32_768);
+        assert_eq!(model.limit.output, 4_096);
+    }
+
+    #[test]
+    fn config_model_inherits_catalog_limits_from_existing() {
+        let existing = provider_model("catalog-model");
+        let model = config_to_provider_model(
+            "test",
+            "catalog-model",
+            &ConfigModel::default(),
+            Some(&existing),
+            &ConfigProvider::default(),
+            None,
+        );
+        assert_eq!(model.limit.context, 128_000);
+        assert_eq!(model.limit.output, 8_192);
     }
 
     #[test]

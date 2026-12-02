@@ -89,7 +89,8 @@ hard dependency.
 ### Wave 2 — reliability and cost
 
 - `DECISION-010` tool-call normalization and repair
-- `DECISION-011` model-tier routing and board/task classification
+- `DECISION-011` model-tier routing
+- `DECISION-018` board-task classification (split from `DECISION-011`)
 - `DECISION-017` workspace-intelligence routing (generic vs WIP, rung, budget)
 
 ### Wave 3 — advisory, higher stakes
@@ -127,8 +128,8 @@ hard dependency.
 5. `DECISION-006` — evaluation harness (parallel after 002; required before
    promotion).
 6. `DECISION-007`, `DECISION-008`, `DECISION-009` — Wave 1 (after 005 and 006).
-7. `DECISION-010`, `DECISION-011` — Wave 2 (after Wave 1 and the V1 task-stage
-   runtime).
+7. `DECISION-010`, `DECISION-011`, `DECISION-018` — Wave 2 (after Wave 1 and the V1
+   task-stage runtime).
 8. `DECISION-012`, `DECISION-013` — Wave 3 (advisory only; after Wave 2).
 9. `DECISION-014` — Laya alignment (after a usable log volume and 006).
 10. `DECISION-015` — post-Jev audit (after at least one Wave 2 class is live).

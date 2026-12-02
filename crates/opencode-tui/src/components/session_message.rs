@@ -18,6 +18,7 @@ pub fn render_user_message_with_code(
     show_timestamps: bool,
     agent: Option<&str>,
     queued: bool,
+    acknowledged: bool,
 ) -> (Vec<Line<'static>>, Vec<Vec<String>>) {
     let mut lines = Vec::new();
     let mut code_blocks = Vec::new();
@@ -79,6 +80,24 @@ pub fn render_user_message_with_code(
             lines.push(Line::from(vec![
                 Span::styled(border_char, border_style),
                 Span::styled(" QUEUED ", badge_style),
+                Span::styled(
+                    " \u{2713} acknowledged \u{00b7} will be considered",
+                    Style::default().fg(theme.success),
+                ),
+            ]));
+        }
+    } else if acknowledged {
+        // The run consumed the queued prompt: tell the user it was ingested and
+        // is now being considered, so a queued message is never left ambiguous.
+        if !lines.is_empty() {
+            lines.push(Line::from(vec![
+                Span::styled(border_char, border_style),
+                Span::styled(
+                    " \u{2713} acknowledged \u{00b7} now being considered",
+                    Style::default()
+                        .fg(theme.success)
+                        .add_modifier(Modifier::BOLD),
+                ),
             ]));
         }
     } else if show_timestamps {
@@ -120,10 +139,11 @@ mod tests {
             cost: 0.0,
             tokens: TokenUsage::default(),
             queued: false,
+            acknowledged: false,
             parts: Vec::new(),
         };
 
-        let lines = render_user_message_with_code(&message, &theme, false, None, false).0;
+        let lines = render_user_message_with_code(&message, &theme, false, None, false, false).0;
 
         let first_span = lines
             .first()
@@ -150,10 +170,11 @@ mod tests {
             cost: 0.0,
             tokens: TokenUsage::default(),
             queued: false,
+            acknowledged: false,
             parts: Vec::new(),
         };
 
-        let lines = render_user_message_with_code(&message, &theme, true, None, true).0;
+        let lines = render_user_message_with_code(&message, &theme, true, None, true, false).0;
         let badge = lines
             .iter()
             .flat_map(|line| line.spans.iter())
@@ -192,14 +213,90 @@ mod tests {
             cost: 0.0,
             tokens: TokenUsage::default(),
             queued: false,
+            acknowledged: false,
             parts: Vec::new(),
         };
 
-        let lines = render_user_message_with_code(&message, &theme, false, None, true).0;
+        let lines = render_user_message_with_code(&message, &theme, false, None, true, false).0;
         assert!(lines
             .iter()
             .flat_map(|line| line.spans.iter())
             .any(|span| span.content == " QUEUED "));
+    }
+
+    #[test]
+    fn queued_message_shows_acknowledgement_footer() {
+        let theme = Theme::default();
+        let message = Message {
+            id: "msg-1".to_string(),
+            role: MessageRole::User,
+            content: "queued work".to_string(),
+            created_at: Utc::now(),
+            agent: None,
+            model: None,
+            mode: None,
+            finish: None,
+            error: None,
+            completed_at: None,
+            cost: 0.0,
+            tokens: TokenUsage::default(),
+            queued: false,
+            acknowledged: false,
+            parts: Vec::new(),
+        };
+
+        let lines = render_user_message_with_code(&message, &theme, false, None, true, false).0;
+        let footer = lines.last().expect("queued message should render a footer");
+        let text: String = footer
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(
+            text.contains("acknowledged"),
+            "queued footer must acknowledge ingestion: {text:?}"
+        );
+        assert!(text.contains('\u{2713}'), "footer must carry a check mark");
+    }
+
+    #[test]
+    fn ingested_message_shows_now_being_considered_footer() {
+        let theme = Theme::default();
+        let message = Message {
+            id: "msg-1".to_string(),
+            role: MessageRole::User,
+            content: "queued work".to_string(),
+            created_at: Utc::now(),
+            agent: None,
+            model: None,
+            mode: None,
+            finish: None,
+            error: None,
+            completed_at: None,
+            cost: 0.0,
+            tokens: TokenUsage::default(),
+            queued: false,
+            acknowledged: false,
+            parts: Vec::new(),
+        };
+
+        let lines = render_user_message_with_code(&message, &theme, true, None, false, true).0;
+        let footer = lines
+            .last()
+            .expect("acknowledged message should render a footer");
+        let text: String = footer
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(
+            text.contains("now being considered"),
+            "ingested footer must state the message is being considered: {text:?}"
+        );
+        assert!(
+            !text.contains(':'),
+            "acknowledgement footer replaces the timestamp row: {text:?}"
+        );
     }
 }
 

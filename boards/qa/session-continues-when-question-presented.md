@@ -5,8 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "todo"
+status: "qa"
 created: "2026-09-30"
+updated: "2026-12-02"
 ---
 
 # Session continues instead of stopping when the question tool is presented to the user
@@ -205,3 +206,94 @@ Candidate non-blocking / continuation paths:
   model steps, and whether that is vanilla-compatible (vanilla resolves the ask on reject and
   resumes, so a "stop forever" expectation would be a deliberate deviation to record on `GATE-002`).
   The separate answer-revision defect (defect A) is tracked by `BUG-058` and is out of scope here.
+
+## Code Recheck — 2026-11-17
+
+Line references above have drifted; re-verified against `development` at this date:
+
+- **H1 confirmed instance.** Only the main prompt path installs the question callback:
+  `crates/opencode-server/src/routes.rs:4716` (`.with_ask_question_callback(question_callback)`).
+  `prompt_child_subagent` (`crates/opencode-server/src/routes.rs:3511`) builds a
+  `SessionPrompt` with no question callback, so a `question` tool call from a `task`
+  subagent runner hits `ToolContext::question`'s no-callback error
+  (`crates/opencode-tool/src/tool.rs:644`, `"Question callback not configured"`) and the
+  loop continues instead of suspending.
+- **Surfacing constraint.** The TUI only lists questions for the *active* session:
+  `crates/opencode-tui/src/app/app.rs:3828` calls `client.list_questions(session_id)` for
+  the current session only (`/session/{id}/question`). A child-session question is therefore
+  invisible unless the operator has navigated into that child session.
+
+### Decision needed before implementation
+
+Installing the callback on the child runner is not sufficient on its own: an unanswered
+child question would block the parent's `task` tool with no visible prompt. Pick one:
+
+- **A (vanilla parity)** — install the callback on every tool-capable runner *and* surface
+  pending questions from child sessions in the parent's question flow (aggregate across
+  descendants of the active session).
+- **B (safe interim)** — withhold the `question` tool from runners that have no callback, so
+  no runner can silently downgrade a question into an error-and-continue. Diverges from
+  vanilla for subagents; record the deviation in `GATE-002`.
+- **C** — install the callback and require the operator to navigate to the child session to
+  answer. Rejected as a default: it can hang a foreground `task` with no signal.
+
+Recommended: **A**, with **B** as the fallback if the parent-side aggregation is too large
+for one pass. Live verification still requires a real `question` from a subagent run.
+
+## Implementation — Option A (2026-11-18)
+
+Owner picked Option A (vanilla parity: block on the ask everywhere and surface child
+questions in the parent's question flow).
+
+- `crates/opencode-server/src/routes.rs`: extracted the inline question callback into
+  `question_callback_for(state, session_id)` and installed it on the `task` subagent runner
+  (`prompt_child_subagent`). Both foreground and background subagent runs go through
+  `run_child_task` -> `prompt_child_subagent`, so a subagent `question` now parks on the ask
+  and returns the answer as the tool result instead of failing with "Question callback not
+  configured" and continuing the turn.
+- `list_session_questions` now aggregates pending questions for the session **and all
+  transitive descendant sessions** (`session_scope_ids`, depth-bounded at 16), with
+  parent-session questions listed first. The reply/reject routes already take the question's
+  own session id from the pending request, and the TUI sends `flow.session_id`, so answering
+  a child question works through the existing session-scoped endpoints.
+- `crates/opencode-tui/src/app/app.rs`: `PendingQuestionFlow` records `from_subagent` when the
+  ask's session differs from the viewed session, and the prompt is prefixed with
+  "Asked by a subagent" so a child ask is not mistaken for the main session's.
+
+### Verification
+
+- `cargo fmt --all -- --check` clean; `cargo clippy -p opencode-server -p opencode-tui
+  --all-targets` clean for the change.
+- `cargo test -p opencode-server --lib` — 78 passed (includes 5 question tests, one new:
+  descendant subagent questions are listed, unrelated sessions are not).
+- `cargo test -p opencode-tui --lib -- --test-threads=1` — 225 passed.
+- Parallel `cargo test -p opencode-tui --lib` still shows the documented
+  `tab_autocomplete_uses_first_candidate` flake and the env-lock poison cascade; both pass
+  serially.
+
+### Remaining QA gate
+
+Live check on a real run: have a `task` subagent call `question` and confirm the parent TUI
+shows "Asked by a subagent", the parent run stays parked (no further model step), and the
+answer reaches the subagent as the tool result.
+
+## Merge Closeout — 2026-11-18
+
+- PR #206 merged into `development` as merge commit `ec5c024` with all required checks green
+  (`fmt`, `check`, `clippy`, `test`, `native (ubuntu-22.04)`); PR state was `CLEAN`.
+- Branch `feature/BUG-056-subagent-question-suspend` deleted remotely and locally; the
+  temporary worktree was removed and `origin` pruned.
+- Card stays in `qa`. Remaining gate is the live subagent-question check listed above.
+
+## Recheck — 2026-12-02
+
+- Re-verified the ask path on `development`: main and child runners both install
+  `question_callback_for`, the prompt loop awaits tool execution before another
+  model step, and the TUI captures input while the prompt is open. The suspend
+  contract is present in code. Details:
+  `work-logs/2026-12-02-question-pause-investigation.md`.
+- Caveat: the fix (`ec5c024`) is **not on `main`** (main is 66 commits behind
+  `development`), so a stable/fleet release build still shows the old
+  non-pausing behavior until the next `development -> main` release.
+- Remaining gates unchanged: live subagent-question check and the missing
+  "no second provider step" regression test.

@@ -374,58 +374,25 @@ impl SessionView {
             .cloned()
             .unwrap_or_default();
 
-        // Find the last assistant message with output tokens > 0 for token display
-        let last_assistant = messages
-            .iter()
-            .rev()
-            .find(|m| matches!(m.role, MessageRole::Assistant) && m.tokens.output > 0);
-
         // TS parity: cost only sums assistant messages.
-        let total_cost: f64 = messages
-            .iter()
-            .filter(|m| matches!(m.role, MessageRole::Assistant))
-            .map(|m| m.cost)
-            .sum();
-        let mut context_and_cost = None;
-        if let Some(assistant_msg) = last_assistant {
-            let t = &assistant_msg.tokens;
-            let total_tokens = t.input + t.output + t.reasoning + t.cache_read + t.cache_write;
-            if total_tokens > 0 {
-                let model_context_limit = {
-                    let providers = self.context.providers.read();
-                    let current_model = self.context.current_model.read();
-                    assistant_msg
-                        .model
-                        .as_ref()
-                        .or(current_model.as_ref())
-                        .and_then(|model_id| {
-                            providers.iter().find_map(|p| {
-                                p.models
-                                    .iter()
-                                    .find(|m| {
-                                        m.id == *model_id
-                                            || m.id
-                                                .rsplit_once('/')
-                                                .map(|(_, suffix)| suffix == model_id)
-                                                .unwrap_or(false)
-                                    })
-                                    .map(|m| m.context_window)
-                            })
-                        })
-                        .unwrap_or(0)
-                };
-
-                let mut context_text = format_number(total_tokens);
-                if model_context_limit > 0 {
-                    let pct =
-                        ((total_tokens as f64 / model_context_limit as f64) * 100.0).round() as u64;
-                    context_text.push_str(&format!(" {}%", pct));
-                }
-
-                let cost_text = format!("${:.2}", total_cost);
-                context_and_cost = Some(format!("{} ({})", context_text, cost_text));
+        let total_cost = super::context_usage::total_cost(&messages);
+        let usage = {
+            let providers = self.context.providers.read();
+            let current_model = self.context.current_model.read();
+            super::context_usage::context_usage(&messages, &providers, current_model.as_deref())
+        };
+        let context_and_cost = usage.map(|usage| {
+            let context_text = super::context_usage::format_context(&usage);
+            if total_cost > 0.0 {
+                format!(
+                    "{} · {}",
+                    context_text,
+                    super::context_usage::format_cost(total_cost)
+                )
+            } else {
+                context_text
             }
-        }
+        });
 
         let content = if is_narrow {
             let mut lines = vec![Line::from(vec![Span::styled(
@@ -780,9 +747,10 @@ impl SessionView {
             animations_enabled,
             session_active,
         };
-        // Pending queue rows render above the live assistant turn; ingested
-        // messages keep their normal transcript order.
-        let order = render_order(messages, pending_assistant_idx);
+        // Queued messages keep their natural transcript order (below the live
+        // assistant turn, including its thinking block) and rely on the
+        // explicit `queued` marker for the QUEUED badge.
+        let order = render_order(messages);
 
         // Revert card: rendered only when its inputs change, otherwise reused.
         if revert_info.is_none() {
@@ -1156,6 +1124,13 @@ impl SessionView {
         self.scroll_offset = (self.scroll_offset + step).min(max_scroll);
     }
 
+    /// Jump the transcript to the newest content and resume following so
+    /// streamed output stays pinned at the bottom.
+    pub fn scroll_to_bottom(&mut self) {
+        self.scroll_offset = self.max_scroll_offset();
+        self.follow_suspended = false;
+    }
+
     pub fn scroll_to_message(&mut self, message_id: &str) {
         if let Some(first_line) = self.message_first_line(message_id) {
             self.scroll_offset = first_line.min(self.max_scroll_offset());
@@ -1168,8 +1143,7 @@ impl SessionView {
     fn message_first_line(&self, message_id: &str) -> Option<usize> {
         let session_ctx = self.context.session.read();
         let messages = session_ctx.messages.get(&self.session_id)?;
-        let pending_assistant_idx = compute_pending_assistant_idx(messages);
-        let order = render_order(messages, pending_assistant_idx);
+        let order = render_order(messages);
         let pos = order
             .iter()
             .position(|&idx| messages[idx].id == message_id)?;
@@ -1230,37 +1204,13 @@ fn is_queue_message(msg: &Message, idx: usize, pending_assistant_idx: Option<usi
         && (msg.queued || pending_assistant_idx.is_some_and(|pending| idx > pending))
 }
 
-/// Render order for the transcript. Queued user messages are lifted above the
-/// live assistant turn (the "build text") so the pending queue is visibly not
-/// part of the conversation, then the live assistant renders last. Once the
-/// server consumes a queued prompt it clears `queued`, and ordering returns to
-/// the normal transcript order automatically.
-fn render_order(messages: &[Message], pending_assistant_idx: Option<usize>) -> Vec<usize> {
-    let queued: Vec<usize> = messages
-        .iter()
-        .enumerate()
-        .filter(|(idx, msg)| is_queue_message(msg, *idx, pending_assistant_idx))
-        .map(|(idx, _)| idx)
-        .collect();
-    if queued.is_empty() {
-        return (0..messages.len()).collect();
-    }
-
-    let anchor = messages
-        .iter()
-        .rposition(|m| matches!(m.role, MessageRole::Assistant));
-    let mut order = Vec::with_capacity(messages.len());
-    for idx in 0..messages.len() {
-        if Some(idx) == anchor || queued.contains(&idx) {
-            continue;
-        }
-        order.push(idx);
-    }
-    order.extend(queued);
-    if let Some(anchor) = anchor {
-        order.push(anchor);
-    }
-    order
+/// Render order for the transcript. Queued user messages keep their natural
+/// transcript position, below the live assistant turn (including its thinking
+/// block), and rely on the explicit `queued` marker for the QUEUED badge and
+/// the acknowledgement footer. Vanilla renders queued messages in place rather
+/// than lifting them above the live turn, so this preserves parity.
+fn render_order(messages: &[Message]) -> Vec<usize> {
+    (0..messages.len()).collect()
 }
 
 fn ordered_spacing(messages: &[Message], order: &[usize], pos: usize) -> usize {
@@ -1407,6 +1357,7 @@ fn message_sig(ctx: &MessageRenderCtx, msg: &Message, idx: usize, globals_hash: 
 
     let is_queued = is_queue_message(msg, idx, ctx.pending_assistant_idx);
     is_queued.hash(&mut h);
+    msg.acknowledged.hash(&mut h);
 
     let is_active = matches!(msg.role, MessageRole::Assistant)
         && ctx.last_assistant_idx == Some(idx)
@@ -1480,6 +1431,7 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                     ctx.show_timestamps,
                     msg.agent.as_deref(),
                     is_queued,
+                    msg.acknowledged,
                 );
             code_blocks.extend(user_code_blocks);
             append_message_lines(
@@ -1907,7 +1859,10 @@ fn copy_rows_for_message(lines: &[Line<'static>], code_blocks: &[Vec<String>]) -
 
     for (idx, line) in lines.iter().enumerate() {
         let text = line_plain_text(line);
-        let trimmed = text.trim_start();
+        // `paint_block_line` right-pads every row to the pane width, so the
+        // trailing spaces must be trimmed too or the `╰───` footer never
+        // matches and the region leaks into following prose/blocks.
+        let trimmed = text.trim();
 
         if region.is_some() {
             if is_code_frame_footer(trimmed) {
@@ -2621,18 +2576,6 @@ fn task_view_subagents_line(
     Line::from(spans)
 }
 
-fn format_number(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::with_capacity(digits.len() + (digits.len() / 3));
-    for (idx, ch) in digits.chars().rev().enumerate() {
-        if idx > 0 && idx % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out.chars().rev().collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2861,6 +2804,7 @@ mod tests {
                     error: None,
                     completed_at: Some(chrono::Utc::now()),
                     queued: false,
+                    acknowledged: false,
                     cost: 0.0,
                     tokens: Default::default(),
                     parts: vec![MessagePart::ToolCall {
@@ -2978,6 +2922,7 @@ mod tests {
             error: None,
             completed_at: completed.then(chrono::Utc::now),
             queued: false,
+            acknowledged: false,
             cost: 0.0,
             tokens: Default::default(),
             parts: vec![MessagePart::Text {
@@ -3151,7 +3096,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_messages_render_above_the_live_assistant_turn() {
+    fn queued_messages_render_below_the_live_assistant_turn() {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
 
@@ -3191,13 +3136,14 @@ mod tests {
         assert!(!queue_one.is_empty(), "queued message must be visible");
         assert!(!queue_two.is_empty(), "queued message must be visible");
         assert!(!build.is_empty(), "live assistant turn must be visible");
+        let build_bottom = *build.iter().max().expect("live turn rows");
         assert!(
-            queue_one.iter().all(|row| *row < build[0]),
-            "queue row {queue_one:?} must render above the live turn {build:?}"
+            queue_one.iter().all(|row| *row > build_bottom),
+            "queue row {queue_one:?} must render below the live turn {build:?}"
         );
         assert!(
-            queue_two.iter().all(|row| *row < build[0]),
-            "queue row {queue_two:?} must render above the live turn {build:?}"
+            queue_two.iter().all(|row| *row > build_bottom),
+            "queue row {queue_two:?} must render below the live turn {build:?}"
         );
         assert!(
             !row_containing(&terminal, "QUEUED").is_empty(),
@@ -3206,7 +3152,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_message_stays_above_a_finalized_tool_call_turn() {
+    fn queued_message_stays_below_a_finalized_tool_call_turn() {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
 
@@ -3257,12 +3203,67 @@ mod tests {
         let build_rows = row_containing(&terminal, "BUILD-STEP");
         assert!(!queue_rows.is_empty() && !build_rows.is_empty());
         assert!(
-            queue_rows[0] < build_rows[0],
-            "queue row {queue_rows:?} must render above the live tool-call turn {build_rows:?}"
+            queue_rows[0] > *build_rows.iter().max().expect("live turn rows"),
+            "queue row {queue_rows:?} must render below the live tool-call turn {build_rows:?}"
         );
         assert!(
             !row_containing(&terminal, "QUEUED").is_empty(),
             "a queued message during a tool call must keep the QUEUED badge"
+        );
+    }
+
+    #[test]
+    fn queued_message_renders_below_a_live_thinking_block() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        *context.show_thinking.write() = true;
+        let session_id = "queued-thinking".to_string();
+        context
+            .session
+            .write()
+            .set_status(&session_id, SessionStatus::Running);
+
+        let mut assistant = message("a1", MessageRole::Assistant, "", false);
+        assistant.parts = vec![MessagePart::Reasoning {
+            text: "THINKING-BEFORE-QUEUE".to_string(),
+        }];
+
+        let mut queued = message("q1", MessageRole::User, "QUEUE-DURING-THINKING", true);
+        queued.queued = true;
+
+        context.session.write().set_messages(
+            &session_id,
+            vec![
+                message("u1", MessageRole::User, "start prompt", true),
+                assistant,
+                queued,
+            ],
+        );
+
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id);
+        let mut terminal = Terminal::new(TestBackend::new(80, 40)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                session.render(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+
+        let thinking_rows = row_containing(&terminal, "THINKING-BEFORE-QUEUE");
+        let queued_rows = row_containing(&terminal, "QUEUE-DURING-THINKING");
+        assert!(!thinking_rows.is_empty(), "thinking block must be visible");
+        assert!(!queued_rows.is_empty(), "queued message must be visible");
+        assert!(
+            thinking_rows
+                .iter()
+                .all(|row| *row < *queued_rows.iter().min().expect("queued rows")),
+            "queued row {queued_rows:?} must render below the thinking block {thinking_rows:?}"
+        );
+        assert!(
+            !row_containing(&terminal, "QUEUED").is_empty(),
+            "a queued message below the thinking block must keep the QUEUED badge"
         );
     }
 
@@ -3489,6 +3490,40 @@ mod tests {
     }
 
     #[test]
+    fn scroll_to_bottom_jumps_to_max_offset_and_resumes_follow() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        let session_id = "bottom-session".to_string();
+        long_session(&session_id, &context, 80);
+
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id.clone());
+        let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
+        for _ in 0..3 {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), &prompt);
+                })
+                .expect("draw");
+        }
+
+        session.scroll_up_by(50);
+        assert!(
+            session.scroll_offset() < session.scroll_limits().1,
+            "scrolling up must move away from the bottom"
+        );
+
+        session.scroll_to_bottom();
+        assert_eq!(
+            session.scroll_offset(),
+            session.scroll_limits().1,
+            "scroll_to_bottom must land on the max offset"
+        );
+    }
+
+    #[test]
     fn scrolling_up_pages_in_older_content_under_windowing() {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
@@ -3559,6 +3594,7 @@ mod tests {
             error: None,
             completed_at: Some(chrono::Utc::now()),
             queued: false,
+            acknowledged: false,
             cost: 0.0,
             tokens: Default::default(),
             parts: vec![
@@ -3611,6 +3647,7 @@ mod tests {
             error: None,
             completed_at: Some(chrono::Utc::now()),
             queued: false,
+            acknowledged: false,
             cost: 0.0,
             tokens: Default::default(),
             parts: vec![MessagePart::Reasoning {
@@ -3709,6 +3746,18 @@ mod tests {
             .collect()
     }
 
+    fn rendered_rows_with_text(text: &str, width: usize) -> Vec<(String, CopyRow)> {
+        let theme = crate::theme::Theme::dark();
+        let rendered = crate::components::session_text::render_text_part_with_code(
+            text,
+            &theme,
+            theme.primary,
+        );
+        let lines = paint_block_lines(rendered.lines, theme.background_panel, theme.primary, width);
+        let rows = copy_rows_for_message(&lines, &rendered.code_blocks);
+        lines.iter().map(line_plain_text).zip(rows).collect()
+    }
+
     #[test]
     fn fenced_code_copy_rows_use_raw_source_with_indentation() {
         let text = "```bash\nsudo sh -c \"zgrep -h 'pharos/add_funds'\" \\\n  | grep '\"request\": \"POST'\n```";
@@ -3748,6 +3797,56 @@ mod tests {
             rows.iter()
                 .any(|row| matches!(row, CopyRow::CodeContinuation)),
             "wrapped rows must be classified as continuations"
+        );
+    }
+
+    #[test]
+    fn fenced_code_copy_plan_handles_multiple_blocks_in_one_message() {
+        let text = "Run it with the project's Python 2.7 environment:\n\n```bash\npython manage.py export_appointments_csv\n```\n\nOr specify dates/output:\n\n```bash\npython manage.py export_appointments_csv \\\n  --start 2025-01-01 \\\n  --end 2026-06-30 \\\n  --output ~/exports/appointments_2025-01-01_to_2026-06-30.csv\n```";
+        let expected = vec![
+            "python manage.py export_appointments_csv",
+            "python manage.py export_appointments_csv \\",
+            "  --start 2025-01-01 \\",
+            "  --end 2026-06-30 \\",
+            "  --output ~/exports/appointments_2025-01-01_to_2026-06-30.csv",
+        ];
+
+        for width in [200usize, 60] {
+            let rows_with_text = rendered_rows_with_text(text, width);
+            let rows: Vec<CopyRow> = rows_with_text.iter().map(|(_, row)| row.clone()).collect();
+            assert_eq!(
+                code_starts(&rows),
+                expected,
+                "width {width}: every block must pair with its own source lines"
+            );
+            assert!(
+                !rows
+                    .iter()
+                    .any(|row| matches!(row, CopyRow::CodeStart(raw) if raw.is_empty())),
+                "width {width}: the second block must not emit empty source rows"
+            );
+            for (text, row) in &rows_with_text {
+                if text.contains('╭') || text.contains('╰') {
+                    assert!(
+                        row.is_chrome(),
+                        "width {width}: fence row must be chrome, got {row:?} for {text:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prose_after_a_fenced_block_stays_normal() {
+        let rows = rendered_rows_with_text("```bash\necho hi\n```\n\nAfter the block.", 120);
+        let after = rows
+            .iter()
+            .find(|(text, _)| text.contains("After the block"))
+            .expect("prose row");
+        assert_eq!(
+            after.1,
+            CopyRow::Normal,
+            "a closing fence must end the code region before following prose"
         );
     }
 

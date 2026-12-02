@@ -5,8 +5,8 @@ use std::sync::Arc;
 use futures::StreamExt;
 use opencode_plugin::{HookContext, HookEvent};
 use opencode_provider::{
-    get_model_context_limit, ChatRequest, Content, ImageUrl, Message, Provider, StreamEvent,
-    StreamUsage, ToolDefinition, ToolErrorKind as StreamToolErrorKind,
+    ChatRequest, Content, ImageUrl, Message, Provider, StreamEvent, StreamUsage, ToolDefinition,
+    ToolErrorKind as StreamToolErrorKind,
 };
 
 use crate::compaction::{CompactionConfig, CompactionEngine, ModelLimits, TokenUsage};
@@ -1144,9 +1144,11 @@ fn extract_text_from_hook_payload(payload: &serde_json::Value) -> Option<String>
 fn resolve_model_limits(input: &StreamInput, provider: &dyn Provider) -> ModelLimits {
     let model = provider.get_model(&input.model.model_id);
     ModelLimits {
-        context: model
-            .map(|info| info.context_window)
-            .unwrap_or_else(|| get_model_context_limit(&input.model.model_id)),
+        // No name-based guessing: an unknown model resolves to a 0 context,
+        // which disables overflow compaction here rather than assuming a window
+        // that may not exist (BUG-076). The interactive prompt loop refuses to
+        // run such a model before reaching this path.
+        context: model.map(|info| info.context_window).unwrap_or(0),
         max_input: None,
         max_output: input
             .agent

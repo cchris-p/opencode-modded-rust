@@ -108,6 +108,12 @@ impl CommandPalette {
                 category: "View".to_string(),
             },
             Command {
+                action: CommandAction::ScrollToBottom,
+                title: "Scroll to bottom".to_string(),
+                keybind: None,
+                category: "View".to_string(),
+            },
+            Command {
                 action: CommandAction::ToggleTips,
                 title: "Hide tips".to_string(),
                 keybind: None,

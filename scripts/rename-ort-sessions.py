@@ -33,17 +33,61 @@ SESSIONS:
 """
 
 
-def default_db_path() -> Path:
+def connect_ro(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+
+
+def data_dirs() -> list[Path]:
     candidates: list[Path] = []
-    data_dir = os.environ.get("OPENCODE_DATA_DIR")
-    if data_dir:
-        candidates.append(Path(data_dir) / "opencode.db")
-    candidates.append(Path.home() / ".local" / "share" / "opencode-ort" / "opencode.db")
-    candidates.append(Path.home() / ".local" / "share" / "opencode" / "opencode.db")
+    for key in ("OPENCODE_DATA_DIR", "OPENCODE_ORT_DATA_DIR"):
+        value = os.environ.get(key)
+        if value:
+            candidates.append(Path(value).expanduser())
+    home = Path.home()
+    if sys.platform == "darwin":
+        support = home / "Library" / "Application Support"
+        candidates.append(support / "opencode-ort")
+    xdg = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg).expanduser() if xdg else home / ".local" / "share"
+    candidates.append(base / "opencode-ort")
+
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        key = str(candidate)
+        if key not in seen:
+            seen.add(key)
+            unique.append(candidate)
+    return unique
+
+
+def candidate_db_paths() -> list[Path]:
+    return [directory / "opencode.db" for directory in data_dirs()]
+
+
+def database_has_sessions(path: Path) -> bool:
+    try:
+        con = connect_ro(path)
+        try:
+            row = con.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sessions'"
+            ).fetchone()
+            return row is not None
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return False
+
+
+def default_db_path() -> Path:
+    candidates = candidate_db_paths()
+    for candidate in candidates:
+        if candidate.is_file() and database_has_sessions(candidate):
+            return candidate
     for candidate in candidates:
         if candidate.is_file():
             return candidate
-    return candidates[-1]
+    return candidates[0]
 
 
 def default_cli_path() -> str:
@@ -57,6 +101,82 @@ def default_cli_path() -> str:
         if candidate and Path(candidate).is_file():
             return candidate
     return "opencode-modded-rust"
+
+
+def config_env_path() -> Path:
+    config_dir = os.environ.get("OPENCODE_CONFIG_DIR")
+    base = Path(config_dir).expanduser() if config_dir else Path.home() / ".config" / "opencode"
+    return base / ".env"
+
+
+def load_shared_env(target: dict[str, str]) -> None:
+    try:
+        lines = config_env_path().read_text().splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key or not all(char.isalnum() or char == "_" for char in key):
+            continue
+        if value and key not in target:
+            target[key] = value
+
+
+def auth_paths() -> list[Path]:
+    return [directory / "auth.json" for directory in data_dirs()]
+
+
+def load_auth_providers() -> set[str]:
+    providers: set[str] = set()
+    for path in auth_paths():
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict):
+            providers.update(str(key) for key in data)
+    return providers
+
+
+def seed_auth(data_dir: Path) -> None:
+    merged: dict[str, Any] = {}
+    for path in reversed(auth_paths()):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict):
+            merged.update(data)
+    if not merged:
+        return
+    destination = data_dir / "auth.json"
+    destination.write_text(json.dumps(merged))
+    try:
+        destination.chmod(0o600)
+    except OSError:
+        pass
+
+
+def fallback_models(env: dict[str, str], providers: set[str]) -> list[str]:
+    models: list[str] = []
+    if env.get("OPENCODE_API_KEY") or "opencode-go" in providers:
+        models.append("opencode-go/deepseek-v4.1-flash")
+    if env.get("DEEPSEEK_API_KEY") or "deepseek" in providers:
+        models.append("deepseek/deepseek-flash")
+    if env.get("ANTHROPIC_API_KEY") or "anthropic" in providers:
+        models.append("anthropic/claude-haiku-4-5")
+    if env.get("OPENAI_API_KEY") or "openai" in providers:
+        models.append("openai/gpt-4o-mini")
+    if env.get("GEMINI_API_KEY") or env.get("GOOGLE_API_KEY") or "google" in providers:
+        models.append("google/gemini-2.5-flash")
+    if env.get("NOVITA_API_KEY") or "novita-ai" in providers:
+        models.append("novita-ai/deepseek/deepseek-v4-pro-0813")
+    return models
 
 
 def running_ort_processes() -> list[str]:
@@ -86,8 +206,16 @@ def extract_text_parts(data: str) -> list[str]:
         payload = json.loads(data or "{}")
     except json.JSONDecodeError:
         return []
+    if isinstance(payload, dict):
+        parts = payload.get("parts", [])
+    elif isinstance(payload, list):
+        parts = payload
+    else:
+        return []
     texts: list[str] = []
-    for part in payload.get("parts", []):
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
         part_type = part.get("part_type")
         text = None
         if isinstance(part_type, dict) and part_type.get("type") == "text":
@@ -104,7 +232,7 @@ def compact(text: str, max_chars: int) -> str:
 
 
 def load_sessions(db: Path, workspace: str | None, max_messages: int, max_chars: int) -> list[dict[str, Any]]:
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    con = connect_ro(db)
     try:
         sql = "SELECT id, title, directory, created_at, updated_at FROM sessions"
         params: list[Any] = []
@@ -195,8 +323,10 @@ def call_llm(cli: str, model: str | None, prompt: str, timeout: int) -> str:
         prefix="ort-title-work-"
     ) as work_dir:
         env = os.environ.copy()
+        load_shared_env(env)
         env["OPENCODE_DATA_DIR"] = data_dir
         env.setdefault("OPENCODE_SERVER_LOG", "0")
+        seed_auth(Path(data_dir))
         command = [cli, "run", "--dir", work_dir, "--format", "default", "--agent", "build"]
         if model:
             command.extend(["--model", model])
@@ -217,15 +347,35 @@ def call_llm(cli: str, model: str | None, prompt: str, timeout: int) -> str:
 
 
 def generate_titles(
-    sessions: list[dict[str, Any]], cli: str, model: str | None, batch_size: int, timeout: int
+    sessions: list[dict[str, Any]],
+    cli: str,
+    models: list[str],
+    batch_size: int,
+    timeout: int,
 ) -> dict[str, str]:
     titles: dict[str, str] = {}
     for start in range(0, len(sessions), batch_size):
         batch = sessions[start : start + batch_size]
-        response = call_llm(cli, model, build_prompt(batch), timeout)
-        parsed = parse_titles(response)
+        parsed: dict[str, str] = {}
+        last_error: Exception | None = None
+        for model in models:
+            label = model or "product default"
+            try:
+                response = call_llm(cli, model, build_prompt(batch), timeout)
+                parsed = parse_titles(response)
+                if parsed:
+                    break
+                last_error = RuntimeError(
+                    f"{label} returned no parseable titles: {compact(response, 200)!r}"
+                )
+            except Exception as error:
+                last_error = error
+                print(
+                    f"rename-ort-sessions: {label} failed: {compact(str(error), 200)}",
+                    file=sys.stderr,
+                )
         if not parsed:
-            raise RuntimeError(f"model returned no parseable titles: {compact(response, 300)!r}")
+            raise RuntimeError(f"all title models failed: {last_error}")
         for session in batch:
             raw = parsed.get(session["id"])
             title = clean_title(raw) if raw else None
@@ -259,7 +409,7 @@ def apply_titles(
     if backup:
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         backup_path = db.with_name(f"{db.name}.rename-backup-{stamp}")
-        source = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        source = connect_ro(db)
         target = sqlite3.connect(backup_path)
         try:
             source.backup(target)
@@ -314,9 +464,27 @@ def main() -> int:
     parser.add_argument("--proposals-in", type=Path, default=None, help="Apply titles from a JSON file")
     args = parser.parse_args()
 
-    db = args.db or default_db_path()
+    db = Path(args.db).expanduser() if args.db else default_db_path()
     if not db.is_file():
-        print(f"rename-ort-sessions: database not found: {db}", file=sys.stderr)
+        print(f"rename-ort-sessions: no ORT database found: {db}", file=sys.stderr)
+        print("candidates checked:", file=sys.stderr)
+        for candidate in candidate_db_paths():
+            print(f"  {candidate}", file=sys.stderr)
+        print(
+            "This tool targets ORT data dirs only; pass --db <path> for a custom location.",
+            file=sys.stderr,
+        )
+        return 2
+    if not database_has_sessions(db):
+        print(
+            f"rename-ort-sessions: {db} has no 'sessions' table; this is not an ORT database",
+            file=sys.stderr,
+        )
+        print("candidates checked:", file=sys.stderr)
+        for candidate in candidate_db_paths():
+            state = "ok" if candidate.is_file() and database_has_sessions(candidate) else "no"
+            print(f"  {state}  {candidate}", file=sys.stderr)
+        print("Pass --db <path> to select the ORT database explicitly.", file=sys.stderr)
         return 2
 
     workspace = str(Path(args.workspace).resolve()) if args.workspace else None
@@ -337,7 +505,15 @@ def main() -> int:
         titles = load_proposals(args.proposals_in)
     else:
         cli = args.cli or default_cli_path()
-        titles = generate_titles(sessions, cli, args.model, args.batch_size, args.timeout)
+        if args.model:
+            models = [args.model]
+        else:
+            env = os.environ.copy()
+            load_shared_env(env)
+            models = fallback_models(env, load_auth_providers())
+            if not models:
+                models = [None]
+        titles = generate_titles(sessions, cli, models, args.batch_size, args.timeout)
 
     for session in sessions:
         titles.setdefault(session["id"], fallback_title(session))
