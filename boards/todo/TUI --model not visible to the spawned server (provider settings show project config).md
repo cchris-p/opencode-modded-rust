@@ -34,6 +34,21 @@ before it calls `std::env::set_var("OPENCODE_TUI_MODEL", model)`
 the variable, and `effective_provider_setup`
 (`crates/opencode-server/src/routes.rs`) falls through to `config.model`.
 
+## Second symptom: "Model ... not found for provider ollama"
+Sending a prompt after selecting a non-default local tag failed with HTTP 400
+`Model \`inkling-2-mini:latest\` not found for provider \`ollama\``.
+
+Root cause: `bootstrap.rs` registers only `OLLAMA_DEFAULT_MODEL_ID`
+(`qwen3:30b`) plus whatever `ollama::resolve(None)` returns as the configured
+`model`. The installed tags are never enumerated from `/api/tags`, so a tag
+that is not the configured model is rejected even though Ollama serves it.
+`ollama-select` originally wrote a shell-only `primary_model` key that the Rust
+resolver ignores.
+
+Mitigation: `ollama-select` now writes the provider-visible `model` key in
+`~/.config/opencode/ollama.json`; the registry then includes that tag and
+`/session/<id>/prompt` returns 200 for `ollama/inkling-2-mini:latest`.
+
 ## Mitigation already shipped
 The standards launcher (`~/standards/opencode-config` `_opencode_rust_exec`)
 now parses the TUI `--model` and passes `OPENCODE_TUI_MODEL` in the child
