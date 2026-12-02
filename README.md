@@ -242,7 +242,7 @@ without cloning this repo or installing a Rust toolchain.
 binary can run it without cloning this repo:
 
 ```bash
-gh release download v0.1.5 --pattern 'rename-ort-sessions.py*'
+gh release download v0.1.6 --pattern 'rename-ort-sessions.py*'
 sha256sum -c rename-ort-sessions.py.sha256
 python3 rename-ort-sessions.py          # dry run
 python3 rename-ort-sessions.py --apply  # write titles (quit ORT first)
