@@ -1729,6 +1729,33 @@ mod session_queue_tests {
     }
 
     #[test]
+    fn merge_session_snapshot_adopts_generated_title_for_default_placeholder() {
+        let mut shared = opencode_session::Session::new("proj", ".");
+        let mut snapshot = opencode_session::Session::new("proj", ".");
+        snapshot.id = shared.id.clone();
+        snapshot.set_title("Flaky login test investigation");
+
+        merge_session_snapshot(&mut shared, snapshot);
+
+        assert_eq!(shared.title, "Flaky login test investigation");
+    }
+
+    #[test]
+    fn merge_session_snapshot_keeps_user_rename_over_generated_title() {
+        let mut shared = opencode_session::Session::new("proj", ".");
+        shared.set_title("My own title");
+        shared.mark_title_user_owned();
+
+        let mut snapshot = opencode_session::Session::new("proj", ".");
+        snapshot.id = shared.id.clone();
+        snapshot.set_title("Generated run title");
+
+        merge_session_snapshot(&mut shared, snapshot);
+
+        assert_eq!(shared.title, "My own title");
+    }
+
+    #[test]
     fn message_info_marks_accepted_prompts_as_queued() {
         let mut session = opencode_session::Session::new("proj", ".");
         let queued = session.add_user_message_with_id("msg_queued", "queued while busy");
@@ -2036,8 +2063,13 @@ mod attach_tool_tests {
 
         async fn chat_stream(
             &self,
-            _request: ChatRequest,
+            request: ChatRequest,
         ) -> std::result::Result<StreamResult, ProviderError> {
+            // Automatic title generation is an auxiliary call; it must not
+            // advance the scripted tool-then-text turn sequence.
+            if request.system.as_deref() == Some(opencode_core::SESSION_TITLE_PROMPT) {
+                return Ok(Box::pin(stream::empty()));
+            }
             let turn = self.calls.fetch_add(1, Ordering::SeqCst);
             let events = if turn == 0 {
                 vec![
@@ -3292,6 +3324,18 @@ fn merge_session_snapshot(
     }
 
     existing.messages = merged;
+
+    // The shared session stays authoritative for a title that already exists,
+    // but a run-generated title must be able to upgrade the creation placeholder.
+    // Adopt the snapshot title only while the shared title is still the default
+    // placeholder; once it is non-default (a generated title already applied or a
+    // user rename that landed while the run was in flight) the shared value wins.
+    if existing.is_default_title()
+        && !snapshot.is_default_title()
+        && !snapshot.title.trim().is_empty()
+    {
+        existing.title = snapshot.title;
+    }
 
     // The shared session stays authoritative for identity and title, so only
     // adopt run-produced state the shared view may not have yet.
