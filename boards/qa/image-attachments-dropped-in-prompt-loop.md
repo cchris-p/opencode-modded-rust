@@ -7,7 +7,7 @@ area: "START"
 spec: ""
 status: "qa"
 created: "2026-11-05"
-updated: "2026-11-05"
+updated: "2026-12-04"
 ---
 
 # Image/file attachments dropped in the prompt loop
@@ -64,3 +64,14 @@ Found while building image support for the VaM `image-interpretation` skill
 - [x] Regression test added and passing.
 - [x] Shipped binary rebuilt/installed with the fix (release `1815b02`, installed as `~/.local/share/ort/bin/current`, 2026-11-05; verified `ask --file` red-PNG -> "Red").
 - [ ] `run --attach` (`/stream`) agentic/tool parity (separate follow-up).
+
+## Merge Closeout - 2026-12-04
+
+- Orphan branch `fix/START-036-image-attachments` (2 commits, 2026-11-05) merged into
+  `development`; it was never opened as a PR and had drifted about a month.
+- Verified on the merged tree: `cargo check -p opencode-provider -p opencode-session` clean;
+  `cargo test -p opencode-provider --lib image_file` ->
+  `openai_chat::tests::user_image_file_part_is_sent_as_image_url ... ok`.
+- Branch deleted after merge; card stays in `qa` pending QA on `development`.
+- Remaining: the `run --attach` (`/stream`) agentic/tool parity follow-up above is out of
+  scope for this merge.
