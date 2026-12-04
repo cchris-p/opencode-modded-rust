@@ -56,8 +56,8 @@ ownership. Its lifecycle is split across paths:
   permanently queued.
 - `merge_session_snapshot` hoists every `queued_pending` message and re-appends it after run
   progress on each snapshot (`routes.rs:3293-3326`), which is why an orphan stays at the
-  bottom of the transcript. This hoisting is placement only (`BUG-080`, on hold); it is not
-  the state defect and must not be changed as part of this card.
+  bottom of the transcript. This hoisting is placement only and has no dedicated card; it is
+  not the state defect and must not be changed as part of this card.
 
 Explicit cancel cannot repair this: `cancel_queued_prompt` only finds prompts still in
 `queue.pending` (`routes.rs:4981-5028`); a prompt popped into the active owner is no longer
@@ -133,8 +133,8 @@ the implementation.**
 - Mid-turn steer injection; durable-resume of queued work (V1 remains no-resume).
 - Redesigning the queued badge/footer or the transcript ordering.
 - Rendering performance work.
-- Styling, formatting, or placement of the queued row (that is `BUG-080`, on hold). This
-  card is state handling and correctness only.
+- Styling of the queued row (that is `BUG-080`, on hold: orange strip + grey background).
+  This card is state handling and correctness only.
 
 ## Done When
 
@@ -176,13 +176,13 @@ unpromoted exits, reconcile on load, recompute status on cancel, debug assertion
 - `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo check -p opencode-server -p opencode-tui`
 **Do not:** change the `QUEUED` badge/footer contract (`GATE-001`, `FEAT-083`) or natural
 transcript order (`BUG-078`); do not mark this card `done` without recorded QA.
-**Placement follow-up:** `BUG-080` covers where a legitimately queued row is drawn; fix
-`BUG-079` first.
+**Styling follow-up:** `BUG-080` (on hold) adds an orange strip + grey background to a
+queued message; it does not cover placement.
 
 ## Closeout (2026-12-04)
 
-- TLA+ study, invariants, and the placement follow-up (`BUG-080`) committed and pushed on
-  `development` at `ad347e4`.
+- TLA+ study, invariants, and the queued-message styling follow-up (`BUG-080`) committed and
+  pushed on `development` at `ad347e4`.
 - Model artifacts: `proofs/QueuedMessageState.*` and `proofs/queued-message-notes.md`.
   Derived invariants SM-1..SM-8 recorded in `invariants/message-queuing.md`.
 - Verification: `current-*` configs violate `QueuedOwned` / `IdleNoQueued` / `StatusSane`;
