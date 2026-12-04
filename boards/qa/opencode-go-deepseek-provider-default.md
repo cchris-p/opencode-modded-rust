@@ -82,3 +82,22 @@ product default model.
   current `development` HEAD (`c2d0702`); later commits are unrelated
   (FEAT-080 update check, CLI-017 `--version`).
 - Still awaiting owner confirmation before moving to `done`.
+
+## Follow-up Regression 2026-12-04 (`BUG-081`)
+
+Owner report: the fleet default `opencode-go/deepseek-v4.1-flash` is still not
+selectable, and this machine keeps landing on `deepseek/deepseek-flash`.
+
+- The transport/default work in this card was correct, but `opencode-go` was
+  never added to the hand-maintained selectable-provider allowlists
+  (`is_v1_catalog_provider`, `V1_PROVIDER_IDS`, `AUTH_ENV_PROVIDERS`,
+  `provider_auth_status_from_runtime`, `effective_provider_setup` auth map).
+  It was therefore absent from `Settings > Provider`, `GET /provider`,
+  `GET /config/providers`, and `auth list`. Same gap `FEAT-067` hit for
+  `novita-ai`.
+- This workspace additionally pinned `"model": "deepseek/deepseek-flash"` in the
+  tracked `opencode.jsonc` and in the machine-local `opencode.json`, so project
+  config outranked the product default (see `BUG-010`/`FEAT-015` precedence).
+- Fixed and tracked in `BUG-081`; regression test added. This card stays in `qa`
+  until `BUG-081`'s live provider-surface verification and this card's owner QA
+  both complete.
