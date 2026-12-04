@@ -5,7 +5,7 @@ priority: "P3"
 type: "bug"
 area: "BUG"
 spec: "invariants/message-queuing.md"
-status: "doing"
+status: "qa"
 created: "2026-12-04"
 ---
 
@@ -53,7 +53,8 @@ These two changes only, applied to a message rendered in the queued state.
 - Refocused 2026-12-04: prior placement/hoisting/decision content removed. Owner: queued
   message styling is good for now; the only requested change is the orange strip plus grey
   background.
-- On hold (`boards/hold/`). Out of scope for `BUG-079`; do not fold into the state fix.
+- On hold (`boards/hold/`) when scoped; out of scope for `BUG-079`; do not fold into the state
+  fix. Implemented 2026-12-04 and moved to `qa`.
 
 ## Dev Notes
 
@@ -72,3 +73,9 @@ These two changes only, applied to a message rendered in the queued state.
     when `is_queue_message(...)`.
 - Verification: `cargo test -p opencode-tui --lib` (269 passed), `cargo fmt --check`, and
   `cargo clippy -p opencode-tui --all-targets` (pre-existing warnings only).
+## Closeout (2026-12-04)
+
+- PR #225 (`fix/BUG-080-queued-message-styling`) merged into `development`.
+- Remote and local task branch cleaned up; checkout returned to synced `development`.
+- Awaiting QA on `development`; no QA report recorded yet. Merge alone does not promote this
+  card.
