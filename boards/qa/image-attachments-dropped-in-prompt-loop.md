@@ -75,3 +75,9 @@ Found while building image support for the VaM `image-interpretation` skill
 - Branch deleted after merge; card stays in `qa` pending QA on `development`.
 - Remaining: the `run --attach` (`/stream`) agentic/tool parity follow-up above is out of
   scope for this merge.
+
+## Release - 2026-12-04 (shipped in v0.1.7)
+
+- The image/file attachment delivery work (branch merge `03b63d8`) shipped in
+  `v0.1.7` (release PR #223, merge `6dc24cb`) and deployed to all active
+  machines.

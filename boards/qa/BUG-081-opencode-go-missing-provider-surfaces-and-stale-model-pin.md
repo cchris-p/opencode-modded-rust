@@ -243,3 +243,14 @@ credential/plan problem for the profile, not the default-model path.
   `odn`, `ortsel`) intentionally uses that model and bypasses the default.
 - Card may remain in `qa` for the next release/owner check; the default-model
   defect **on this machine** is fixed and verified.
+
+## Release - 2026-12-04 (v0.1.7 shipped; default verified on installed binary)
+
+- The provider-surface allowlist work (#220) and the machine-local pin removal
+  shipped in `v0.1.7` (release PR #223, merge `6dc24cb`); all active machines
+  verified at that commit.
+- The installed `opencode-modded-rust` on this host is now `0.1.7`.
+- `debug config` in this workspace resolves `opencode-go/deepseek-v4.1-flash`
+  after removing the stale `opencode.json` pin (see QA Correction above).
+- Card stays in `qa`; a future manual model selection will re-pin the workspace
+  by design (FEAT-015).

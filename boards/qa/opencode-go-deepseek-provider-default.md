@@ -101,3 +101,12 @@ selectable, and this machine keeps landing on `deepseek/deepseek-flash`.
 - Fixed and tracked in `BUG-081`; regression test added. This card stays in `qa`
   until `BUG-081`'s live provider-surface verification and this card's owner QA
   both complete.
+
+## Release - 2026-12-04 (opencode-go default shipped in v0.1.7)
+
+- `opencode-go/deepseek-v4.1-flash` is the product default and `opencode-go` is
+  selectable in all provider surfaces in `v0.1.7` (PRs #220/#221, release PR
+  #223, merge `6dc24cb`), deployed to all active machines.
+- Per BUG-081, ORT does not read vanilla
+  `~/.local/state/opencode/model.json`; resolution is `OPENCODE_TUI_MODEL` ->
+  workspace `opencode.json{,c}` -> product default.

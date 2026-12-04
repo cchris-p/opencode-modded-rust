@@ -209,3 +209,14 @@ Verification on `development` (`188c181`):
 - The same pause checks also PASS on the installed `v0.1.6` (`88e0502`) binary,
   proving the runtime suspend contract was already released; only the TUI display
   (`BUG-084`) differed.
+
+## Release - 2026-12-04 (suite shipped and validated on the deployed binary)
+
+- The suite and its pause checks shipped in `v0.1.7` (release PR #223, merge
+  `6dc24cb`).
+- Post-deploy validation with
+  `QA_BIN=~/.local/share/ort/bin/current/opencode-modded-rust`:
+  `scripts/qa/ort-qa.sh all` -> ALL CHECKS PASSED on the installed `v0.1.7`
+  artifact, including `question-pause`, `permission-pause`,
+  `tui-question-pause`, `tui-permission-pause`, and the 8s inter-press
+  `tui-interrupt`.

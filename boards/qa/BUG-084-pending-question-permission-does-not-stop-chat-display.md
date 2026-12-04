@@ -107,3 +107,15 @@ New QA checks added to the `QA-003` suite; see `docs/qa-self-qa.md`.
 - `BUG-057` - interrupt does not stop a thinking turn (adjacent running-state /
   control surface).
 - `QA-003` - ORT self-QA suite; hosts the new pause checks.
+
+## Release - 2026-12-04 (v0.1.7 shipped and deployed)
+
+- Release PR #223 (`development -> main`) merged as `6dc24cb`; `v0.1.7`
+  published with Linux/macOS/native assets and the manifest.
+- Fleet deploy: all active machines verified at `6dc24cb`; inactive/disabled
+  skipped (`~/.local/share/ort/deploy-reports/standards-deploy-ort-20261204T224003Z.tsv`).
+- Post-deploy QA on the installed `v0.1.7` binary: `scripts/qa/ort-qa.sh all`
+  PASSED, including `tui-question-pause` and `tui-permission-pause` (the panes
+  show `waiting for your answer`, no spinner/`running…`).
+- Card stays in `qa` for owner live confirmation; the code and release are
+  delivered.
