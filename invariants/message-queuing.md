@@ -125,6 +125,11 @@ Approved 2026-09-21 via `GATE-001`. Implementation status: 1-9, 11, and 12 are i
 partially implemented (in-memory queue plus transcript persistence, no resume); 13 holds (no
 lifecycle changes).
 
+As of 2026-12-04 the marker/ownership state machine does **not** satisfy the derived
+state-machine invariants below: abort, failure, or a process restart can orphan a
+`queued_pending` marker, and the TUI then shows `will be considered` forever. See
+`BUG-079`, `proofs/QueuedMessageState.tla`, and `proofs/queued-message-notes.md`.
+
 1. **One active run per session.** A session executes at most one agentic prompt at a time.
    Concurrency across different sessions is allowed and independent.
 
@@ -180,6 +185,48 @@ lifecycle changes).
 
 13. **No lifecycle side effects.** Queuing must not change `ort` TUI launch/attach/detach or
     same-workspace server reuse behavior; those remain owned by their own board items.
+
+### State-Machine Invariants (TLA+ model, 2026-12-04)
+
+Status: **model-verified for the corrected design; not yet implemented.** The current
+implementation violates SM-1, SM-2, and SM-6 (`BUG-079`). Canonical model:
+`proofs/QueuedMessageState.tla` (`Mode = "fixed"`); current-behavior model and TLC traces:
+`proofs/queued-message-notes.md`.
+
+The `queued_pending` marker is a **derived ownership fact**, not an independent flag:
+
+- **SM-1 (`QueuedOwned`).** A user message with `queued_pending = true` is either in the
+  per-session waiting queue or held as the single active owner. No orphan marker state may
+  exist.
+- **SM-2 (`IdleNoQueued`).** An `idle` session has no message marked queued.
+- **SM-3 (`QueueSane`).** Waiting entries are unique, marked queued, and admitted.
+- **SM-4 (`Fifo`).** Waiting order is a subsequence of acceptance order.
+- **SM-5 (`OwnerSane`).** At most one owner; owner is `none` iff the runner phase is `idle`.
+- **SM-6 (`StatusSane`).** `idle` iff there is no drain, no owner, and an empty queue;
+  `queued` implies a non-empty waiting queue.
+- **SM-7 (`CancelRemoved`).** A cancelled prompt is not still waiting.
+- **SM-8 (`EventuallyNotQueued`).** Every admitted prompt eventually stops advertising
+  `will be considered`, whether by execution, cancellation, abort finalization, or startup
+  reconciliation (liveness under weak fairness of the state machine).
+
+Corrected lifecycle rules that make these inductive:
+
+1. Clear `queued_pending` atomically when ownership leaves the waiting queue (drain pop), or
+   define it to mean exactly "in the waiting queue". A message must never be marked queued
+   while owned by the active runner.
+2. Every exit before consumption (abort, panic, timeout, provider-setup failure, early
+   return) finalizes the owned prompt as a terminal non-queued turn.
+3. Startup reconciles persisted `queued_pending` messages: after restart there is no queue
+   entry, so clear the marker and mark the turn explicitly unstarted (V1 no-resume), or
+   durably rebuild the queue if resume is adopted.
+4. Recompute run status when the last waiting prompt is cancelled so `queued` never outlives
+   queue membership.
+
+An end-of-run auto-sweep that re-executes orphaned markers is explicitly **rejected**
+(`BUG-079`, `EnableAutoSweep` in the model): it fires only after the orphan exists, it
+re-runs prompts the user aborted, and it is redundant once ownership is authoritative.
+Recovery is reconciliation (clear the marker, mark the turn unstarted); it never
+auto-runs a prompt, preserving the V1 no-resume contract.
 
 ---
 
