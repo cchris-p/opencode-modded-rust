@@ -5,8 +5,9 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: ""
-status: "todo"
+status: "done"
 created: "2026-12-04"
+updated: "2026-12-04"
 ---
 
 # Make terminal output collapse/expansion a toggleable ability
@@ -166,3 +167,49 @@ fixed presentation.
 - Do not conflate this with `show_tool_details`: that switch removes all tool detail globally and
   renders completed calls empty; this toggle keeps the command row and only gates the terminal
   output body + expansion.
+
+## Dev Notes - 2026-12-04
+
+- Decisions resolved: default ON (preserves shipped output); name `/terminal-output`
+  (+ `/output`, `/toggle-output`), config `tui.terminal_output`, ui key
+  `terminal_output_visibility`, optional keybind `terminal_output`.
+- Added `terminal_output` to `TuiConfig` and `KeybindsConfig` plus the keybind deep-merge
+  (`crates/opencode-config/src/schema.rs`).
+- Added `AppContext::show_terminal_output`, seeded with FEAT-053 precedence (kv override > config >
+  built-in `true`), and `toggle_terminal_output`.
+- Registered `/terminal-output` (Display), a palette entry with dynamic Hide/Show label, and
+  keybind dispatch.
+- Threaded the flag through `RenderContext` (also hashed into the layout-cache globals) ->
+  `render_tool_call_part` -> `render_tool_call` -> `render_bash_block`; the block computes
+  `show_body = show_tool_details && show_terminal_output`, so OFF suppresses the output body and
+  expand affordance while keeping the `$` command row and the `bash_status` running/exit line.
+- `show_tool_details`, FEAT-028 run compaction, and per-call expansion stay independent; the
+  existing `Completed && !show_tool_details -> empty` behavior is unchanged.
+- Docs: `docs/opencode-config.md` (`terminal_output` row) and `docs/opencode-tui.md` (toggle list +
+  reduced-mode note).
+- Tests: `terminal_output_off_shows_only_command_and_status`,
+  `terminal_output_on_keeps_output_and_expand_affordance`,
+  `terminal_output_off_still_shows_running_and_failed_status`,
+  `terminal_output_precedence_kv_over_config_over_default`.
+- Branch `feature/FEAT-086-terminal-output-toggle`.
+
+## QA - 2026-12-04
+
+- `cargo fmt --all --check` clean.
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo check --workspace --all-targets` clean.
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo clippy -p opencode-tui -p opencode-config --all-targets`: no
+  new warnings (pre-existing workspace warnings only).
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-tui -p opencode-config`: 261 opencode-tui
+  tests plus config tests pass, including the four new tests.
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test --workspace --exclude opencode-cli -- --test-threads=1`:
+  pass.
+- CI on PR #219: fmt, check, clippy, test, and native (ubuntu-22.04) all pass.
+- Residual: interactive `ort` TUI verification was not performed in this pass; ON/OFF rendering and
+  status behavior are covered by unit tests.
+
+### Merge Closeout - 2026-12-04
+
+- PR #219 merged into `development` via merge commit `af831f5fe84ff45da915e8484e8066901e7f4728`.
+- Remote feature branch `feature/FEAT-086-terminal-output-toggle` deleted by
+  `gh pr merge --delete-branch`; local checkout returned to `development` (up to date with origin).
+- Automated QA green; card moved `todo -> done`.
