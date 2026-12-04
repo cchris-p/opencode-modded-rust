@@ -77,6 +77,7 @@ struct MessageRenderCtx<'a> {
     show_timestamps: bool,
     show_tool_calls: bool,
     show_tool_details: bool,
+    show_terminal_output: bool,
     semantic_hl: bool,
     collapsed_reasoning: &'a HashSet<String>,
     expanded_tool_calls: &'a HashSet<String>,
@@ -686,6 +687,7 @@ impl SessionView {
         let show_timestamps = *self.context.show_timestamps.read();
         let show_tool_calls = *self.context.show_tool_calls.read();
         let show_tool_details = *self.context.show_tool_details.read();
+        let show_terminal_output = *self.context.show_terminal_output.read();
         let semantic_hl = *self.context.semantic_highlight.read();
         let include_background_subagents = self.context.experimental_background_subagents();
         let animations_enabled = *self.context.animations_enabled.read();
@@ -711,6 +713,7 @@ impl SessionView {
         show_timestamps.hash(&mut globals_hasher);
         show_tool_calls.hash(&mut globals_hasher);
         show_tool_details.hash(&mut globals_hasher);
+        show_terminal_output.hash(&mut globals_hasher);
         semantic_hl.hash(&mut globals_hasher);
         include_background_subagents.hash(&mut globals_hasher);
         last_assistant_idx.hash(&mut globals_hasher);
@@ -737,6 +740,7 @@ impl SessionView {
             show_timestamps,
             show_tool_calls,
             show_tool_details,
+            show_terminal_output,
             semantic_hl,
             collapsed_reasoning: &self.collapsed_reasoning,
             expanded_tool_calls: &self.expanded_tool_calls,
@@ -1681,6 +1685,7 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                                                 running_tool_call,
                                                 ctx.expanded_tool_calls.contains(id),
                                                 ctx.show_tool_details,
+                                                ctx.show_terminal_output,
                                                 ctx.content_width,
                                                 ctx.activity_frame,
                                                 ctx.animations_enabled,
@@ -1714,6 +1719,7 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                                     running_tool_call,
                                     ctx.expanded_tool_calls.contains(id),
                                     ctx.show_tool_details,
+                                    ctx.show_terminal_output,
                                     ctx.content_width,
                                     ctx.activity_frame,
                                     ctx.animations_enabled,
@@ -2055,6 +2061,7 @@ fn render_tool_call_part(
     running_tool_call: Option<&str>,
     expanded: bool,
     show_tool_details: bool,
+    show_terminal_output: bool,
     width: usize,
     activity_frame: usize,
     animations_enabled: bool,
@@ -2067,6 +2074,7 @@ fn render_tool_call_part(
         tool_call_state(id, tool_results, running_tool_call),
         tool_results,
         show_tool_details,
+        show_terminal_output,
         expanded,
         width,
         activity_frame,

@@ -795,6 +795,10 @@ impl App {
                     self.context.toggle_tool_details();
                     return Ok(());
                 }
+                if self.matches_keybind("terminal_output", *key) {
+                    self.context.toggle_terminal_output();
+                    return Ok(());
+                }
                 if self.matches_keybind("input_clear", *key) {
                     self.prompt.clear();
                     return Ok(());
@@ -2251,6 +2255,9 @@ impl App {
             }
             CommandAction::ToggleToolDetails => {
                 self.context.toggle_tool_details();
+            }
+            CommandAction::ToggleTerminalOutput => {
+                self.context.toggle_terminal_output();
             }
             CommandAction::ToggleDensity => {
                 self.context.toggle_message_density();
@@ -4900,6 +4907,7 @@ impl App {
         let show_thinking = *self.context.show_thinking.read();
         let show_tool_calls = *self.context.show_tool_calls.read();
         let show_tool_details = *self.context.show_tool_details.read();
+        let show_terminal_output = *self.context.show_terminal_output.read();
         let density = *self.context.message_density.read();
         let semantic_hl = *self.context.semantic_highlight.read();
         let show_header = *self.context.show_header.read();
@@ -4910,6 +4918,7 @@ impl App {
             show_thinking,
             show_tool_calls,
             show_tool_details,
+            show_terminal_output,
             density,
             semantic_hl,
             show_header,

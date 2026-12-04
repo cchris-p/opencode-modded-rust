@@ -32,6 +32,7 @@ over config, and config wins over the built-in default.
 | `thinking` | boolean | `true` |
 | `tool_calls` | boolean | `true` |
 | `tool_details` | boolean | `true` |
+| `terminal_output` | boolean | `true` |
 | `timestamps` | boolean | `false` |
 | `message_density` | `compact` \| `cozy` | `compact` |
 | `semantic_highlight` | boolean | `true` |

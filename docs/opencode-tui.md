@@ -35,7 +35,7 @@ Defined in: `crates/opencode-tui/src/branding.rs`
 
 ## Display state and toggles
 
-- Display toggles (thinking, tool calls, tool details, timestamps, message
+- Display toggles (thinking, tool calls, tool details, terminal output, timestamps, message
   density, semantic highlight, header, scrollbar, tips) persist in a runtime
   key-value file: `dirs::state_dir()/opencode/kv.json` (for example
   `~/.local/state/opencode/kv.json`).
@@ -47,7 +47,9 @@ Defined in: `crates/opencode-tui/src/branding.rs`
 - Tool calls render through the shared block pipeline (gutter, background,
   padding, word-aware wrapping). Bash/shell uses a distinct terminal block: a
   `$`-prefixed command wrapped to width, output in an inset `│` region, and a
-  trailing running/exit-status line.
+  trailing running/exit-status line. `/terminal-output` (alias `/output`)
+  toggles the output region and its expand affordance; when off, only the
+  command row and the running/exit-status line render.
 
 ## Development notes
 

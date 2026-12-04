@@ -75,6 +75,7 @@ pub enum CommandAction {
     ToggleThinking,
     ToggleToolCalls,
     ToggleToolDetails,
+    ToggleTerminalOutput,
     ToggleDensity,
     ToggleSemanticHighlight,
     ToggleHeader,
@@ -450,6 +451,17 @@ impl CommandRegistry {
             keybind: None,
             suggested: false,
             action: CommandAction::ToggleToolCalls,
+        });
+
+        self.register(SlashCommand {
+            name: "/terminal-output".to_string(),
+            aliases: vec!["/output".to_string(), "/toggle-output".to_string()],
+            title: "Toggle Terminal Output".to_string(),
+            description: "Show/hide terminal command output".to_string(),
+            category: CommandCategory::Display,
+            keybind: None,
+            suggested: false,
+            action: CommandAction::ToggleTerminalOutput,
         });
 
         self.register(SlashCommand {
