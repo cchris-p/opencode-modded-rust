@@ -26,6 +26,14 @@ ORT self-QA checks:
                    OpenAI-compatible provider path. Regression net for BUG-057.
   tui-interrupt    Real TUI `Esc Esc` issues the abort and generation stops.
                    Covers the TUI client path the server check cannot.
+  question-pause   A pending `question` tool parks the run: no further model
+                   step until the question is answered (BUG-056).
+  permission-pause A pending permission ask parks the run: no further model
+                   step until the permission is answered.
+  tui-question-pause   Real TUI shows the question prompt and the run stays
+                   parked until it is answered.
+  tui-permission-pause Real TUI shows the permission prompt and the run stays
+                   parked until it is answered.
 EOF
 }
 
@@ -33,6 +41,10 @@ run() {
   case "$1" in
     interrupt)      exec "$HERE/ort-qa-interrupt.sh" "${@:2}" ;;
     tui-interrupt)  exec "$HERE/ort-qa-tui-interrupt.sh" "${@:2}" ;;
+    question-pause)   exec "$HERE/ort-qa-pause.sh" question "${@:2}" ;;
+    permission-pause) exec "$HERE/ort-qa-pause.sh" permission "${@:2}" ;;
+    tui-question-pause)   exec "$HERE/ort-qa-tui-pause.sh" question "${@:2}" ;;
+    tui-permission-pause) exec "$HERE/ort-qa-tui-pause.sh" permission "${@:2}" ;;
     *)
       echo "unknown check: $1" >&2
       list_checks >&2
@@ -47,6 +59,10 @@ case "${1:-}" in
   all)
     "$HERE/ort-qa-interrupt.sh"
     "$HERE/ort-qa-tui-interrupt.sh"
+    "$HERE/ort-qa-pause.sh" question
+    "$HERE/ort-qa-pause.sh" permission
+    "$HERE/ort-qa-tui-pause.sh" question
+    "$HERE/ort-qa-tui-pause.sh" permission
     echo "ort-qa: ALL CHECKS PASSED"
     ;;
   *) run "$@" ;;

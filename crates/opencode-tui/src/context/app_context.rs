@@ -133,6 +133,9 @@ pub struct AppContext {
     pub sidebar_mode: RwLock<SidebarMode>,
     pub animations_enabled: RwLock<bool>,
     pub pending_permissions: RwLock<usize>,
+    /// True while a question or permission prompt is open and the active run is
+    /// parked waiting for the user's answer (BUG-056 display parity).
+    pub awaiting_input: RwLock<bool>,
     pub update_notice: RwLock<Option<UpdateNotice>>,
     pub show_timestamps: RwLock<bool>,
     pub show_thinking: RwLock<bool>,
@@ -219,6 +222,7 @@ impl AppContext {
             sidebar_mode: RwLock::new(SidebarMode::Auto),
             animations_enabled: RwLock::new(true),
             pending_permissions: RwLock::new(0),
+            awaiting_input: RwLock::new(false),
             update_notice: RwLock::new(None),
             show_timestamps: RwLock::new(seed_timestamps(&ui_kv, tui.and_then(|t| t.timestamps))),
             show_thinking: RwLock::new(seed_bool(
@@ -331,6 +335,14 @@ impl AppContext {
 
     pub fn set_pending_permissions(&self, count: usize) {
         *self.pending_permissions.write() = count;
+    }
+
+    pub fn set_awaiting_input(&self, awaiting: bool) {
+        *self.awaiting_input.write() = awaiting;
+    }
+
+    pub fn awaiting_input(&self) -> bool {
+        *self.awaiting_input.read()
     }
 
     pub fn set_update_notice(&self, notice: Option<UpdateNotice>) {

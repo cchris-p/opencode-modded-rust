@@ -25,6 +25,8 @@ Do not pin a workspace `model` to a superseded default: a project `opencode.json
 
 Manual selection is **project-level**: it is stored in the workspace's own `opencode.json` and applies to that workspace, not to every workspace on the machine. The product default only applies while no manual selection exists, or after a reset.
 
+ORT does **not** read vanilla OpenCode's `~/.local/state/opencode/model.json`; that file is vanilla state and has no effect on this product. ORT resolves the model as: `OPENCODE_TUI_MODEL` (TUI `--model` / profile launcher) -> workspace `opencode.json`, then `opencode.jsonc` -> product default `opencode-go/deepseek-v4.1-flash`.
+
 When Ollama is highlighted, press `u` to edit the Ollama host/base URL from the same screen.
 
 ### Remote Ollama endpoints

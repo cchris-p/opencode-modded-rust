@@ -660,13 +660,8 @@ impl App {
                             // second press unmistakable instead of relying on the
                             // subtle status-line hint (BUG-057).
                             if self.prompt.interrupt_confirmation_active() {
-                                let key = self
-                                    .context
-                                    .keybind
-                                    .read()
-                                    .print("session_interrupt");
-                                let message =
-                                    format!("Press {} again to interrupt", key);
+                                let key = self.context.keybind.read().print("session_interrupt");
+                                let message = format!("Press {} again to interrupt", key);
                                 let duration = self.prompt.interrupt_confirm_window_ms();
                                 self.toast.show(ToastVariant::Warning, &message, duration);
                             }
@@ -4862,6 +4857,11 @@ impl App {
         let before_active = self.prompt.spinner_active();
         let before_kind = self.prompt.spinner_task_kind();
 
+        // While a question or permission prompt is open the run is parked on the
+        // user's answer. Do not render it as an active "thinking" turn.
+        let awaiting_input = self.permission_prompt.is_open || self.question_prompt.is_open;
+        self.context.set_awaiting_input(awaiting_input);
+
         let Route::Session { session_id } = self.context.current_route() else {
             self.prompt.set_spinner_active(false);
             self.prompt.clear_interrupt_confirmation();
@@ -4873,7 +4873,7 @@ impl App {
             let session_ctx = self.context.session.read();
             session_ctx.status(&session_id).clone()
         };
-        let is_active = !matches!(status, SessionStatus::Idle);
+        let is_active = !matches!(status, SessionStatus::Idle) && !awaiting_input;
         self.prompt.set_spinner_active(is_active);
         if !is_active {
             self.prompt.clear_interrupt_confirmation();
@@ -4945,6 +4945,8 @@ impl App {
     fn draw(&mut self) -> anyhow::Result<()> {
         self.context
             .set_pending_permissions(self.permission_prompt.pending_count());
+        self.context
+            .set_awaiting_input(self.permission_prompt.is_open || self.question_prompt.is_open);
 
         let route = self.context.current_route();
         if let Route::Session { session_id } = &route {

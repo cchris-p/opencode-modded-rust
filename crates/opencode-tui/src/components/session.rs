@@ -87,6 +87,7 @@ struct MessageRenderCtx<'a> {
     activity_frame: usize,
     animations_enabled: bool,
     session_active: bool,
+    awaiting_input: bool,
 }
 
 pub struct SessionView {
@@ -695,6 +696,7 @@ impl SessionView {
 
         let session_ctx = self.context.session.read();
         let session_active = !matches!(session_ctx.status(&self.session_id), SessionStatus::Idle);
+        let awaiting_input = self.context.awaiting_input();
         let empty_messages: Vec<Message> = Vec::new();
         let messages = session_ctx
             .messages
@@ -716,6 +718,7 @@ impl SessionView {
         show_terminal_output.hash(&mut globals_hasher);
         semantic_hl.hash(&mut globals_hasher);
         include_background_subagents.hash(&mut globals_hasher);
+        awaiting_input.hash(&mut globals_hasher);
         last_assistant_idx.hash(&mut globals_hasher);
         pending_assistant_idx.hash(&mut globals_hasher);
         revert_info.is_some().hash(&mut globals_hasher);
@@ -750,6 +753,7 @@ impl SessionView {
             activity_frame,
             animations_enabled,
             session_active,
+            awaiting_input,
         };
         // Queued messages keep their natural transcript order (below the live
         // assistant turn, including its thinking block) and rely on the
@@ -1463,6 +1467,7 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
             }
             let is_active_assistant = ctx.last_assistant_idx == Some(idx)
                 && ctx.session_active
+                && !ctx.awaiting_input
                 && msg.error.is_none()
                 && finish_allows_running_tool(msg.finish.as_deref());
             let assistant_marker = assistant_marker_color(msg.agent.as_deref(), ctx.theme);

@@ -18,6 +18,13 @@ Scenarios (env `MOCK_SCENARIO`):
                     emit reasoning deltas forever. Models the "thinking with no
                     visible output" phase where interrupt historically hangs.
   text              emit a short text reply, then finish_reason stop + [DONE].
+  question_call     first conversation step emits a `question` tool call, then
+                    finishes; later steps emit a short text reply + stop. Used
+                    to prove a pending question parks the run.
+  permission_call   first conversation step emits a `read` tool call for an
+                    out-of-workspace path (always asks permission), then
+                    finishes; later steps finish with text. Used to prove a
+                    pending permission parks the run.
 
 Env:
   MOCK_PORT       port to bind (default 0 = ephemeral; printed on stdout)
@@ -44,6 +51,7 @@ LOG_PATH = os.environ.get("MOCK_LOG", "")
 
 _lock = threading.Lock()
 _next_id = 0
+_tool_call_emitted = False
 _log_fh = None
 
 
@@ -102,26 +110,143 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        global _next_id
+        global _next_id, _tool_call_emitted
         length = int(self.headers.get("Content-Length", "0") or 0)
+        body = {}
         try:
-            _ = self.rfile.read(length)
+            raw = self.rfile.read(length)
+            body = json.loads(raw or b"{}")
         except Exception:
-            pass
+            body = {}
         if "chat/completions" not in self.path:
             self.send_response(404)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
 
+        tool_names = []
+        for tool in body.get("tools") or []:
+            if isinstance(tool, dict):
+                fn = tool.get("function") or {}
+                if isinstance(fn, dict) and fn.get("name"):
+                    tool_names.append(fn["name"])
+        roles = [
+            m.get("role")
+            for m in (body.get("messages") or [])
+            if isinstance(m, dict)
+        ]
+        # A "conversation" step is one the agent runtime issues with the tool
+        # catalogue, as opposed to the title/summary side requests. Only these
+        # count toward a "second model step while a prompt is pending" signal.
+        is_conversation = bool(tool_names) and "user" in roles
+
         with _lock:
             req_id = _next_id
             _next_id += 1
-        log("open", id=req_id, path=self.path, scenario=SCENARIO)
+        log(
+            "open",
+            id=req_id,
+            path=self.path,
+            scenario=SCENARIO,
+            conversation=is_conversation,
+            tools=tool_names,
+            roles=roles,
+        )
         started = time.time()
 
         try:
             self._send_headers()
+
+            if SCENARIO in ("question_call", "permission_call"):
+                # Emit a single tool call on the first conversation step, then a
+                # plain follow-up on any later step. A well-behaved runtime parks
+                # on the tool (question / permission ask) and issues no later
+                # step until the harness answers; a broken one continues here.
+                emit_tool = False
+                with _lock:
+                    if is_conversation and not _tool_call_emitted:
+                        _tool_call_emitted = True
+                        emit_tool = True
+                log("step", id=req_id, emit_tool=emit_tool, conversation=is_conversation)
+                if emit_tool:
+                    if SCENARIO == "question_call":
+                        name = "question"
+                        args = {
+                            "questions": [
+                                {
+                                    "question": "Proceed with the QA question pause check?",
+                                    "header": "QA confirm",
+                                    "options": [
+                                        {
+                                            "label": "Proceed",
+                                            "description": "Answer and resume the run",
+                                        },
+                                        {
+                                            "label": "Stop",
+                                            "description": "Reject and resume the run",
+                                        },
+                                    ],
+                                }
+                            ]
+                        }
+                    else:
+                        name = "read"
+                        args = {"file_path": "/etc/hostname"}
+                    self._chunk(
+                        sse(
+                            {
+                                "choices": [
+                                    {
+                                        "delta": {
+                                            "tool_calls": [
+                                                {
+                                                    "index": 0,
+                                                    "id": "call_%d" % req_id,
+                                                    "type": "function",
+                                                    "function": {
+                                                        "name": name,
+                                                        "arguments": json.dumps(args),
+                                                    },
+                                                }
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        )
+                    )
+                    time.sleep(DELTA_MS / 1000.0)
+                    self._chunk(
+                        sse({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+                    )
+                    self._chunk(b"data: [DONE]\n\n")
+                    self._chunk(b"")  # terminal chunk
+                    log(
+                        "closed",
+                        id=req_id,
+                        reason="tool_call",
+                        tool=name,
+                        secs=round(time.time() - started, 3),
+                    )
+                    return
+
+                self._chunk(
+                    sse({"choices": [{"delta": {"content": "QA mock follow-up."}}]})
+                )
+                time.sleep(DELTA_MS / 1000.0)
+                self._chunk(
+                    sse({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+                )
+                self._chunk(b"data: [DONE]\n\n")
+                self._chunk(b"")  # terminal chunk
+                log(
+                    "closed",
+                    id=req_id,
+                    reason="finished",
+                    secs=round(time.time() - started, 3),
+                )
+                return
+
             if SCENARIO == "text":
                 self._chunk(
                     sse({"choices": [{"delta": {"content": "QA mock reply."}}]})

@@ -1374,6 +1374,18 @@ impl Prompt {
             ]);
         }
         let interrupt = self.context.keybind.read().print("session_interrupt");
+        // A run parked on a question or permission prompt is waiting for the
+        // user, not thinking. Never show the interrupt hint in that state.
+        if !matches!(&status, SessionStatus::Idle) && self.context.awaiting_input() {
+            return self.with_usage(
+                Line::from(vec![Span::styled(
+                    "waiting for your answer",
+                    Style::default().fg(theme.text_muted),
+                )]),
+                theme,
+                width,
+            );
+        }
         match status {
             SessionStatus::Retrying {
                 message,
