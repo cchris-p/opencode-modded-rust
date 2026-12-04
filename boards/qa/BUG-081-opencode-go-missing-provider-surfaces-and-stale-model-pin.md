@@ -254,3 +254,71 @@ credential/plan problem for the profile, not the default-model path.
   after removing the stale `opencode.json` pin (see QA Correction above).
 - Card stays in `qa`; a future manual model selection will re-pin the workspace
   by design (FEAT-015).
+
+## Root cause of the recurring "novita is still the default" on mb1 - 2026-12-04
+
+Owner re-report (the recurring one): on `matrillobase1` a bare `ort`/`opencode`
+still launches `novita-ai/deepseek/deepseek-r1-0528` instead of
+`opencode-go/deepseek-v4.1-flash`. This was **not** a product/config bug and not
+the workspace `opencode.json`. It was a machine-local shell override.
+
+`~/.bashrc` (mb1 only) redefined `ort()` *after* sourcing `opencode-config`:
+
+```sh
+# Machine-local override (matrillobase1 only): `ort` launches the Novita AI
+# DeepSeek profile by default. Use `ort-deepseek` (or `ortd`) for the native
+# DeepSeek provider path. Defined after opencode-config so it wins.
+ort() {
+  ort-deepseek-novita "$@"
+}
+```
+
+Because `opencode()` delegates to `ort()`, every bare `ort`/`opencode` on this
+host ran the `odn` profile, i.e. `tui --model
+novita-ai/deepseek/deepseek-r1-0528`. Confirmed from the live process argv:
+
+```text
+opencode-modded-rust tui --model novita-ai/deepseek/deepseek-r1-0528 --port 3188
+```
+
+`/config/providers` reported `effective_model=novita-ai/deepseek/deepseek-r1-0528`
+with `selection_source=environment (OPENCODE_TUI_MODEL)`. The product default and
+the workspace config were never at fault.
+
+This override also violates the centralized-config invariant (machine variance
+belongs in the tracked `opencode/host-config.json`, never a hand-edited shell
+file) and is why the same report kept resurfacing after every config/precedence
+fix.
+
+### Fix applied (this host)
+
+- Removed the `ort()` override block from `~/.bashrc` (backup:
+  `~/.bashrc.bak-<timestamp>`), leaving a comment pointing at `odn` for anyone
+  who wants the Novita profile explicitly.
+- Verified a fresh login shell now defines `ort()` from `opencode-config`:
+  `declare -f ort` -> `ort () { omr "$@" }`.
+
+### Provider-menu state on the installed binary (same session)
+
+- Installed artifact is `opencode-modded-rust 0.1.7`
+  (`~/.local/share/ort/bin/current` -> `6dc24cb`), which contains the
+  allowlist fix.
+- Live `GET /provider` ids: `ollama, opencode-go, anthropic, deepseek,
+  novita-ai, openai` (opencode-go present).
+- Live `GET /config/providers` includes `opencode-go` with 31 models, name
+  `opencode-go`; `Settings > Provider` renders the `V1_PROVIDER_IDS` allowlist
+  from this response.
+- So on v0.1.7 `opencode-go` **is** a selectable provider surface. The reason it
+  looked absent/defaulted-away was the `.bashrc` override selecting `novita-ai`
+  as the active provider/model. With the override removed, a new shell resolves
+  the product default.
+
+### Residual / next step
+
+- Existing shells and already-running TUI sessions keep the old override until
+  they are restarted or re-source `~/.bashrc`; `exec bash` / a new terminal is
+  enough for the launcher.
+- If a *new* shell still lands on a non-default model, capture
+  `opencode-modded-rust --version`, the TUI argv, and `GET /config/providers`
+  before filing again; those three distinguish a stale binary from a config
+  pin from a launcher profile.

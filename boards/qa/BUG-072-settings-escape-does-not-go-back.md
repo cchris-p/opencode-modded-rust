@@ -49,8 +49,20 @@ so exiting Settings takes one extra `Esc` only while a sub-input is open.
 - Manual: open `/settings` from Home, press `Esc`, confirm the prompt/Home view returns; repeat with
   `/provider` and `/connect`.
 
+## Follow-up - 2026-12-04: Esc works, but it returns to a blank Home session
+
+Owner re-report: `Esc` now leaves `Settings > Provider`, but it lands on a blank
+`# New session` (`Home`) instead of the session that opened Settings. This is a
+**second, distinct** defect in `Router::go_back`: the interrupt-swallow fix here
+only made `Esc` reach the router, and the router itself skipped one level back.
+
+Tracked and fixed in `BUG-085` (PR #224). Do not reopen this card for the return
+target; `BUG-072` covers only the swallowed key.
+
 ## Related Items
 
+- `BUG-085` Leaving Settings/Provider returns to a blank Home session instead of
+  the previous session — follow-up router fix.
 - `FEAT-073` Hide model text outside the model and provider menus — Settings remains the place to see
   providers/models; this restores leaving it.
 - `BUG-071` Session step budget — unrelated, same `app.rs` key dispatch area.

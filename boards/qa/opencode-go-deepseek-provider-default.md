@@ -110,3 +110,13 @@ selectable, and this machine keeps landing on `deepseek/deepseek-flash`.
 - Per BUG-081, ORT does not read vanilla
   `~/.local/state/opencode/model.json`; resolution is `OPENCODE_TUI_MODEL` ->
   workspace `opencode.json{,c}` -> product default.
+
+## Recurring default regression - 2026-12-04 (mb1 `.bashrc` override)
+
+The repeated "mb1 still defaults to novita" report was a host-local shell
+override, not this feature or config precedence: `~/.bashrc` redefined `ort()`
+to run `ort-deepseek-novita` after sourcing `opencode-config`, forcing
+`novita-ai/deepseek/deepseek-r1-0528` on every bare `ort`/`opencode`. Removed;
+see `BUG-081` "Root cause of the recurring ... on mb1" for evidence and the
+backup. On `v0.1.7`, `opencode-go` is present in `/provider`,
+`/config/providers`, and `Settings > Provider`.
