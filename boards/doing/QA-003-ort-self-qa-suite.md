@@ -162,3 +162,14 @@ Residual / follow-ups:
   close is the authoritative "generation stopped" signal; mid-stream reasoning
   visibility on `/message` is a separate observation to investigate.
 - Wire `ort-qa.sh all` into CI as a follow-up.
+
+## Update - 2026-12-04 (interrupt confirmation hardening)
+
+- Mock gained a `text_stream` scenario (continuous visible content deltas) to
+  drive the TUI under a real update load.
+- `ort-qa-tui-interrupt.sh` accepts `QA_TUI_SCENARIO` (default `reasoning_quiet`),
+  `QA_ESC_DELAY_MS` (inter-press delay) and `QA_CAPTURE_CONFIRM` (print the pane
+  after the first press). This let the `BUG-057` fix be validated at an 8s
+  inter-press gap and under ~50 deltas/s load: both PASS.
+- Verified again: `scripts/qa/ort-qa.sh all` PASSED; `cargo test -p opencode-tui`
+  262 passed.

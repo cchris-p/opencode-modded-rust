@@ -329,3 +329,40 @@ interrupts), then re-run `QA-003` as the regression gate.
 
 The residual from the 2026-10-14 reopen (does the TUI issue
 `POST /session/{id}/abort`?) is now answered: yes, on the confirmed second press.
+
+## Fix - 2026-12-04 (Option 2: keep double-Esc, make it obvious and robust)
+
+Operator decision: keep the two-press confirmation (to avoid accidental
+interrupts) and fix the ways it fails in practice rather than making a single
+`Esc` interrupt.
+
+Changes (`crates/opencode-tui`):
+
+- `components/prompt.rs`: interrupt confirmation window raised 5s -> 10s
+  (`INTERRUPT_CONFIRM_WINDOW_SECS`), documented against the real reaction gap
+  (press, watch the model keep thinking, press again) plus UI latency. The
+  running-status hint now reads `thinking  press esc again to interrupt`.
+- `app/app.rs`: the first `Esc` that arms the confirmation now shows a warning
+  toast, `Press <key> again to interrupt`, for the full confirmation window, so
+  the required second press is unmistakable instead of only a small status-line
+  hint.
+- Added `interrupt_deliberate_second_press_at_eight_seconds_still_confirms`.
+
+Verification:
+
+- `cargo test -p opencode-tui`: 262 passed (incl. all 8 interrupt tests).
+- `cargo build -p opencode-cli` clean; rebuilt binary used for QA.
+- `scripts/qa/ort-qa.sh all`: PASSED (server abort + TUI abort).
+- Realistic-timing repro: `QA_ESC_DELAY_MS=8000 scripts/qa/ort-qa-tui-interrupt.sh`
+  now PASSES. Under the old 5s window an 8s gap re-armed instead of confirming;
+  the pane after the first press shows `thinking  press esc again to interrupt`.
+- Heavy-load repro (visible text streaming at ~50 deltas/s):
+  `QA_TUI_SCENARIO=text_stream MOCK_DELTA_MS=20 QA_ESC_DELAY_MS=8000
+  scripts/qa/ort-qa-tui-interrupt.sh` PASSES - the second press is not swallowed
+  under an active update stream.
+- Negative control `QA_ESC_PRESSES=1` still FAILS (a single `Esc` only arms), as
+  intended.
+
+Residual: interrupting still requires two presses by design. If the operator
+still experiences "one `Esc` should stop it," the separate Option 1 (single
+`Esc` interrupts) remains available; this fix targets missed/late second presses.

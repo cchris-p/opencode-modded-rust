@@ -38,7 +38,8 @@ trap 'qa_stop_services; qa_cleanup' EXIT
 
 # Quiet phase long enough to cover TUI startup + gesture; the tail then streams
 # forever, so a missed abort leaves the connection open and is detectable.
-if ! qa_start_mock reasoning_quiet 20; then
+scenario="${QA_TUI_SCENARIO:-reasoning_quiet}"
+if ! qa_start_mock "$scenario" 20; then
   qa_log "FAIL: mock did not start"
   exit 1
 fi
@@ -50,7 +51,7 @@ if ! qa_new_session; then
   qa_log "FAIL: could not create session"
   exit 1
 fi
-qa_log "session=$QA_SID model=$QA_MODEL mock=http://127.0.0.1:${QA_MOCK_PORT}/v1"
+qa_log "session=$QA_SID model=$QA_MODEL scenario=$scenario mock=http://127.0.0.1:${QA_MOCK_PORT}/v1"
 
 tmux new-session -d -s "$QA_TMUX" -x 140 -y 45 \
   "env -i HOME='$HOME' PATH='$PATH' TERM=xterm-256color \
@@ -89,10 +90,18 @@ fi
 # The interrupt gesture: Esc arms the confirmation, a second Esc within the
 # confirmation window issues the abort. Mirror a real user's two presses.
 presses="${QA_ESC_PRESSES:-2}"
-qa_log "sending Esc x${presses} to the TUI"
-for _ in $(seq 1 "$presses"); do
+delay_ms="${QA_ESC_DELAY_MS:-300}"
+qa_log "sending Esc x${presses} (inter-press ${delay_ms}ms) to the TUI"
+for i in $(seq 1 "$presses"); do
   tmux send-keys -t "$QA_TMUX" Escape
-  sleep 0.3
+  if [ "$i" -lt "$presses" ]; then
+    python3 -c "import time; time.sleep(${delay_ms}/1000.0)"
+    if [ "$i" -eq 1 ] && [ -n "${QA_CAPTURE_CONFIRM:-}" ]; then
+      echo "--- TUI pane (after first Esc) ---"
+      tmux capture-pane -p -t "$QA_TMUX" 2>/dev/null | sed '/^$/d' | tail -8 || true
+      echo ""
+    fi
+  fi
 done
 
 fail=""

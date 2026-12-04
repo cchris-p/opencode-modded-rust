@@ -13,6 +13,7 @@ flipping to `idle` while the provider keeps producing tokens.
 
 Scenarios (env `MOCK_SCENARIO`):
   reasoning_stream  emit reasoning deltas immediately, forever, no finish.
+  text_stream       emit visible content deltas immediately, forever (load).
   reasoning_quiet   stay quiet (SSE comments only) for MOCK_QUIET_SECS, then
                     emit reasoning deltas forever. Models the "thinking with no
                     visible output" phase where interrupt historically hangs.
@@ -142,8 +143,11 @@ class Handler(BaseHTTPRequestHandler):
                     self._chunk(b": ping\n\n")
                     time.sleep(0.25)
 
-            # reasoning_stream (or the tail of reasoning_quiet): stream forever.
+            # reasoning_stream / text_stream (or the tail of reasoning_quiet):
+            # stream forever. text_stream drives the visible-content path so a
+            # heavy-load check can exercise the TUI while updates are flowing.
             i = 0
+            field = "content" if SCENARIO == "text_stream" else "reasoning_content"
             while True:
                 self._chunk(
                     sse(
@@ -151,8 +155,10 @@ class Handler(BaseHTTPRequestHandler):
                             "choices": [
                                 {
                                     "delta": {
-                                        "reasoning_content": (
-                                            "thinking %d... " % i
+                                        field: (
+                                            ("streaming %d. " % i)
+                                            if field == "content"
+                                            else ("thinking %d... " % i)
                                         )
                                     }
                                 }

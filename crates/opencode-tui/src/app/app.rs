@@ -656,6 +656,20 @@ impl App {
                             return Ok(());
                         }
                         if !self.prompt.register_interrupt_keypress() {
+                            // First press arms the confirmation; make the required
+                            // second press unmistakable instead of relying on the
+                            // subtle status-line hint (BUG-057).
+                            if self.prompt.interrupt_confirmation_active() {
+                                let key = self
+                                    .context
+                                    .keybind
+                                    .read()
+                                    .print("session_interrupt");
+                                let message =
+                                    format!("Press {} again to interrupt", key);
+                                let duration = self.prompt.interrupt_confirm_window_ms();
+                                self.toast.show(ToastVariant::Warning, &message, duration);
+                            }
                             return Ok(());
                         }
                         let Some(client) = self.context.get_api_client() else {
