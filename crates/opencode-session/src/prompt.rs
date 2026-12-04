@@ -2473,7 +2473,11 @@ impl SessionPrompt {
                     media_type: None,
                     provider_options: None,
                 }),
-                PartType::File { url, filename, mime } => Some(ContentPart {
+                PartType::File {
+                    url,
+                    filename,
+                    mime,
+                } => Some(ContentPart {
                     content_type: "file".to_string(),
                     text: None,
                     image_url: Some(opencode_provider::ImageUrl { url: url.clone() }),
