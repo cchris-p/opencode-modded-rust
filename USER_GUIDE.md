@@ -143,7 +143,9 @@ Recommendation: Start with a minimal project-level config, then add provider/mcp
 For V1, `Settings > Provider` in the TUI is the authoritative setup flow for provider selection, model selection, auth visibility, and Ollama host visibility.
 
 - Use `/settings` or `/provider` to open it.
+- `opencode-go` (the fleet/product default) is listed alongside the other V1 providers; it authenticates from the stored OpenCode Go connection, and `OPENCODE_API_KEY` is its environment credential.
 - Use `Enter` to save the highlighted provider/model selection back to config.
+- A project `opencode.json{,c}` `model` outranks the product default. Leave `model` unset unless the workspace intentionally selects a different provider; a stale pin keeps sessions off `opencode-go/deepseek-v4.1-flash`.
 - When Ollama is highlighted, press `u` to edit the host from the same screen.
 - Environment variables and direct config edits still work, but the screen will label them as overrides when they are winning.
 

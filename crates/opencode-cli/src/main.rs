@@ -5168,6 +5168,7 @@ async fn show_config() -> anyhow::Result<()> {
 const AUTH_ENV_PROVIDERS: &[(&str, &str)] = &[
     ("anthropic", "ANTHROPIC_API_KEY"),
     ("openai", "OPENAI_API_KEY"),
+    ("opencode-go", "OPENCODE_API_KEY"),
     ("openrouter", "OPENROUTER_API_KEY"),
     ("google", "GOOGLE_API_KEY"),
     ("azure", "AZURE_OPENAI_API_KEY"),
