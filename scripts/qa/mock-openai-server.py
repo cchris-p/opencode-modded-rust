@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Deterministic, model-agnostic OpenAI-compatible SSE mock provider for ORT QA.
+
+This is the provider side of `scripts/qa/ort-qa-*.sh`. It speaks the OpenAI
+chat-completions wire format that every custom / `@ai-sdk/openai-compatible`
+provider in ORT shares (opencode-go, deepseek, openrouter, groq, ...), so a
+check that uses it exercises a provider-agnostic path, not one vendor.
+
+The key signal it produces is **connection close**: the harness aborts a turn
+and then asserts this mock observed the client drop the HTTP stream. That is
+what proves generation actually stopped, as opposed to the session merely
+flipping to `idle` while the provider keeps producing tokens.
+
+Scenarios (env `MOCK_SCENARIO`):
+  reasoning_stream  emit reasoning deltas immediately, forever, no finish.
+  reasoning_quiet   stay quiet (SSE comments only) for MOCK_QUIET_SECS, then
+                    emit reasoning deltas forever. Models the "thinking with no
+                    visible output" phase where interrupt historically hangs.
+  text              emit a short text reply, then finish_reason stop + [DONE].
+
+Env:
+  MOCK_PORT       port to bind (default 0 = ephemeral; printed on stdout)
+  MOCK_SCENARIO   scenario name (default reasoning_stream)
+  MOCK_QUIET_SECS quiet-phase duration for reasoning_quiet (default 30)
+  MOCK_DELTA_MS   delay between reasoning deltas (default 50)
+  MOCK_LOG        JSONL event log path (default: stderr only)
+
+The server prints the bound port as `MOCK_PORT=<port>` on the first stdout line
+and flushes, so a shell harness can read it without polling.
+"""
+
+import json
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SCENARIO = os.environ.get("MOCK_SCENARIO", "reasoning_stream")
+QUIET_SECS = float(os.environ.get("MOCK_QUIET_SECS", "30"))
+DELTA_MS = int(os.environ.get("MOCK_DELTA_MS", "50"))
+LOG_PATH = os.environ.get("MOCK_LOG", "")
+
+_lock = threading.Lock()
+_next_id = 0
+_log_fh = None
+
+
+def log(event, **fields):
+    rec = {"event": event, "ts": time.time()}
+    rec.update(fields)
+    line = json.dumps(rec)
+    with _lock:
+        if _log_fh is not None:
+            _log_fh.write(line + "\n")
+            _log_fh.flush()
+    sys.stderr.write(line + "\n")
+    sys.stderr.flush()
+
+
+def sse(obj):
+    return ("data: " + json.dumps(obj) + "\n\n").encode()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_args):
+        pass
+
+    def _write(self, data):
+        self.wfile.write(data)
+        self.wfile.flush()
+
+    def _send_headers(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+
+    def _chunk(self, data):
+        # HTTP/1.1 chunked framing so we can stream indefinitely without a
+        # content-length, while still letting the peer close cleanly.
+        self._write(("%x\r\n" % len(data)).encode() + data + b"\r\n")
+
+    def do_GET(self):
+        if self.path.rstrip("/").endswith("/models"):
+            body = json.dumps(
+                {"object": "list", "data": [{"id": "mock-model", "object": "model"}]}
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_POST(self):
+        global _next_id
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        try:
+            _ = self.rfile.read(length)
+        except Exception:
+            pass
+        if "chat/completions" not in self.path:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        with _lock:
+            req_id = _next_id
+            _next_id += 1
+        log("open", id=req_id, path=self.path, scenario=SCENARIO)
+        started = time.time()
+
+        try:
+            self._send_headers()
+            if SCENARIO == "text":
+                self._chunk(
+                    sse({"choices": [{"delta": {"content": "QA mock reply."}}]})
+                )
+                time.sleep(DELTA_MS / 1000.0)
+                self._chunk(
+                    sse({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+                )
+                self._chunk(b"data: [DONE]\n\n")
+                self._chunk(b"")  # terminal chunk
+                log("closed", id=req_id, reason="finished", secs=round(time.time() - started, 3))
+                return
+
+            if SCENARIO == "reasoning_quiet":
+                # Keep the connection writable so a client drop is observable, but
+                # emit no parseable events: the session sees a silent thinking gap.
+                deadline = started + QUIET_SECS
+                while time.time() < deadline:
+                    self._chunk(b": ping\n\n")
+                    time.sleep(0.25)
+
+            # reasoning_stream (or the tail of reasoning_quiet): stream forever.
+            i = 0
+            while True:
+                self._chunk(
+                    sse(
+                        {
+                            "choices": [
+                                {
+                                    "delta": {
+                                        "reasoning_content": (
+                                            "thinking %d... " % i
+                                        )
+                                    }
+                                }
+                            ]
+                        }
+                    )
+                )
+                i += 1
+                time.sleep(DELTA_MS / 1000.0)
+        except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+            log(
+                "closed",
+                id=req_id,
+                reason="client_disconnect",
+                error=type(exc).__name__,
+                secs=round(time.time() - started, 3),
+            )
+            return
+        except Exception as exc:  # pragma: no cover - defensive
+            log(
+                "closed",
+                id=req_id,
+                reason="server_error",
+                error=repr(exc),
+                secs=round(time.time() - started, 3),
+            )
+
+
+def main():
+    global _log_fh
+    if LOG_PATH:
+        _log_fh = open(LOG_PATH, "a", buffering=1)
+    port = int(os.environ.get("MOCK_PORT", "0"))
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    bound = server.server_address[1]
+    print("MOCK_PORT=%d" % bound, flush=True)
+    log("listening", port=bound, scenario=SCENARIO)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

@@ -301,3 +301,31 @@ remaining live check (does the request reach the server during a stuck/thinking 
   TUI capture; the `2026-10-14` residual (does the TUI issue `POST /session/{id}/abort` during a
   thinking turn, and what does it return?) remains the next evidence step before any code change.
 - Status: reopened and in `doing`.
+
+## Localization - 2026-12-04 (ORT self-QA suite, `QA-003`)
+
+Built the missing ORT self-QA suite (`QA-003`) and used it to localize the
+interrupt path headlessly against a deterministic mock provider (model-agnostic).
+
+- **Server-side abort works.** `scripts/qa/ort-qa-interrupt.sh` aborts during a
+  continuous reasoning stream and during a quiet thinking phase (no output). In
+  both, the session returns to idle, a durable aborted terminal record is
+  persisted, and the mock provider **observes its HTTP connection close** -
+  proving generation actually stopped, not just that the session view flipped.
+- **The TUI client path works when two `Esc` presses land.** 
+  `scripts/qa/ort-qa-tui-interrupt.sh` attaches the real TUI in a tmux pty,
+  sends `Esc Esc`, and the mock connection closes.
+- **A single `Esc` does nothing (by design).** Negative control
+  `QA_ESC_PRESSES=1` fails: the first `Esc` only arms a 5-second confirmation;
+  generation keeps running until a second `Esc`. This exactly matches the
+  operator phrasing "when I esc to interrupt ... thinking still goes on."
+
+Leading hypothesis after this localization: the recurring complaint is the
+double-`Esc` confirmation UX - a single `Esc` never interrupts, and if the second
+press is missed, late, or swallowed under load, the turn keeps running and the
+operator experiences it as "interrupt is broken." The next step is to decide
+whether to make a single `Esc` interrupt (and what to do about accidental
+interrupts), then re-run `QA-003` as the regression gate.
+
+The residual from the 2026-10-14 reopen (does the TUI issue
+`POST /session/{id}/abort`?) is now answered: yes, on the confirmed second press.
