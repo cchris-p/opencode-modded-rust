@@ -178,3 +178,14 @@ unpromoted exits, reconcile on load, recompute status on cancel, debug assertion
 transcript order (`BUG-078`); do not mark this card `done` without recorded QA.
 **Placement follow-up:** `BUG-080` covers where a legitimately queued row is drawn; fix
 `BUG-079` first.
+
+## Closeout (2026-12-04)
+
+- TLA+ study, invariants, and the placement follow-up (`BUG-080`) committed and pushed on
+  `development` at `ad347e4`.
+- Model artifacts: `proofs/QueuedMessageState.*` and `proofs/queued-message-notes.md`.
+  Derived invariants SM-1..SM-8 recorded in `invariants/message-queuing.md`.
+- Verification: `current-*` configs violate `QueuedOwned` / `IdleNoQueued` / `StatusSane`;
+  `fixed.cfg` (4,733 states) and `fixed4.cfg` pass safety + liveness; the end-of-run
+  auto-sweep alternative is modelled and rejected (`sweep-*` configs).
+- No product code changed. Remaining gate: implement Fix Plan steps 1-7; card stays `todo`.
