@@ -138,6 +138,7 @@ pub struct AppContext {
     pub show_thinking: RwLock<bool>,
     pub show_tool_calls: RwLock<bool>,
     pub show_tool_details: RwLock<bool>,
+    pub show_terminal_output: RwLock<bool>,
     pub message_density: RwLock<MessageDensity>,
     pub semantic_highlight: RwLock<bool>,
     pub has_connected_provider: RwLock<bool>,
@@ -236,6 +237,12 @@ impl AppContext {
                 &ui_kv,
                 "tool_details_visibility",
                 tui.and_then(|t| t.tool_details),
+                true,
+            )),
+            show_terminal_output: RwLock::new(seed_bool(
+                &ui_kv,
+                "terminal_output_visibility",
+                tui.and_then(|t| t.terminal_output),
                 true,
             )),
             message_density: RwLock::new(MessageDensity::from_str_lossy(&message_density)),
@@ -356,6 +363,14 @@ impl AppContext {
         self.ui_kv
             .write()
             .set_bool("tool_details_visibility", *show);
+    }
+
+    pub fn toggle_terminal_output(&self) {
+        let mut show = self.show_terminal_output.write();
+        *show = !*show;
+        self.ui_kv
+            .write()
+            .set_bool("terminal_output_visibility", *show);
     }
 
     pub fn toggle_tool_calls(&self) {
@@ -658,6 +673,22 @@ mod tests {
         assert!(*context.show_tool_calls.read());
         assert!(!*context.show_scrollbar.read());
         assert_eq!(*context.message_density.read(), MessageDensity::Compact);
+    }
+
+    #[test]
+    fn terminal_output_precedence_kv_over_config_over_default() {
+        let tui = tui_with(|tui| tui.terminal_output = Some(false));
+        let context = AppContext::from_ui_kv(UiKv::default(), Some(&tui));
+        assert!(!*context.show_terminal_output.read());
+
+        let mut kv = UiKv::default();
+        kv.values
+            .insert("terminal_output_visibility".to_string(), json!(true));
+        let context = AppContext::from_ui_kv(kv, Some(&tui));
+        assert!(*context.show_terminal_output.read());
+
+        let context = AppContext::from_ui_kv(UiKv::default(), None);
+        assert!(*context.show_terminal_output.read());
     }
 
     #[test]

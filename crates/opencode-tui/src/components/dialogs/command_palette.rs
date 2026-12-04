@@ -144,6 +144,12 @@ impl CommandPalette {
                 category: "View".to_string(),
             },
             Command {
+                action: CommandAction::ToggleTerminalOutput,
+                title: "Toggle terminal output".to_string(),
+                keybind: None,
+                category: "View".to_string(),
+            },
+            Command {
                 action: CommandAction::ToggleDensity,
                 title: "Switch to cozy density".to_string(),
                 keybind: None,
@@ -311,6 +317,7 @@ impl CommandPalette {
         show_thinking: bool,
         show_tool_calls: bool,
         show_tool_details: bool,
+        show_terminal_output: bool,
         density: MessageDensity,
         semantic_highlight: bool,
         show_header: bool,
@@ -366,6 +373,13 @@ impl CommandPalette {
                     "Hide tool details".to_string()
                 } else {
                     "Show tool details".to_string()
+                };
+            }
+            if matches!(&command.action, CommandAction::ToggleTerminalOutput) {
+                command.title = if show_terminal_output {
+                    "Hide terminal output".to_string()
+                } else {
+                    "Show terminal output".to_string()
                 };
             }
             if matches!(&command.action, CommandAction::ToggleDensity) {
