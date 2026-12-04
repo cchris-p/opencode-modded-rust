@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "hold"
+status: "doing"
 created: "2026-09-30"
-updated: "2026-10-14"
+updated: "2026-12-04"
 ---
 
 # Interrupt still does not stop a running session; deepseek keeps thinking after Esc
@@ -288,3 +288,16 @@ remaining live check (does the request reach the server during a stuck/thinking 
 - Not yet re-localized. Next step is the evidence-first live capture from the `2026-10-07` residual
   (confirm the TUI issues `POST /session/{id}/abort` during a `deepseek` thinking turn and that it
   returns `aborted:true`), then fix the confirmed stage.
+## Recurrence - 2026-12-04 (reopened `hold` -> `doing`)
+
+- User reports the defect again: pressing `Esc` to interrupt does **not** stop generation, the model
+  keeps thinking, and the only workaround is to end the session and start a new one. Reported as
+  roughly the 20th time this has been addressed (hyperbolically "the 2000th"), i.e. the prior
+  code-only fixes have never actually closed it.
+- New hard requirement from the user: the fix must work for **all models**, not only the default
+  `deepseek` model. The abort path must be provider-agnostic and must stop any in-flight model
+  stream, reasoning or otherwise.
+- This confirms the earlier cards treated a symptom. Root cause still not localized against a live
+  TUI capture; the `2026-10-14` residual (does the TUI issue `POST /session/{id}/abort` during a
+  thinking turn, and what does it return?) remains the next evidence step before any code change.
+- Status: reopened and in `doing`.
