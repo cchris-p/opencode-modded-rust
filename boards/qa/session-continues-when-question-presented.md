@@ -297,3 +297,44 @@ answer reaches the subagent as the tool result.
   non-pausing behavior until the next `development -> main` release.
 - Remaining gates unchanged: live subagent-question check and the missing
   "no second provider step" regression test.
+
+## Verification - 2026-12-04 (suspend contract passes; display defect found and fixed)
+
+Added dedicated checks to the `QA-003` suite and ran them on an isolated HOME/DB
+with the deterministic mock provider (server path + real TUI in tmux).
+
+### Server path - `scripts/qa/ort-qa.sh question-pause`
+
+The mock emits a valid `question` tool call on the first provider step and a
+plain follow-up on any later step. The check asserts:
+
+1. a pending question is created (`GET /session/{id}/question`);
+2. for 4 s while it is unanswered, the mock records **no** additional
+   conversation provider step and the persisted assistant parts do not grow;
+3. after `POST /session/{id}/question/{id}/reply`, the run resumes with a second
+   provider conversation step.
+
+Result: **PASS** on `development` (`188c181`) and on the installed `v0.1.6`
+(`88e0502`) binary. The run genuinely parks on the ask.
+
+### TUI path - `scripts/qa/ort-qa.sh tui-question-pause`
+
+The real TUI (attached in tmux) displays the Question prompt, the run stays
+parked (mock step count unchanged for 4 s), and it resumes after the answer.
+Result: **PASS**.
+
+### Display defect found (separate from this card's runtime contract)
+
+Before the fix, while the question was pending the TUI still rendered the live
+running state: animated spinner, `thinking  esc interrupt`, and the tool row as
+`running…`. The runtime was parked, but the UI told the operator it was still
+thinking/continuing - the reported experience. Fixed under `BUG-084` by adding an
+`awaiting_input` state: the status line now reads `waiting for your answer`, the
+spinner stops, and the unresolved tool call is no longer shown as `running…`.
+
+### Residual
+
+- A live *subagent* `question` (option A aggregation) is still not exercised by
+  this harness; main-session question and permission asks are covered.
+- The display fix and the widened interrupt window are on `development`; they
+  reach the installed binary only via the next `development -> main` release.

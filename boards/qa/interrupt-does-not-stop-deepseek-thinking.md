@@ -366,3 +366,49 @@ Verification:
 Residual: interrupting still requires two presses by design. If the operator
 still experiences "one `Esc` should stop it," the separate Option 1 (single
 `Esc` interrupts) remains available; this fix targets missed/late second presses.
+## Verification - 2026-12-04 (ORT self-QA: development build vs installed v0.1.6)
+
+Ran the `QA-003` suite on an isolated HOME/DB against the deterministic mock
+provider, first on a fresh `development` build and then on the installed release
+binary that a bare `ort` resolves on this host.
+
+- Development build: `target/debug/opencode-modded-rust` built from `development`
+  (`188c181`), including `8f1cfec`.
+- Installed binary: `~/.local/share/ort/bin/current/opencode-modded-rust` ->
+  `88e050209e5ba587c15e761d8b7183f066acd2d7` (`v0.1.6`, the `main` release).
+
+### Development build (has 8f1cfec)
+
+- `scripts/qa/ort-qa.sh interrupt` -> PASS both scenarios
+  (`reasoning_stream`, `reasoning_quiet`): abort -> idle, durable terminal
+  record, mock provider observed its HTTP connection close (generation actually
+  stopped), no post-abort growth.
+- `scripts/qa/ort-qa.sh tui-interrupt` (2x `Esc`, 300 ms) -> PASS.
+- `QA_ESC_DELAY_MS=8000 scripts/qa/ort-qa.sh tui-interrupt` -> **PASS**: the
+  widened 10 s confirmation window confirms an 8 s deliberate second press.
+- Negative control `QA_ESC_PRESSES=1` -> FAIL as designed (one `Esc` only arms).
+
+### Installed v0.1.6 (what a bare `ort` runs here)
+
+- `scripts/qa/ort-qa.sh interrupt` -> PASS both scenarios.
+- `scripts/qa/ort-qa.sh tui-interrupt` (2x `Esc`, 300 ms) -> PASS.
+- `QA_ESC_DELAY_MS=8000 scripts/qa/ort-qa.sh tui-interrupt` -> **FAIL**
+  (`session did not return to idle after Esc Esc`). The installed release still
+  has the old 5 s confirmation window, so a second press slower than 5 s re-arms
+  instead of confirming.
+- `8f1cfec` is on `development` but **not on `main`**; `origin/main` is `88e0502`
+  and does not contain it.
+
+### Conclusion
+
+`Esc` does stop generation on the current `development` build: two presses within
+10 s, with the `press <key> again to interrupt` warning toast and the
+`thinking  press esc again to interrupt` hint. The live `ort` on this machine
+uses the installed `v0.1.6` binary, whose 5 s window is why the operator still
+experiences "Esc does not stop it" when the second press is late. The widened
+window/toast reaches the live daily driver only through the next
+`development -> main` release (or by running a `development` build / setting
+`OPENCODE_RUST_USE_CHECKOUT=1`).
+
+This card stays in `qa`; the code fix is delivered on `development` and the
+release is the remaining gate.

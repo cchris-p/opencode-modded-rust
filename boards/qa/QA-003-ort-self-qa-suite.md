@@ -173,3 +173,39 @@ Residual / follow-ups:
   inter-press gap and under ~50 deltas/s load: both PASS.
 - Verified again: `scripts/qa/ort-qa.sh all` PASSED; `cargo test -p opencode-tui`
   262 passed.
+## Extension - 2026-12-04 (question/permission pause checks)
+
+Added model-agnostic pause checks that close the `BUG-056`/`BUG-084` gap and give
+the "does a prompt stop the chat?" question a deterministic answer:
+
+- `scripts/qa/mock-openai-server.py`:
+  - `question_call` - first conversation step emits a valid `question` tool call;
+    later steps finish with text.
+  - `permission_call` - first conversation step emits a `read` of an
+    out-of-workspace path (always asks permission); later steps finish with text.
+  - The mock now parses the request body and logs whether a request is a real
+    conversation step (tool catalogue + user message) versus a title/side
+    request, and counts conversation steps separately.
+- `scripts/qa/ort-qa-lib.sh`: `qa_mock_conversation_open_count`,
+  `qa_assistant_signature`, `qa_wait_question_pending`,
+  `qa_wait_permission_pending`, `qa_reply_question`, `qa_reply_permission`.
+  Also stopped double-logging mock events (stderr no longer appends to the same
+  JSONL as the mock's own log file).
+- `scripts/qa/ort-qa-pause.sh question|permission`: server-path check. A pending
+  prompt must produce no second conversation provider step and no assistant
+  growth for 4 s, then the run must resume after the answer. Positive control
+  built in so a dead session cannot false-pass.
+- `scripts/qa/ort-qa-tui-pause.sh question|permission`: real TUI check. The
+  prompt must be rendered in the pane, the run must stay parked, and it must
+  resume after the answer.
+- `scripts/qa/ort-qa.sh`: registers `question-pause`, `permission-pause`,
+  `tui-question-pause`, `tui-permission-pause`, and runs them in `all`.
+
+Verification on `development` (`188c181`):
+
+- `scripts/qa/ort-qa.sh all` -> ALL CHECKS PASSED
+  (`interrupt`, `tui-interrupt`, `question-pause`, `permission-pause`,
+  `tui-question-pause`, `tui-permission-pause`).
+- The same pause checks also PASS on the installed `v0.1.6` (`88e0502`) binary,
+  proving the runtime suspend contract was already released; only the TUI display
+  (`BUG-084`) differed.
