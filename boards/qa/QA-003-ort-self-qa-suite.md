@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "QA"
 spec: "wiki/agent-debugging-without-tui.md"
-status: "doing"
+status: "qa"
 created: "2026-12-04"
 updated: "2026-12-04"
 ---
