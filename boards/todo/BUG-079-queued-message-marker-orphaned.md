@@ -163,11 +163,8 @@ the implementation.**
 **Current state:** TLA+ study complete; no product code changed. Card is in `todo`.
 **Start here:** `proofs/queued-message-notes.md`, then SM-1..SM-8 in
 `invariants/message-queuing.md`.
-**Verify the model (from `proofs/`):**
-- `tla-tlc QueuedMessageState -config QueuedMessageState.current-abort.cfg` → expected
-  `QueuedOwned` violation (the defect).
-- `tla-tlc QueuedMessageState -config QueuedMessageState.fixed.cfg` → expected
-  `Model checking completed. No error has been found.`
+**Do not do more TLA+ work.** The model is complete, committed, and canonical (`ad347e4`);
+do not re-run or extend it and do not add new proof obligations.
 **Implement:** Fix Plan steps 1-7 above (clear marker at ownership transfer, finalize
 unpromoted exits, reconcile on load, recompute status on cancel, debug assertion, tests).
 **Verify code:**
@@ -189,3 +186,6 @@ transcript order (`BUG-078`); do not mark this card `done` without recorded QA.
   `fixed.cfg` (4,733 states) and `fixed4.cfg` pass safety + liveness; the end-of-run
   auto-sweep alternative is modelled and rejected (`sweep-*` configs).
 - No product code changed. Remaining gate: implement Fix Plan steps 1-7; card stays `todo`.
+- Study sessions retired (`ses_19ed879b` original model, `ses_538ff4` extension); this card is
+  the single owner. **No more TLA+ work**; the model and invariants are committed at
+  `ad347e4`.

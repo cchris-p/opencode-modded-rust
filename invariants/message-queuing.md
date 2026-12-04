@@ -188,10 +188,12 @@ state-machine invariants below: abort, failure, or a process restart can orphan 
 
 ### State-Machine Invariants (TLA+ model, 2026-12-04)
 
-Status: **model-verified for the corrected design; not yet implemented.** The current
-implementation violates SM-1, SM-2, and SM-6 (`BUG-079`). Canonical model:
-`proofs/QueuedMessageState.tla` (`Mode = "fixed"`); current-behavior model and TLC traces:
-`proofs/queued-message-notes.md`.
+Status: **Canonical / binding (model-verified 2026-12-04; implementation pending).** These are
+the required product behavior; the current implementation violates SM-1, SM-2, and SM-6
+(`BUG-079`). The TLA+ study is complete and is the canonical model
+(`proofs/QueuedMessageState.tla`, `Mode = "fixed"`; traces in
+`proofs/queued-message-notes.md`). **No further TLA+ modelling is required**; the remaining
+work is the Rust implementation in `BUG-079`.
 
 The `queued_pending` marker is a **derived ownership fact**, not an independent flag:
 
