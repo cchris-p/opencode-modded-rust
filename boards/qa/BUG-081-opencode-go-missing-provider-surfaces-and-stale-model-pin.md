@@ -118,6 +118,15 @@ is inherited from the process that launched the session. A plain `ort` launch
 (no `--model`) does not set it. If a session still lands on a non-canonical
 model, check `env | grep OPENCODE_TUI_MODEL` and relaunch without it.
 
+## Merge / Closeout
+
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/220
+- Merged into `development` 2026-12-04 via merge commit `d3882e9`.
+- CI green (fmt, clippy, check, test, native).
+- Feature branch `fix/BUG-081-provider-surfaces` deleted locally and remotely.
+- Remains in `qa` pending owner QA in the live TUI `Settings > Provider` screen
+  and a fleet release/deploy.
+
 ## Related
 
 - `FEAT-078` Support OpenCode Go DeepSeek and make it the product default
