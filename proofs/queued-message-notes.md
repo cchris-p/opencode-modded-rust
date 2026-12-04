@@ -11,6 +11,34 @@ code has been changed by this study.
 - Configs: `QueuedMessageState.current*.cfg`, `QueuedMessageState.fixed.cfg`
 - Raw TLC output: `QueuedMessageState.*.tlc.out`
 
+## Scope and audit (2026-12-04)
+
+Owner clarification: this study is about **state handling and overall correctness only**.
+Styling/formatting/placement of the queued row is explicitly out of scope and has its own
+card (`BUG-080`, on hold).
+
+What the model actually claims, separated by confidence:
+
+- **Confirmed real defects (match the owner report):**
+  - `QueuedOwned` violated by accept -> pop -> abort (the marker orphans after ownership is
+    dropped) and by accept -> restart (persisted metadata survives, the volatile queue does
+    not).
+  - `IdleNoQueued` violated at the same settled-idle orphan state.
+  These are why one queued row can show `will be considered` forever.
+- **Secondary state inconsistency (not the reported bug):** `StatusSane` can be violated
+  while a run is still active after the last *waiting* prompt is cancelled (status reads
+  `queued` with an empty queue until the run finishes). This is a real but transient
+  status-accuracy issue, covered by fix-plan item 4; it is not the permanent stuck-marker
+  defect.
+- **Not modelled / not required:** rendering, footer styling, transcript ordering, and the
+  "pinned at the bottom" placement. The model abstracts rendering and requests **no**
+  styling change. The hoisting that pins an orphan at the bottom is `BUG-080` (on hold).
+
+Model assumptions re-checked against the code: abort drops the owner without clearing the
+marker; restart loses `SESSION_QUEUES` while message metadata persists; `Consume` clears the
+marker; `Pop` transfers ownership. The core `QueuedOwned`/`IdleNoQueued` findings therefore
+reflect the actual state machine, not a modelling artifact.
+
 ## Tooling
 
 - `tla2tools.jar` (standards vendor): TLC **2.19 of 08 August 2024**.

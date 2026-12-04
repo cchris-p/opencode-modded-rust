@@ -205,7 +205,9 @@ The `queued_pending` marker is a **derived ownership fact**, not an independent 
 - **SM-4 (`Fifo`).** Waiting order is a subsequence of acceptance order.
 - **SM-5 (`OwnerSane`).** At most one owner; owner is `none` iff the runner phase is `idle`.
 - **SM-6 (`StatusSane`).** `idle` iff there is no drain, no owner, and an empty queue;
-  `queued` implies a non-empty waiting queue.
+  `queued` implies a non-empty waiting queue. This is a state-accuracy invariant
+  (fix-plan item 4), secondary to the core orphan-marker defect; it is not a
+  styling/placement requirement (`BUG-080`, on hold).
 - **SM-7 (`CancelRemoved`).** A cancelled prompt is not still waiting.
 - **SM-8 (`EventuallyNotQueued`).** Every admitted prompt eventually stops advertising
   `will be considered`, whether by execution, cancellation, abort finalization, or startup

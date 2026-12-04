@@ -5,7 +5,7 @@ priority: "P3"
 type: "bug"
 area: "BUG"
 spec: "invariants/message-queuing.md"
-status: "todo"
+status: "hold"
 created: "2026-12-04"
 ---
 
@@ -89,3 +89,12 @@ regress the `BUG-078` ordering fix.
   now"; this is documentation of an important but non-blocking detail.
 - `BUG-079` should be fixed first; a stable marker lifecycle makes the placement decision
   simpler because the row will no longer linger indefinitely.
+
+## Scope / Status (2026-12-04)
+
+- This card is **presentation only**: where the queued row is drawn and how it looks. It is
+  **on hold** (`boards/hold/`) and explicitly out of scope for `BUG-079`.
+- The owner has stated no styling/formatting change is requested now. Do not fold any
+  placement, badge, footer, or styling change into the `BUG-079` state-handling fix.
+- Resume this card only after `BUG-079` (state correctness) is done and the owner asks for
+  a placement decision.

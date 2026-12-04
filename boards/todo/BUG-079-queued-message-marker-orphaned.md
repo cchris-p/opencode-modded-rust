@@ -56,7 +56,8 @@ ownership. Its lifecycle is split across paths:
   permanently queued.
 - `merge_session_snapshot` hoists every `queued_pending` message and re-appends it after run
   progress on each snapshot (`routes.rs:3293-3326`), which is why an orphan stays at the
-  bottom of the transcript.
+  bottom of the transcript. This hoisting is placement only (`BUG-080`, on hold); it is not
+  the state defect and must not be changed as part of this card.
 
 Explicit cancel cannot repair this: `cancel_queued_prompt` only finds prompts still in
 `queue.pending` (`routes.rs:4981-5028`); a prompt popped into the active owner is no longer
@@ -132,6 +133,8 @@ the implementation.**
 - Mid-turn steer injection; durable-resume of queued work (V1 remains no-resume).
 - Redesigning the queued badge/footer or the transcript ordering.
 - Rendering performance work.
+- Styling, formatting, or placement of the queued row (that is `BUG-080`, on hold). This
+  card is state handling and correctness only.
 
 ## Done When
 
