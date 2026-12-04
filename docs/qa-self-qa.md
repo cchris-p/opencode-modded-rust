@@ -32,10 +32,15 @@ It is distinct from:
   cannot leak in. Never touches the real `opencode.db`.
 - **Signal, not eyeballing**: checks assert a status field, a persisted terminal
   record, or a mock connection-close event. A green check is evidence.
-- **Two layers**:
+- **Two layers per behavior** (server path first, then the real TUI):
   - `interrupt` - server-side abort path (the runtime/`SessionPrompt` layer).
   - `tui-interrupt` - the real TUI `Esc Esc` -> `POST /session/{id}/abort` path,
     driven in a tmux pty against the same mock.
+  - `question-pause` / `permission-pause` - a pending `question` tool call or
+    permission ask must issue **no further provider step** and no assistant
+    growth until it is answered, then resume (BUG-056 / BUG-084).
+  - `tui-question-pause` / `tui-permission-pause` - the real TUI shows the
+    prompt, the run stays parked, and it resumes after the answer.
 
 ## Usage
 
@@ -46,6 +51,10 @@ cargo build -p opencode-cli
 scripts/qa/ort-qa.sh --list
 scripts/qa/ort-qa.sh interrupt
 scripts/qa/ort-qa.sh tui-interrupt
+scripts/qa/ort-qa.sh question-pause
+scripts/qa/ort-qa.sh permission-pause
+scripts/qa/ort-qa.sh tui-question-pause
+scripts/qa/ort-qa.sh tui-permission-pause
 scripts/qa/ort-qa.sh all
 ```
 
@@ -69,6 +78,21 @@ For an abort to count as a pass:
 
 Requirement 3 is the one the old QA never checked, and the reason a session can
 look stopped while tokens keep burning.
+
+For a **pause** check to count as a pass:
+
+1. the mock's first conversation step emits the `question` / permission-asking
+   tool call;
+2. the pending request is observable (`GET /session/{id}/question` or
+   `GET /permission`), and the real TUI renders it (`tui-*` checks);
+3. no additional conversation provider step occurs and assistant parts do not
+   grow while the prompt is unanswered; and
+4. answering/rejecting resumes the run with a second conversation provider step
+   (a positive control so a dead session cannot false-pass).
+
+`MOCK_SCENARIO=question_call` / `permission_call` back the pause checks; the mock
+classifies requests as conversation steps (tool catalogue + user message) versus
+side requests (e.g. title generation) so only real agent steps are counted.
 
 ## Extending
 

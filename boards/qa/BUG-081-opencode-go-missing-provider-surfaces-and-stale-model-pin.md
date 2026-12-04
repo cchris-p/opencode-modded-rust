@@ -152,3 +152,94 @@ Conclusion: the config-surface and allowlist parts are delivered, but the end-to
 is **not verified**. A fresh `ort` with no `--model` must be shown to land on
 `opencode-go/deepseek-v4.1-flash`. The stale launch-time selection is a distinct residual
 defect; do not mark this card `done` until that path is fixed/verified. Card stays in `qa`.
+
+## QA Correction - 2026-12-04 (two prior claims were wrong; stale pin removed; verified)
+
+The earlier "QA verification - 2026-12-04 (NOT fully working)" section contains
+two factually **wrong** claims. They are corrected here with the evidence, and
+the actual machine-local fix and verification are recorded.
+
+### Claim 1 (WRONG): "`opencode.json` no longer contains a `model` pin"
+
+False at recheck time. Only the tracked `opencode.jsonc` pin was removed by
+`7573f04`; the gitignored machine-local
+`/home/matrillo/apps/opencode-modded-rust/opencode.json` had the stale pin again:
+
+```text
+$ cat opencode.json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "deepseek/deepseek-flash",
+  "permission": {
+    "external_directory": {
+      "/home/matrillo/.config/opencode/*": "allow",
+      "/home/matrillo/.local/state/opencode/*": "allow"
+    }
+  }
+}
+
+$ opencode-modded-rust debug config | grep '"model"'
+  "model": "deepseek/deepseek-flash"
+```
+
+Because project config outranks the product/fleet default (`BUG-010` /
+`FEAT-015` precedence: project `opencode.json` > `opencode.jsonc` > product
+default), a bare `ort` in this workspace resolved `deepseek/deepseek-flash`
+instead of `opencode-go/deepseek-v4.1-flash`.
+
+Provenance of the re-pin: the file is rewritten by `FEAT-015`
+`persist_model_selection` (`Settings > Provider` / model-cycle dialog ->
+`PATCH /config` -> `update_config`) and by permission-grant writes, both of which
+preserve sibling keys. A manual model selection therefore re-adds `model`; that
+is expected FEAT-015 behavior, not a code regression, but it means a one-time
+delete is not permanent if a model is later selected.
+
+### Claim 2 (WRONG): "`~/.local/state/opencode/model.json` ... the launch-time/persisted model path ... can still override the product default"
+
+False. ORT does not read `~/.local/state/opencode/model.json`; that file is
+**vanilla OpenCode** state. There are no references to `model.json`, `recent[0]`
+or that path anywhere in the ORT crates. ORT's model resolution is exactly:
+
+1. `OPENCODE_TUI_MODEL` when set (the TUI `--model` / profile launcher), else
+2. the loaded workspace `model` (`opencode.json`, then `opencode.jsonc`), else
+3. the product default `opencode-go/deepseek-v4.1-flash`
+   (`crates/opencode-server/src/routes.rs` `effective_provider_setup_with_tui_model`).
+
+So the `model.json` observation was irrelevant to ORT and did not explain the
+override. The real causes of the observed non-default model were:
+
+- the stale project `model` pin above, and
+- a separate session launched explicitly through the `odn` /
+  `ort-deepseek-novita` profile (`tui --model novita-ai/deepseek/deepseek-r1-0528`),
+  which sets `OPENCODE_TUI_MODEL` and is an intentional non-default profile.
+
+That explicit profile's model returned `403 ACCESS_DENY` on this host; that is a
+credential/plan problem for the profile, not the default-model path.
+
+### Fix applied (this machine)
+
+- Removed only the `model` key from the gitignored machine-local
+  `opencode.json`, preserving its `permission.external_directory` grants.
+- The tracked `opencode.jsonc` already had no `model` (`7573f04`), and no other
+  config source pins a model for this workspace.
+
+### Verification (this machine)
+
+- Clean temp workspace, installed binary: `debug config` ->
+  `"model": "opencode-go/deepseek-v4.1-flash"` (product default intact).
+- After removing the pin, this workspace: `opencode-modded-rust debug config` ->
+  `"model": "opencode-go/deepseek-v4.1-flash"`.
+- Workspace file after the fix (permissions preserved, no model):
+  `{"$schema": "...", "permission": {"external_directory": {...}}}`.
+- Provider surfaces (`/provider`, `/config/providers`, `auth list`) still include
+  `opencode-go` (delivered by `7573f04`; unchanged by this pass).
+
+### Residual
+
+- A later manual model selection re-pins `opencode.json` by design (`FEAT-015`).
+  To return to the fleet default use `d` in `Settings > Provider` (reset), or
+  avoid selecting a non-default model in this workspace.
+- Any session launched with an explicit `--model`/`OPENCODE_TUI_MODEL` (e.g.
+  `odn`, `ortsel`) intentionally uses that model and bypasses the default.
+- Card may remain in `qa` for the next release/owner check; the default-model
+  defect **on this machine** is fixed and verified.
