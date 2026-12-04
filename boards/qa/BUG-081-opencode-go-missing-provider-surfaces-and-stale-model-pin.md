@@ -134,3 +134,21 @@ model, check `env | grep OPENCODE_TUI_MODEL` and relaunch without it.
 - `FEAT-015` Preserve manually selected model and provider across sessions
 - `BUG-010` Repo default model and provider ignored due to config precedence
 - `EPIC-001` DeepSeek default-model reliability hardening (now stale: default is opencode-go)
+
+## QA verification - 2026-12-04 (NOT fully working)
+
+Re-checked on this host after PR #220 merged:
+
+- Good: `opencode.json` no longer contains a `model` pin, and the provider surfaces
+  (`/provider`, `/config/providers`, `auth list`) include `opencode-go`.
+- Problem: a live ORT TUI was launched with an explicit
+  `--model novita-ai/deepseek/deepseek-r1-0528` (PID 1776064, port 3189) and produced
+  repeated `403 ACCESS_DENY` provider errors instead of using the fleet default.
+- The persisted selection `~/.local/state/opencode/model.json` still lists
+  `deepseek/deepseek-flash` as `recent[0]`, so the launch-time/persisted model path
+  (`FEAT-015` / the `ort` launcher) can still override the product default.
+
+Conclusion: the config-surface and allowlist parts are delivered, but the end-to-end default
+is **not verified**. A fresh `ort` with no `--model` must be shown to land on
+`opencode-go/deepseek-v4.1-flash`. The stale launch-time selection is a distinct residual
+defect; do not mark this card `done` until that path is fixed/verified. Card stays in `qa`.
