@@ -5519,8 +5519,23 @@ fn is_v1_catalog_provider(provider_id: &str) -> bool {
     }
     matches!(
         provider_id,
-        "ollama" | "openai" | "anthropic" | "deepseek" | "openrouter" | "novita-ai"
+        "ollama" | "openai" | "opencode-go" | "anthropic" | "deepseek" | "openrouter" | "novita-ai"
     )
+}
+
+#[cfg(test)]
+mod provider_catalog_tests {
+    use super::is_v1_catalog_provider;
+
+    #[test]
+    fn product_default_provider_is_selectable() {
+        assert!(is_v1_catalog_provider("opencode-go"));
+    }
+
+    #[test]
+    fn temporarily_hidden_provider_is_not_selectable() {
+        assert!(!is_v1_catalog_provider("openrouter"));
+    }
 }
 
 async fn list_providers(State(state): State<Arc<ServerState>>) -> Json<ProviderListResponse> {
@@ -6762,8 +6777,13 @@ mod model_selection_source_tests {
             ..Default::default()
         };
 
-        let setup =
-            effective_provider_setup(&state, &config, Some(MODEL_SOURCE_PRODUCT_DEFAULT)).await;
+        let setup = effective_provider_setup_with_tui_model(
+            &state,
+            &config,
+            Some(MODEL_SOURCE_PRODUCT_DEFAULT),
+            None,
+        )
+        .await;
 
         assert_eq!(setup.effective_model.as_deref(), Some(DEFAULT_MODEL));
         assert_eq!(setup.selection_source, MODEL_SOURCE_PRODUCT_DEFAULT);
@@ -6777,8 +6797,13 @@ mod model_selection_source_tests {
             ..Default::default()
         };
 
-        let setup =
-            effective_provider_setup(&state, &config, Some(MODEL_SOURCE_PROJECT_CONFIG)).await;
+        let setup = effective_provider_setup_with_tui_model(
+            &state,
+            &config,
+            Some(MODEL_SOURCE_PROJECT_CONFIG),
+            None,
+        )
+        .await;
 
         assert_eq!(setup.effective_model.as_deref(), Some("openai/gpt-5"));
         assert_eq!(setup.effective_provider.as_deref(), Some("openai"));
@@ -8755,6 +8780,7 @@ async fn provider_auth_status_from_runtime(
 
     let env_names: &[&str] = match provider_id {
         "openai" => &["OPENAI_API_KEY"],
+        "opencode-go" => &["OPENCODE_API_KEY"],
         "anthropic" => &["ANTHROPIC_API_KEY"],
         "deepseek" => &["DEEPSEEK_API_KEY"],
         "openrouter" => &["OPENROUTER_API_KEY"],
@@ -8831,10 +8857,20 @@ async fn effective_provider_setup(
     config: &AppConfig,
     model_source: Option<&str>,
 ) -> ProviderSetupInfo {
+    let tui_model = std::env::var("OPENCODE_TUI_MODEL").ok();
+    effective_provider_setup_with_tui_model(state, config, model_source, tui_model.as_deref()).await
+}
+
+async fn effective_provider_setup_with_tui_model(
+    state: &ServerState,
+    config: &AppConfig,
+    model_source: Option<&str>,
+    tui_model: Option<&str>,
+) -> ProviderSetupInfo {
     let (effective_provider, effective_model, selection_source) = {
         let providers = state.providers.read().unwrap();
         let resolve_from_model = |model: &str| providers.parse_model_string(model);
-        if let Ok(model) = std::env::var("OPENCODE_TUI_MODEL") {
+        if let Some(model) = tui_model {
             let model = model.trim();
             if !model.is_empty() {
                 let provider_id = resolve_from_model(model)
@@ -8900,6 +8936,7 @@ async fn effective_provider_setup(
     for provider_id in [
         "ollama",
         "openai",
+        "opencode-go",
         "anthropic",
         "deepseek",
         "openrouter",

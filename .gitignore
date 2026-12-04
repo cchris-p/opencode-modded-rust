@@ -32,3 +32,6 @@
 # Python bytecode
 __pycache__/
 *.pyc
+
+# TLC temporary state store
+/proofs/states/

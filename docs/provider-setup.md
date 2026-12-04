@@ -19,7 +19,13 @@ The provider screen shows the effective provider, effective model, selection sou
 
 When you press `Enter` on a highlighted model in `Settings > Provider`, the selection is written to the project-local runtime config (`<workspace>/opencode.json`, which this repo gitignores) and becomes the default for new sessions and future runs. The same persistence applies when a model is chosen from the model-cycle dialog. Press `d` in `Settings > Provider` to clear the saved selection so the product default (`opencode-go/deepseek-v4.1-flash`) is effective again.
 
+`opencode-go` is the fleet-default provider and is listed in `Settings > Provider`, `GET /provider`, `GET /config/providers`, and `auth list`. Its credential is the stored OpenCode Go connection (from `utilities/opencode-connect-go`); `OPENCODE_API_KEY` is shown as its environment credential. An env-only `OPENCODE_API_KEY` does not activate `opencode-go` on vanilla OpenCode, so the stored connection is what makes it usable.
+
+Do not pin a workspace `model` to a superseded default: a project `opencode.json{,c}` `model` outranks the product/fleet default, so a stale pin (historically `deepseek/deepseek-flash`) silently keeps the effective model off `opencode-go/deepseek-v4.1-flash`. Leave `model` unset in workspace config unless the workspace intentionally selects a different provider.
+
 Manual selection is **project-level**: it is stored in the workspace's own `opencode.json` and applies to that workspace, not to every workspace on the machine. The product default only applies while no manual selection exists, or after a reset.
+
+ORT does **not** read vanilla OpenCode's `~/.local/state/opencode/model.json`; that file is vanilla state and has no effect on this product. ORT resolves the model as: `OPENCODE_TUI_MODEL` (TUI `--model` / profile launcher) -> workspace `opencode.json`, then `opencode.jsonc` -> product default `opencode-go/deepseek-v4.1-flash`.
 
 When Ollama is highlighted, press `u` to edit the Ollama host/base URL from the same screen.
 

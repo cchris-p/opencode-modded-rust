@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "hold"
+status: "qa"
 created: "2026-09-30"
-updated: "2026-10-14"
+updated: "2026-12-04"
 ---
 
 # Interrupt still does not stop a running session; deepseek keeps thinking after Esc
@@ -288,3 +288,127 @@ remaining live check (does the request reach the server during a stuck/thinking 
 - Not yet re-localized. Next step is the evidence-first live capture from the `2026-10-07` residual
   (confirm the TUI issues `POST /session/{id}/abort` during a `deepseek` thinking turn and that it
   returns `aborted:true`), then fix the confirmed stage.
+## Recurrence - 2026-12-04 (reopened `hold` -> `doing`)
+
+- User reports the defect again: pressing `Esc` to interrupt does **not** stop generation, the model
+  keeps thinking, and the only workaround is to end the session and start a new one. Reported as
+  roughly the 20th time this has been addressed (hyperbolically "the 2000th"), i.e. the prior
+  code-only fixes have never actually closed it.
+- New hard requirement from the user: the fix must work for **all models**, not only the default
+  `deepseek` model. The abort path must be provider-agnostic and must stop any in-flight model
+  stream, reasoning or otherwise.
+- This confirms the earlier cards treated a symptom. Root cause still not localized against a live
+  TUI capture; the `2026-10-14` residual (does the TUI issue `POST /session/{id}/abort` during a
+  thinking turn, and what does it return?) remains the next evidence step before any code change.
+- Status: reopened and in `doing`.
+
+## Localization - 2026-12-04 (ORT self-QA suite, `QA-003`)
+
+Built the missing ORT self-QA suite (`QA-003`) and used it to localize the
+interrupt path headlessly against a deterministic mock provider (model-agnostic).
+
+- **Server-side abort works.** `scripts/qa/ort-qa-interrupt.sh` aborts during a
+  continuous reasoning stream and during a quiet thinking phase (no output). In
+  both, the session returns to idle, a durable aborted terminal record is
+  persisted, and the mock provider **observes its HTTP connection close** -
+  proving generation actually stopped, not just that the session view flipped.
+- **The TUI client path works when two `Esc` presses land.** 
+  `scripts/qa/ort-qa-tui-interrupt.sh` attaches the real TUI in a tmux pty,
+  sends `Esc Esc`, and the mock connection closes.
+- **A single `Esc` does nothing (by design).** Negative control
+  `QA_ESC_PRESSES=1` fails: the first `Esc` only arms a 5-second confirmation;
+  generation keeps running until a second `Esc`. This exactly matches the
+  operator phrasing "when I esc to interrupt ... thinking still goes on."
+
+Leading hypothesis after this localization: the recurring complaint is the
+double-`Esc` confirmation UX - a single `Esc` never interrupts, and if the second
+press is missed, late, or swallowed under load, the turn keeps running and the
+operator experiences it as "interrupt is broken." The next step is to decide
+whether to make a single `Esc` interrupt (and what to do about accidental
+interrupts), then re-run `QA-003` as the regression gate.
+
+The residual from the 2026-10-14 reopen (does the TUI issue
+`POST /session/{id}/abort`?) is now answered: yes, on the confirmed second press.
+
+## Fix - 2026-12-04 (Option 2: keep double-Esc, make it obvious and robust)
+
+Operator decision: keep the two-press confirmation (to avoid accidental
+interrupts) and fix the ways it fails in practice rather than making a single
+`Esc` interrupt.
+
+Changes (`crates/opencode-tui`):
+
+- `components/prompt.rs`: interrupt confirmation window raised 5s -> 10s
+  (`INTERRUPT_CONFIRM_WINDOW_SECS`), documented against the real reaction gap
+  (press, watch the model keep thinking, press again) plus UI latency. The
+  running-status hint now reads `thinking  press esc again to interrupt`.
+- `app/app.rs`: the first `Esc` that arms the confirmation now shows a warning
+  toast, `Press <key> again to interrupt`, for the full confirmation window, so
+  the required second press is unmistakable instead of only a small status-line
+  hint.
+- Added `interrupt_deliberate_second_press_at_eight_seconds_still_confirms`.
+
+Verification:
+
+- `cargo test -p opencode-tui`: 262 passed (incl. all 8 interrupt tests).
+- `cargo build -p opencode-cli` clean; rebuilt binary used for QA.
+- `scripts/qa/ort-qa.sh all`: PASSED (server abort + TUI abort).
+- Realistic-timing repro: `QA_ESC_DELAY_MS=8000 scripts/qa/ort-qa-tui-interrupt.sh`
+  now PASSES. Under the old 5s window an 8s gap re-armed instead of confirming;
+  the pane after the first press shows `thinking  press esc again to interrupt`.
+- Heavy-load repro (visible text streaming at ~50 deltas/s):
+  `QA_TUI_SCENARIO=text_stream MOCK_DELTA_MS=20 QA_ESC_DELAY_MS=8000
+  scripts/qa/ort-qa-tui-interrupt.sh` PASSES - the second press is not swallowed
+  under an active update stream.
+- Negative control `QA_ESC_PRESSES=1` still FAILS (a single `Esc` only arms), as
+  intended.
+
+Residual: interrupting still requires two presses by design. If the operator
+still experiences "one `Esc` should stop it," the separate Option 1 (single
+`Esc` interrupts) remains available; this fix targets missed/late second presses.
+## Verification - 2026-12-04 (ORT self-QA: development build vs installed v0.1.6)
+
+Ran the `QA-003` suite on an isolated HOME/DB against the deterministic mock
+provider, first on a fresh `development` build and then on the installed release
+binary that a bare `ort` resolves on this host.
+
+- Development build: `target/debug/opencode-modded-rust` built from `development`
+  (`188c181`), including `8f1cfec`.
+- Installed binary: `~/.local/share/ort/bin/current/opencode-modded-rust` ->
+  `88e050209e5ba587c15e761d8b7183f066acd2d7` (`v0.1.6`, the `main` release).
+
+### Development build (has 8f1cfec)
+
+- `scripts/qa/ort-qa.sh interrupt` -> PASS both scenarios
+  (`reasoning_stream`, `reasoning_quiet`): abort -> idle, durable terminal
+  record, mock provider observed its HTTP connection close (generation actually
+  stopped), no post-abort growth.
+- `scripts/qa/ort-qa.sh tui-interrupt` (2x `Esc`, 300 ms) -> PASS.
+- `QA_ESC_DELAY_MS=8000 scripts/qa/ort-qa.sh tui-interrupt` -> **PASS**: the
+  widened 10 s confirmation window confirms an 8 s deliberate second press.
+- Negative control `QA_ESC_PRESSES=1` -> FAIL as designed (one `Esc` only arms).
+
+### Installed v0.1.6 (what a bare `ort` runs here)
+
+- `scripts/qa/ort-qa.sh interrupt` -> PASS both scenarios.
+- `scripts/qa/ort-qa.sh tui-interrupt` (2x `Esc`, 300 ms) -> PASS.
+- `QA_ESC_DELAY_MS=8000 scripts/qa/ort-qa.sh tui-interrupt` -> **FAIL**
+  (`session did not return to idle after Esc Esc`). The installed release still
+  has the old 5 s confirmation window, so a second press slower than 5 s re-arms
+  instead of confirming.
+- `8f1cfec` is on `development` but **not on `main`**; `origin/main` is `88e0502`
+  and does not contain it.
+
+### Conclusion
+
+`Esc` does stop generation on the current `development` build: two presses within
+10 s, with the `press <key> again to interrupt` warning toast and the
+`thinking  press esc again to interrupt` hint. The live `ort` on this machine
+uses the installed `v0.1.6` binary, whose 5 s window is why the operator still
+experiences "Esc does not stop it" when the second press is late. The widened
+window/toast reaches the live daily driver only through the next
+`development -> main` release (or by running a `development` build / setting
+`OPENCODE_RUST_USE_CHECKOUT=1`).
+
+This card stays in `qa`; the code fix is delivered on `development` and the
+release is the remaining gate.

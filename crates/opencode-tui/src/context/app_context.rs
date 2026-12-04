@@ -133,11 +133,15 @@ pub struct AppContext {
     pub sidebar_mode: RwLock<SidebarMode>,
     pub animations_enabled: RwLock<bool>,
     pub pending_permissions: RwLock<usize>,
+    /// True while a question or permission prompt is open and the active run is
+    /// parked waiting for the user's answer (BUG-056 display parity).
+    pub awaiting_input: RwLock<bool>,
     pub update_notice: RwLock<Option<UpdateNotice>>,
     pub show_timestamps: RwLock<bool>,
     pub show_thinking: RwLock<bool>,
     pub show_tool_calls: RwLock<bool>,
     pub show_tool_details: RwLock<bool>,
+    pub show_terminal_output: RwLock<bool>,
     pub message_density: RwLock<MessageDensity>,
     pub semantic_highlight: RwLock<bool>,
     pub has_connected_provider: RwLock<bool>,
@@ -218,6 +222,7 @@ impl AppContext {
             sidebar_mode: RwLock::new(SidebarMode::Auto),
             animations_enabled: RwLock::new(true),
             pending_permissions: RwLock::new(0),
+            awaiting_input: RwLock::new(false),
             update_notice: RwLock::new(None),
             show_timestamps: RwLock::new(seed_timestamps(&ui_kv, tui.and_then(|t| t.timestamps))),
             show_thinking: RwLock::new(seed_bool(
@@ -236,6 +241,12 @@ impl AppContext {
                 &ui_kv,
                 "tool_details_visibility",
                 tui.and_then(|t| t.tool_details),
+                true,
+            )),
+            show_terminal_output: RwLock::new(seed_bool(
+                &ui_kv,
+                "terminal_output_visibility",
+                tui.and_then(|t| t.terminal_output),
                 true,
             )),
             message_density: RwLock::new(MessageDensity::from_str_lossy(&message_density)),
@@ -326,6 +337,14 @@ impl AppContext {
         *self.pending_permissions.write() = count;
     }
 
+    pub fn set_awaiting_input(&self, awaiting: bool) {
+        *self.awaiting_input.write() = awaiting;
+    }
+
+    pub fn awaiting_input(&self) -> bool {
+        *self.awaiting_input.read()
+    }
+
     pub fn set_update_notice(&self, notice: Option<UpdateNotice>) {
         *self.update_notice.write() = notice;
     }
@@ -356,6 +375,14 @@ impl AppContext {
         self.ui_kv
             .write()
             .set_bool("tool_details_visibility", *show);
+    }
+
+    pub fn toggle_terminal_output(&self) {
+        let mut show = self.show_terminal_output.write();
+        *show = !*show;
+        self.ui_kv
+            .write()
+            .set_bool("terminal_output_visibility", *show);
     }
 
     pub fn toggle_tool_calls(&self) {
@@ -658,6 +685,22 @@ mod tests {
         assert!(*context.show_tool_calls.read());
         assert!(!*context.show_scrollbar.read());
         assert_eq!(*context.message_density.read(), MessageDensity::Compact);
+    }
+
+    #[test]
+    fn terminal_output_precedence_kv_over_config_over_default() {
+        let tui = tui_with(|tui| tui.terminal_output = Some(false));
+        let context = AppContext::from_ui_kv(UiKv::default(), Some(&tui));
+        assert!(!*context.show_terminal_output.read());
+
+        let mut kv = UiKv::default();
+        kv.values
+            .insert("terminal_output_visibility".to_string(), json!(true));
+        let context = AppContext::from_ui_kv(kv, Some(&tui));
+        assert!(*context.show_terminal_output.read());
+
+        let context = AppContext::from_ui_kv(UiKv::default(), None);
+        assert!(*context.show_terminal_output.read());
     }
 
     #[test]

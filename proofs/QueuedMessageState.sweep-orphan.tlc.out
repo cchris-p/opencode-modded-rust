@@ -1,0 +1,57 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 19 and seed 4347194345343048098 with 1 worker on 20 cores with 7132MB heap and 64MB offheap memory (Linux 5.15.0-204-generic amd64, Ubuntu 1.8.0_514 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/matrillo/apps/opencode-modded-rust/proofs/QueuedMessageState.tla
+Parsing file /tmp/Naturals.tla
+Parsing file /tmp/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module QueuedMessageState
+Starting... (2026-12-04 07:25:33)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-04 07:25:33.
+Error: Invariant QueuedOwned is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ draining = FALSE
+/\ owner = "no_owner"
+/\ aborted = {}
+/\ status = "idle"
+/\ msg = [p1 |-> "none", p2 |-> "none", p3 |-> "none"]
+/\ phase = "idle"
+/\ admitted = <<>>
+/\ queue = <<>>
+
+State 2: <Accept line 72, col 3 to line 82, col 31 of module QueuedMessageState>
+/\ draining = TRUE
+/\ owner = "no_owner"
+/\ aborted = {}
+/\ status = "busy"
+/\ msg = [p1 |-> "queued", p2 |-> "none", p3 |-> "none"]
+/\ phase = "idle"
+/\ admitted = <<"p1">>
+/\ queue = <<"p1">>
+
+State 3: <Pop line 89, col 3 to line 100, col 46 of module QueuedMessageState>
+/\ draining = TRUE
+/\ owner = "p1"
+/\ aborted = {}
+/\ status = "busy"
+/\ msg = [p1 |-> "queued", p2 |-> "none", p3 |-> "none"]
+/\ phase = "resolving"
+/\ admitted = <<"p1">>
+/\ queue = <<>>
+
+State 4: <Abort line 133, col 3 to line 144, col 34 of module QueuedMessageState>
+/\ draining = FALSE
+/\ owner = "no_owner"
+/\ aborted = {"p1"}
+/\ status = "idle"
+/\ msg = [p1 |-> "queued", p2 |-> "none", p3 |-> "none"]
+/\ phase = "idle"
+/\ admitted = <<"p1">>
+/\ queue = <<>>
+
+28 states generated, 28 distinct states found, 20 states left on queue.
+The depth of the complete state graph search is 4.
+The average outdegree of the complete state graph is 4 (minimum is 3, the maximum 4 and the 95th percentile is 4).
+Finished in 01s at (2026-12-04 07:25:33)

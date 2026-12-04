@@ -380,6 +380,7 @@ pub fn render_tool_call(
     state: ToolState,
     tool_results: &HashMap<String, (String, bool)>,
     show_tool_details: bool,
+    show_terminal_output: bool,
     expanded: bool,
     width: usize,
     activity_frame: usize,
@@ -433,6 +434,7 @@ pub fn render_tool_call(
             state,
             result,
             show_tool_details,
+            show_terminal_output,
             expanded,
             width,
             activity_frame,
@@ -714,6 +716,7 @@ fn render_bash_block(
     state: ToolState,
     result: Option<&(String, bool)>,
     show_tool_details: bool,
+    show_terminal_output: bool,
     expanded: bool,
     width: usize,
     activity_frame: usize,
@@ -770,8 +773,9 @@ fn render_bash_block(
         output_text.lines().collect()
     };
     let total_output_lines = output_lines.len();
+    let show_body = show_tool_details && show_terminal_output;
     let collapsed_limit = if is_error {
-        if show_tool_details {
+        if show_body {
             3
         } else {
             1
@@ -782,11 +786,11 @@ fn render_bash_block(
     let collapsible = if is_error {
         total_output_lines > collapsed_limit
     } else {
-        show_tool_details && total_output_lines > collapsed_limit
+        show_body && total_output_lines > collapsed_limit
     };
     let hidden_lines = total_output_lines.saturating_sub(collapsed_limit);
 
-    if show_tool_details && !output_lines.is_empty() {
+    if show_body && !output_lines.is_empty() {
         if is_error {
             let mut iter = output_lines.iter();
             if let Some(first_line) = iter.next() {
@@ -1365,6 +1369,7 @@ mod tests {
             ToolState::Completed,
             results,
             show_tool_details,
+            true,
             expanded,
             120,
             0,
@@ -1422,6 +1427,124 @@ mod tests {
     }
 
     #[test]
+    fn terminal_output_off_shows_only_command_and_status() {
+        let id = "call-terminal-off";
+        let output = (1..=25)
+            .map(|i| format!("line {}", i))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let results = result_map(id, &output, false);
+
+        let render = render_tool_call(
+            id,
+            "bash",
+            "{\"command\":\"ls\"}",
+            ToolState::Completed,
+            &results,
+            true,
+            false,
+            false,
+            120,
+            0,
+            true,
+            &Theme::default(),
+        );
+        let body = body(&render);
+        assert!(body.contains("$ ls"), "expected the command row: {body}");
+        assert!(body.contains("exit 0"), "expected the status line: {body}");
+        assert!(
+            !body.contains("lines of output"),
+            "output summary must be hidden: {body}"
+        );
+        assert!(
+            !body.contains("line 1"),
+            "output body must be hidden: {body}"
+        );
+        assert!(
+            !body.contains("click to expand"),
+            "affordance must be hidden: {body}"
+        );
+        assert!(!render.collapsible);
+    }
+
+    #[test]
+    fn terminal_output_on_keeps_output_and_expand_affordance() {
+        let id = "call-terminal-on";
+        let output = (1..=25)
+            .map(|i| format!("line {}", i))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let results = result_map(id, &output, false);
+
+        let render = render_tool_call(
+            id,
+            "bash",
+            "{\"command\":\"ls\"}",
+            ToolState::Completed,
+            &results,
+            true,
+            true,
+            false,
+            120,
+            0,
+            true,
+            &Theme::default(),
+        );
+        let body = body(&render);
+        assert!(body.contains("(25 lines of output)"));
+        assert!(body.contains("line 1"));
+        assert!(body.contains("click to expand"));
+        assert!(render.collapsible);
+    }
+
+    #[test]
+    fn terminal_output_off_still_shows_running_and_failed_status() {
+        let running = render_tool_call(
+            "call-terminal-running",
+            "bash",
+            "{\"command\":\"sleep 1\"}",
+            ToolState::Running,
+            &HashMap::new(),
+            true,
+            false,
+            false,
+            120,
+            0,
+            true,
+            &Theme::default(),
+        );
+        let running_body = body(&running);
+        assert!(running_body.contains("$ sleep 1"));
+        assert!(running_body.contains("running…"));
+        assert!(!running.collapsible);
+
+        let id = "call-terminal-failed";
+        let results = result_map(id, "boom\nCommand exited with code: 3", true);
+        let failed = render_tool_call(
+            id,
+            "bash",
+            "{\"command\":\"false\"}",
+            ToolState::Failed,
+            &results,
+            true,
+            false,
+            false,
+            120,
+            0,
+            true,
+            &Theme::default(),
+        );
+        let failed_body = body(&failed);
+        assert!(failed_body.contains("$ false"));
+        assert!(failed_body.contains("exit 3"));
+        assert!(
+            !failed_body.contains("boom"),
+            "error body must be hidden: {failed_body}"
+        );
+        assert!(!failed.collapsible);
+    }
+
+    #[test]
     fn error_output_expands_beyond_collapsed_preview() {
         let id = "call-error";
         let output = (1..=6)
@@ -1436,6 +1559,7 @@ mod tests {
             "{\"command\":\"false\"}",
             ToolState::Failed,
             &results,
+            true,
             true,
             false,
             120,
@@ -1456,6 +1580,7 @@ mod tests {
             &results,
             true,
             true,
+            true,
             120,
             0,
             true,
@@ -1473,6 +1598,7 @@ mod tests {
             args,
             ToolState::Running,
             &HashMap::new(),
+            true,
             true,
             false,
             120,
@@ -1498,6 +1624,7 @@ mod tests {
             ToolState::Completed,
             &HashMap::new(),
             true,
+            true,
             false,
             120,
             0,
@@ -1519,6 +1646,7 @@ mod tests {
             args,
             ToolState::Completed,
             &results,
+            true,
             true,
             false,
             120,
@@ -1544,6 +1672,7 @@ mod tests {
             &results,
             true,
             true,
+            true,
             120,
             0,
             true,
@@ -1561,6 +1690,7 @@ mod tests {
             args,
             ToolState::Completed,
             &HashMap::new(),
+            true,
             true,
             false,
             20,
@@ -1590,6 +1720,7 @@ mod tests {
             ToolState::Failed,
             &results,
             true,
+            true,
             false,
             120,
             0,
@@ -1609,6 +1740,7 @@ mod tests {
             r#"{"pattern":"TODO","path":"src"}"#,
             ToolState::Running,
             &HashMap::new(),
+            true,
             true,
             false,
             120,
@@ -1640,6 +1772,7 @@ mod tests {
             ToolState::Running,
             &HashMap::new(),
             true,
+            true,
             false,
             120,
             0,
@@ -1661,6 +1794,7 @@ mod tests {
             r#"{"pattern":"TODO"}"#,
             ToolState::Completed,
             &results,
+            true,
             true,
             false,
             120,
@@ -1743,6 +1877,7 @@ mod tests {
             },
             &results,
             show_tool_details,
+            true,
             expanded,
             120,
             0,

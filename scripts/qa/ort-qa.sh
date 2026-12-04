@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# ort-qa.sh - entry point for the ORT self-QA suite.
+#
+# An agent-driven, model-agnostic, headless verification suite for the ORT
+# product. Every check drives a real product path (server HTTP API and/or the
+# real TUI) against a deterministic mock provider on an isolated HOME/DB, and
+# asserts a deterministic signal (status field, persisted terminal record, or a
+# mock connection-close event). See docs/qa-self-qa.md.
+#
+# Usage:
+#   scripts/qa/ort-qa.sh --list
+#   scripts/qa/ort-qa.sh interrupt         # server-side abort path (all models)
+#   scripts/qa/ort-qa.sh tui-interrupt     # TUI keypress -> abort path
+#   scripts/qa/ort-qa.sh all               # everything
+#
+# Requires a built binary at target/debug/opencode-modded-rust (or QA_BIN).
+
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+list_checks() {
+  cat <<'EOF'
+ORT self-QA checks:
+  interrupt        Server-side abort stops an in-flight generation (reasoning
+                   stream and quiet thinking phase) on the shared
+                   OpenAI-compatible provider path. Regression net for BUG-057.
+  tui-interrupt    Real TUI `Esc Esc` issues the abort and generation stops.
+                   Covers the TUI client path the server check cannot.
+  question-pause   A pending `question` tool parks the run: no further model
+                   step until the question is answered (BUG-056).
+  permission-pause A pending permission ask parks the run: no further model
+                   step until the permission is answered.
+  tui-question-pause   Real TUI shows the question prompt and the run stays
+                   parked until it is answered.
+  tui-permission-pause Real TUI shows the permission prompt and the run stays
+                   parked until it is answered.
+EOF
+}
+
+run() {
+  case "$1" in
+    interrupt)      exec "$HERE/ort-qa-interrupt.sh" "${@:2}" ;;
+    tui-interrupt)  exec "$HERE/ort-qa-tui-interrupt.sh" "${@:2}" ;;
+    question-pause)   exec "$HERE/ort-qa-pause.sh" question "${@:2}" ;;
+    permission-pause) exec "$HERE/ort-qa-pause.sh" permission "${@:2}" ;;
+    tui-question-pause)   exec "$HERE/ort-qa-tui-pause.sh" question "${@:2}" ;;
+    tui-permission-pause) exec "$HERE/ort-qa-tui-pause.sh" permission "${@:2}" ;;
+    *)
+      echo "unknown check: $1" >&2
+      list_checks >&2
+      exit 2
+      ;;
+  esac
+}
+
+case "${1:-}" in
+  ""|-h|--help|help) list_checks ;;
+  --list|-l|list)    list_checks ;;
+  all)
+    "$HERE/ort-qa-interrupt.sh"
+    "$HERE/ort-qa-tui-interrupt.sh"
+    "$HERE/ort-qa-pause.sh" question
+    "$HERE/ort-qa-pause.sh" permission
+    "$HERE/ort-qa-tui-pause.sh" question
+    "$HERE/ort-qa-tui-pause.sh" permission
+    echo "ort-qa: ALL CHECKS PASSED"
+    ;;
+  *) run "$@" ;;
+esac

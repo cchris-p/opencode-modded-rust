@@ -223,6 +223,8 @@ pub struct KeybindsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_details: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model_list: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_cycle_recent: Option<String>,
@@ -365,6 +367,8 @@ pub struct TuiConfig {
     pub tool_calls: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_details: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_output: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamps: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -925,6 +929,7 @@ impl DeepMerge for KeybindsConfig {
         );
         merge_option_replace(&mut self.tool_calls, other.tool_calls);
         merge_option_replace(&mut self.tool_details, other.tool_details);
+        merge_option_replace(&mut self.terminal_output, other.terminal_output);
         merge_option_replace(&mut self.model_list, other.model_list);
         merge_option_replace(&mut self.model_cycle_recent, other.model_cycle_recent);
         merge_option_replace(

@@ -28,7 +28,15 @@ const MAX_FRECENCY_ENTRIES: usize = 1000;
 const PROMPT_MIN_INPUT_LINES: u16 = 1;
 const PROMPT_MAX_INPUT_LINES: u16 = 6;
 const SHELL_PLACEHOLDER: &str = "Run a command... \"ls -la\"";
-const INTERRUPT_CONFIRM_WINDOW_SECS: u64 = 5;
+/// How long an unconfirmed `Esc` stays armed, waiting for the second press.
+///
+/// A user interrupts in two steps: press `Esc`, observe that the model is still
+/// thinking, then press again. That reaction gap plus any UI latency under a
+/// heavy reasoning stream can exceed a short window, which made the second press
+/// silently re-arm instead of confirming (BUG-057). Ten seconds is long enough
+/// for a deliberate second press and still short enough to avoid an accidental
+/// interrupt from a stray later `Esc`.
+pub(crate) const INTERRUPT_CONFIRM_WINDOW_SECS: u64 = 10;
 const FILE_INDEX_MAX_DEPTH: usize = 8;
 const FILE_SUGGESTION_LIMIT: usize = 20;
 const PROMPT_BLOCK_PAD_LEFT: u16 = 1;
@@ -1366,6 +1374,18 @@ impl Prompt {
             ]);
         }
         let interrupt = self.context.keybind.read().print("session_interrupt");
+        // A run parked on a question or permission prompt is waiting for the
+        // user, not thinking. Never show the interrupt hint in that state.
+        if !matches!(&status, SessionStatus::Idle) && self.context.awaiting_input() {
+            return self.with_usage(
+                Line::from(vec![Span::styled(
+                    "waiting for your answer",
+                    Style::default().fg(theme.text_muted),
+                )]),
+                theme,
+                width,
+            );
+        }
         match status {
             SessionStatus::Retrying {
                 message,
@@ -1397,6 +1417,7 @@ impl Prompt {
                         Style::default().fg(theme.warning),
                     ));
                 } else if self.interrupt_confirmation_active() {
+                    spans.push(Span::styled("press ", Style::default().fg(theme.warning)));
                     spans.push(Span::styled(interrupt, Style::default().fg(theme.warning)));
                     spans.push(Span::styled(
                         " again to interrupt",
@@ -1432,8 +1453,15 @@ impl Prompt {
         Line::from(spans)
     }
 
-    fn interrupt_confirmation_active(&self) -> bool {
+    pub fn interrupt_confirmation_active(&self) -> bool {
         self.interrupt.is_armed_at(Instant::now())
+    }
+
+    /// How long an unconfirmed interrupt stays armed, in milliseconds. Used to
+    /// size the "press again to interrupt" toast so it lives as long as the
+    /// confirmation window.
+    pub fn interrupt_confirm_window_ms(&self) -> u64 {
+        INTERRUPT_CONFIRM_WINDOW_SECS * 1000
     }
 
     fn maybe_reset_interrupt_confirmation(&mut self) -> bool {
@@ -2156,6 +2184,19 @@ mod tests {
         assert!(!confirmation.press_at(first));
         assert!(confirmation.is_armed_at(first + Duration::from_secs(1)));
         assert!(confirmation.press_at(first + Duration::from_secs(1)));
+        assert!(confirmation.is_pending());
+    }
+
+    #[test]
+    fn interrupt_deliberate_second_press_at_eight_seconds_still_confirms() {
+        // BUG-057: a human presses Esc, watches the model keep thinking, then
+        // presses again. That gap can be several seconds; the confirmation must
+        // still land rather than silently re-arming.
+        let mut confirmation = InterruptConfirmation::default();
+        let first = Instant::now();
+        assert!(!confirmation.press_at(first));
+        assert!(!confirmation.maybe_expire_at(first + Duration::from_secs(4)));
+        assert!(confirmation.press_at(first + Duration::from_secs(8)));
         assert!(confirmation.is_pending());
     }
 

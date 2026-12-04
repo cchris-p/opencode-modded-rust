@@ -22,6 +22,7 @@ const SETTINGS_OUTER_V_PADDING: u16 = 1;
 const V1_PROVIDER_IDS: &[&str] = &[
     "ollama",
     "openai",
+    "opencode-go",
     "anthropic",
     "deepseek",
     "openrouter",

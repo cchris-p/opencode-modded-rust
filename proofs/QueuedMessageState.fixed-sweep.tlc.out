@@ -1,0 +1,23 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 7 and seed 235631247688697533 with 1 worker on 20 cores with 7132MB heap and 64MB offheap memory (Linux 5.15.0-204-generic amd64, Ubuntu 1.8.0_514 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/matrillo/apps/opencode-modded-rust/proofs/QueuedMessageState.tla
+Parsing file /tmp/Naturals.tla
+Parsing file /tmp/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module QueuedMessageState
+Starting... (2026-12-04 07:25:37)
+Implied-temporal checking--satisfiability problem has 3 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-04 07:25:38.
+Progress(13) at 2026-12-04 07:25:39: 4,733 states generated, 1,969 distinct states found, 0 states left on queue.
+Checking 3 branches of temporal properties for the complete state space with 5907 total distinct states at (2026-12-04 07:25:39)
+Finished checking temporal properties in 00s at 2026-12-04 07:25:39
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.0E-13
+4733 states generated, 1969 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 13.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 5 and the 95th percentile is 4).
+Finished in 03s at (2026-12-04 07:25:39)

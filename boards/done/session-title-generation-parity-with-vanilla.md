@@ -5,9 +5,9 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: ""
-status: "qa"
+status: "done"
 created: "2026-11-11"
-updated: "2026-12-02"
+updated: "2026-12-04"
 ---
 
 # Session title generation parity with vanilla OpenCode
@@ -172,3 +172,11 @@ Verification:
 Deploy note: `ort` resolves `~/.local/share/ort/bin/current` first, so a dev build is not used unless `OPENCODE_RUST_USE_CHECKOUT=1 ort` or after a stable release. The 2026-11-16 stable artifact predates this fix.
 
 Disposition: fix implemented and verified on the dev binary; card remains in `qa` pending owner verification.
+
+## Closeout - 2026-12-04
+
+- PR #215 merged into `development`; the streaming title fix is on the dev line.
+- Owner-confirmed working: a live ORT session auto-named itself ("Fix BUG-079 Stuck Queued
+  Messages, Direct Merge, and Wrap-Up"), so title generation now produces a human-readable
+  model title instead of the first prompt line.
+- Card completed and moved to `done`.

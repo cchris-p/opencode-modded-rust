@@ -1,0 +1,47 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 111 and seed 7927037816843076499 with 1 worker on 20 cores with 7132MB heap and 64MB offheap memory (Linux 5.15.0-204-generic amd64, Ubuntu 1.8.0_514 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/matrillo/apps/opencode-modded-rust/proofs/QueuedMessageState.tla
+Parsing file /tmp/Naturals.tla
+Parsing file /tmp/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module QueuedMessageState
+Starting... (2026-12-04 07:25:03)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-04 07:25:03.
+Error: Invariant QueuedOwned is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ draining = FALSE
+/\ owner = "no_owner"
+/\ aborted = {}
+/\ status = "idle"
+/\ msg = [p1 |-> "none", p2 |-> "none", p3 |-> "none"]
+/\ phase = "idle"
+/\ admitted = <<>>
+/\ queue = <<>>
+
+State 2: <Accept line 72, col 3 to line 82, col 31 of module QueuedMessageState>
+/\ draining = TRUE
+/\ owner = "no_owner"
+/\ aborted = {}
+/\ status = "busy"
+/\ msg = [p1 |-> "queued", p2 |-> "none", p3 |-> "none"]
+/\ phase = "idle"
+/\ admitted = <<"p1">>
+/\ queue = <<"p1">>
+
+State 3: <Restart line 182, col 3 to line 192, col 36 of module QueuedMessageState>
+/\ draining = FALSE
+/\ owner = "no_owner"
+/\ aborted = {}
+/\ status = "idle"
+/\ msg = [p1 |-> "queued", p2 |-> "none", p3 |-> "none"]
+/\ phase = "idle"
+/\ admitted = <<"p1">>
+/\ queue = <<>>
+
+10 states generated, 9 distinct states found, 6 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 3 (minimum is 3, the maximum 3 and the 95th percentile is 3).
+Finished in 01s at (2026-12-04 07:25:03)
