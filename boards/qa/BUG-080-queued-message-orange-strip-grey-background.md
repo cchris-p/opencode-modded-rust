@@ -73,6 +73,7 @@ These two changes only, applied to a message rendered in the queued state.
     when `is_queue_message(...)`.
 - Verification: `cargo test -p opencode-tui --lib` (269 passed), `cargo fmt --check`, and
   `cargo clippy -p opencode-tui --all-targets` (pre-existing warnings only).
+
 ## Closeout (2026-12-04)
 
 - PR #225 (`fix/BUG-080-queued-message-styling`) merged into `development`.
