@@ -4035,26 +4035,28 @@ pub async fn resolve_tools(tool_registry: &opencode_tool::ToolRegistry) -> Vec<T
 /// Returns the user text a session should be titled from, or `None` when the
 /// session is not eligible.
 ///
-/// Parity rules (vanilla `SessionPrompt.ensureTitle`): only root sessions whose
-/// title is still the default/auto placeholder, and only while exactly one real
-/// user message exists.
+/// Eligibility is gated only on session shape: a root session whose title is
+/// still the default/auto placeholder (`should_generate_title`). The title is
+/// always derived from the *first* non-empty user message.
+///
+/// Do not re-add a "exactly one user message" guard. Vanilla only titles on the
+/// first step, but this product must retry a failed title on a later prompt:
+/// when the first title attempt fails (denied model, 403, rate limit, empty
+/// reasoning-only output), the placeholder remains and the user will send more
+/// messages. Gating on a single user message strands the placeholder forever
+/// once a second message exists (the recurring auto-rename defect). A manual
+/// rename clears `should_generate_title`, so retries never clobber a user title.
 pub fn session_title_source(session: &Session) -> Option<String> {
     if session.parent_id.is_some() || !session.should_generate_title() {
         return None;
     }
 
-    let mut user_texts = session
+    session
         .messages
         .iter()
         .filter(|message| matches!(message.role, MessageRole::User))
         .map(|message| message.get_text())
-        .filter(|text| !text.trim().is_empty());
-
-    let first = user_texts.next()?;
-    if user_texts.next().is_some() {
-        return None;
-    }
-    Some(first)
+        .find(|text| !text.trim().is_empty())
 }
 
 /// First-line fallback derived from user input.
@@ -4099,6 +4101,14 @@ fn clean_session_title(text: &str) -> Option<String> {
 /// (for example OpenCode Go) reject very large `max_tokens` values with a 429
 /// while the same request at a few thousand tokens succeeds.
 const SESSION_TITLE_MAX_OUTPUT_TOKENS: u64 = 4096;
+
+/// Bound on establishing the title request (includes the provider retry loop).
+const SESSION_TITLE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Bound on consuming the title stream. A reasoning model may emit hidden
+/// reasoning before the short visible title, so this is intentionally larger
+/// than a normal per-chunk idle timeout but still finite.
+const SESSION_TITLE_STREAM_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Generate a session title with the vanilla title-agent prompt and model
 /// priority (agent/utility model when the caller supplied one, otherwise the
@@ -4161,12 +4171,29 @@ pub async fn generate_session_title_llm(
         backoff_factor: 2,
         ..Default::default()
     };
-    let stream_result = opencode_provider::with_retry(&retry_config, || {
-        let provider = provider.clone();
-        let request = request.clone();
-        async move { provider.chat_stream(request).await }
-    })
-    .await;
+    // Title generation must never be able to wedge a turn. It runs at the very
+    // start of the prompt loop (`ensure_title`), so a provider that accepts the
+    // connection and then stalls would otherwise park the whole session busy
+    // with no assistant message. Bound both the request and the stream and fall
+    // back to the placeholder (retryable on the next prompt).
+    let stream_result = match tokio::time::timeout(
+        SESSION_TITLE_REQUEST_TIMEOUT,
+        opencode_provider::with_retry(&retry_config, || {
+            let provider = provider.clone();
+            let request = request.clone();
+            async move { provider.chat_stream(request).await }
+        }),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::warn!(
+                "Title request timed out; keeping default title and retrying on a later prompt"
+            );
+            return None;
+        }
+    };
 
     let mut stream = match stream_result {
         Ok(stream) => stream,
@@ -4181,14 +4208,28 @@ pub async fn generate_session_title_llm(
     // non-streaming requests far more aggressively, and a reasoning model only
     // emits the visible title after its reasoning deltas finish.
     let mut text = String::new();
-    while let Some(event) = stream.next().await {
-        match event {
-            Ok(StreamEvent::TextDelta(delta)) => text.push_str(&delta),
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(error = %error, "Failed to generate title via LLM; keeping default title");
-                return None;
+    let collected = tokio::time::timeout(SESSION_TITLE_STREAM_TIMEOUT, async {
+        while let Some(event) = stream.next().await {
+            match event {
+                Ok(StreamEvent::TextDelta(delta)) => text.push_str(&delta),
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(error = %error, "Failed to generate title via LLM; keeping default title");
+                    return None;
+                }
             }
+        }
+        Some(())
+    })
+    .await;
+    match collected {
+        Ok(Some(())) => {}
+        Ok(None) => return None,
+        Err(_) => {
+            tracing::warn!(
+                "Title stream timed out; keeping default title and retrying on a later prompt"
+            );
+            return None;
         }
     }
 
@@ -4863,13 +4904,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ensure_title_skips_sessions_with_multiple_user_messages() {
+    async fn ensure_title_retries_multiple_user_message_session_from_first_message_only() {
         let mut session = Session::new("proj", ".");
         session.add_user_message("first request");
         session.add_assistant_message();
         session.add_user_message("second request");
 
-        assert!(session_title_source(&session).is_none());
+        // A failed first title attempt must stay retryable even after the user
+        // sends more messages; the source is always the first user message.
+        assert_eq!(
+            session_title_source(&session).as_deref(),
+            Some("first request")
+        );
+
+        let first = Arc::new(ScriptedStreamProvider {
+            chat_text: Some("First Request Investigation".to_string()),
+            model: title_test_provider_model(),
+            events: Vec::new(),
+        });
+        SessionPrompt::ensure_title(&mut session, first, "test-model").await;
+        assert_eq!(session.title, "First Request Investigation");
+        assert!(!session.should_generate_title());
     }
 
     #[test]
