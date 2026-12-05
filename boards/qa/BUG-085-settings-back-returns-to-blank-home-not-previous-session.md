@@ -79,9 +79,13 @@ would be a no-op after the first navigation).
 
 - PR: https://github.com/cchris-p/opencode-modded-rust/pull/224
 - Branch: `fix/BUG-085-settings-back-to-session` (commit `54d631a`).
-- Code fix only; not yet merged or released, so the installed `v0.1.7` artifact
-  is still the buggy build. Card is in `qa`; verify on-device once the PR merges
-  and a release is deployed.
+- **Merged into `development` on 2026-12-05** as merge commit `81383e8`; CI green
+  (fmt, check, clippy, test, native). Feature branch deleted locally and
+  remotely; `development` fast-forwarded and now contains the router fix.
+- Card stays in `qa`: the installed `v0.1.7` artifact predates the merge, so the
+  fix is not on the fleet until a `development -> main` release ships and the
+  deploy control plane rolls it out. Re-verify on the released artifact, then
+  move to `done`.
 
 ## Related
 
