@@ -322,3 +322,65 @@ fix.
   `opencode-modded-rust --version`, the TUI argv, and `GET /config/providers`
   before filing again; those three distinguish a stale binary from a config
   pin from a launcher profile.
+
+## Another attempt - 2026-12-05 (runtime overlay must not control the default model)
+
+Owner re-report: a bare `ort` must always resolve
+`opencode-go/deepseek-v4.1-flash`; no machine-local / workspace-local config may
+silently make Novita AI, DeepSeek Flash, or any other model the default. This has
+recurred repeatedly because the "fix" each time was a one-time deletion of a
+machine-local file, and the next manual model selection (or launch profile)
+re-created it.
+
+Live evidence for this pass:
+
+- Two running TUIs on this host were launched with
+  `tui --model novita-ai/deepseek/deepseek-r1-0528` (the now-removed
+  matrillobase1-only `.bashrc` `ort()` override). The first prompt and the
+  auto-title request both `403 ACCESS_DENY`'d.
+- The workspace's gitignored machine-local `opencode.json` again carried
+  `"model": "deepseek/deepseek-flash"` (the FEAT-015 persisted-selection
+  artifact), which outranks the tracked `opencode.jsonc` and the product default.
+- `~/.local/state/opencode/model.json` (`recent[0] = deepseek/deepseek-flash`) is
+  vanilla state; ORT does not read it. It is not the cause here.
+
+This attempt makes the control durable in the product instead of relying on
+remembering to delete files:
+
+- `crates/opencode-config/src/loader.rs`: when a workspace ships a tracked
+  `opencode.jsonc` **and** a sibling `opencode.json`, the `.json` is treated as
+  the machine-local runtime overlay and its `model` key is **ignored**. All other
+  keys (permission grants, etc.) still merge. The effective chat model then falls
+  through to the tracked `jsonc` (if it pins one) or the product default
+  `opencode-go/deepseek-v4.1-flash`. A workspace with only `opencode.json`
+  continues to be honored normally.
+- Tests: `runtime_overlay_model_does_not_override_tracked_jsonc` and
+  `runtime_overlay_model_does_not_override_product_default` (the stale runtime
+  pin stays on disk but no longer changes the effective model; permission
+  siblings still merge).
+
+### Policy consequence (deliberate)
+
+`FEAT-015` persisted a manual selection into the workspace `opencode.json`. Under
+the centralized-default policy that file can no longer change the default chat
+model; a manual selection still applies to the current session (the TUI sends it
+on the prompt) but does not become the persisted fleet default. Changing the
+fleet default is done in the centralized config, not a per-repo file. This
+directly satisfies "configs should never be local specific."
+
+### Machine cleanup
+
+- Removed the `model` key from this workspace's gitignored `opencode.json`
+  (permission grants preserved).
+- The matrillobase1 `.bashrc` `ort()` -> `ort-deepseek-novita` override remains
+  removed (comment-only); `ort()` resolves from `opencode-config`.
+
+### Verification
+
+- `cargo test -p opencode-config --lib` -> 68 passed (both new tests included).
+- `runtime_overlay_model_does_not_override_product_default` asserts the effective
+  model is the product default (`opencode-go/deepseek-v4.1-flash` via
+  `DEFAULT_MODEL`) when the runtime overlay pins a stale model.
+- Live: after rebuilding/restarting, `opencode-modded-rust debug config` in this
+  workspace must print `opencode-go/deepseek-v4.1-flash` even though the runtime
+  `opencode.json` still contains a `model` key.

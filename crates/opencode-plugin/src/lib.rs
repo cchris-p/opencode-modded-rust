@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::RwLock;
 
 pub mod subprocess;
@@ -166,6 +167,17 @@ impl Hook {
     }
 }
 
+/// Hard bound on a single plugin hook invocation.
+///
+/// A plugin hook is on the critical path of every tool-call turn
+/// (`chat.message`, `tool.execute.before/after`). A wedged plugin host or a
+/// hook that awaits forever must never be able to park the whole turn: the
+/// turn would stop before any tool result is recorded and the session would
+/// stay `busy` indefinitely (the recurring "all tool calls stall" defect).
+/// Timed-out hooks fail open as `Err(HookError::Timeout)`; the caller logs and
+/// continues, so the turn can always make progress.
+const HOOK_TIMEOUT: Duration = Duration::from_secs(15);
+
 pub struct PluginSystem {
     hooks: RwLock<HashMap<HookEvent, Vec<Arc<Hook>>>>,
 }
@@ -185,6 +197,16 @@ impl PluginSystem {
     }
 
     pub async fn trigger(&self, context: HookContext) -> Vec<HookResult> {
+        self.trigger_with_timeout(context, HOOK_TIMEOUT).await
+    }
+
+    /// Trigger `context.event` with an explicit per-hook timeout. Exposed so
+    /// callers/tests can use a shorter bound; production uses `trigger`.
+    pub async fn trigger_with_timeout(
+        &self,
+        context: HookContext,
+        timeout: Duration,
+    ) -> Vec<HookResult> {
         let hooks = self.hooks.read().await;
         let mut results = Vec::new();
 
@@ -193,7 +215,11 @@ impl PluginSystem {
                 if !hook.enabled {
                     continue;
                 }
-                let result = (hook.handler)(context.clone()).await;
+                let result =
+                    match tokio::time::timeout(timeout, (hook.handler)(context.clone())).await {
+                        Ok(result) => result,
+                        Err(_) => Err(HookError::Timeout),
+                    };
                 results.push(result);
             }
         }
@@ -386,5 +412,25 @@ mod tests {
             payload.get("prompt").and_then(|v| v.as_str()),
             Some("override")
         );
+    }
+
+    #[tokio::test]
+    async fn hung_hook_times_out_instead_of_parking_the_turn() {
+        let system = PluginSystem::new();
+        system
+            .register(Hook::new("hung", HookEvent::ChatMessage, |_ctx| async {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok(())
+            }))
+            .await;
+
+        let result = system
+            .trigger_with_timeout(
+                HookContext::new(HookEvent::ChatMessage),
+                Duration::from_millis(20),
+            )
+            .await;
+        assert_eq!(result.len(), 1);
+        assert!(matches!(result[0], Err(HookError::Timeout)));
     }
 }
