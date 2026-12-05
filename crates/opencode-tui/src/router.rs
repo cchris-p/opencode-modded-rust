@@ -25,10 +25,17 @@ impl std::fmt::Display for Route {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Router {
+    /// Stack of visited routes. The last entry is always the current route.
     history: Vec<Route>,
     current: Route,
+}
+
+impl Default for Router {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Router {
@@ -45,11 +52,15 @@ impl Router {
 
     pub fn navigate(&mut self, route: Route) {
         if self.current != route {
-            self.history.push(self.current.clone());
-            self.current = route;
+            self.current = route.clone();
+            self.history.push(route);
         }
     }
 
+    /// Pop the current route and return to the one visited before it. Because
+    /// `history` stores visited routes with the current one on top, this lands
+    /// on the actual previous screen (for example the session that opened
+    /// Settings) instead of skipping back to Home.
     pub fn go_back(&mut self) -> bool {
         if self.history.len() > 1 {
             self.history.pop();
@@ -74,5 +85,74 @@ impl Router {
             Route::Session { session_id } => Some(session_id),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str) -> Route {
+        Route::Session {
+            session_id: id.to_string(),
+        }
+    }
+
+    #[test]
+    fn go_back_from_settings_returns_to_previous_session_not_home() {
+        let mut router = Router::new();
+        router.navigate(session("ses_1"));
+        router.navigate(Route::Settings);
+        assert_eq!(router.current(), &Route::Settings);
+
+        assert!(router.go_back());
+        assert_eq!(router.current(), &session("ses_1"));
+    }
+
+    #[test]
+    fn go_back_from_settings_opened_on_home_returns_home() {
+        let mut router = Router::new();
+        router.navigate(Route::Settings);
+        assert!(router.go_back());
+        assert!(router.is_home());
+    }
+
+    #[test]
+    fn go_back_walks_the_full_visit_stack() {
+        let mut router = Router::new();
+        router.navigate(session("ses_1"));
+        router.navigate(Route::Help);
+        router.navigate(Route::Settings);
+
+        assert!(router.go_back());
+        assert_eq!(router.current(), &Route::Help);
+        assert!(router.go_back());
+        assert_eq!(router.current(), &session("ses_1"));
+        assert!(router.go_back());
+        assert!(router.is_home());
+        assert!(!router.go_back());
+    }
+
+    #[test]
+    fn navigating_to_the_current_route_does_not_grow_history() {
+        let mut router = Router::new();
+        router.navigate(session("ses_1"));
+        router.navigate(session("ses_1"));
+        router.navigate(Route::Settings);
+        router.navigate(Route::Settings);
+
+        assert!(router.go_back());
+        assert_eq!(router.current(), &session("ses_1"));
+        assert!(router.go_back());
+        assert!(router.is_home());
+    }
+
+    #[test]
+    fn default_router_behaves_like_new() {
+        let mut router = Router::default();
+        router.navigate(session("ses_1"));
+        router.navigate(Route::Settings);
+        assert!(router.go_back());
+        assert_eq!(router.current(), &session("ses_1"));
     }
 }
