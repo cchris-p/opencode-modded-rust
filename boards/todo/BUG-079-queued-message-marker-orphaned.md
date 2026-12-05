@@ -63,6 +63,61 @@ Explicit cancel cannot repair this: `cancel_queued_prompt` only finds prompts st
 `queue.pending` (`routes.rs:4981-5028`); a prompt popped into the active owner is no longer
 there and its message is left marked queued.
 
+## Queue ingestion timing (2026-12-05 observation)
+
+A second, distinct facet of the queue's trust problem, added from a live owner report during
+a session on 2026-12-05. It is about **when** an already-owned queued prompt is drained, not
+whether ownership is tracked.
+
+### Observed
+
+- A queued prompt submitted while a turn was running stayed `queued` for the entire remainder
+  of that turn - through every reasoning/thinking segment and every tool/command call - and
+  became active only after the whole multi-step turn had finished.
+- Because a turn's length is unbounded (tool loops, long commands, subagents), the owner has
+  no deterministic point at which they can predict the queued prompt will be ingested. In the
+  reported case it lingered across subsequent user turns before it was picked up.
+- Expected by the owner: handle a queued prompt at the next opportunity - ideally when the
+  current reasoning/thinking step stops, or between tool calls - "just ASAP", rather than
+  deferring it to the end of an entire multi-step turn.
+
+### Why it happens (evidence)
+
+- `drain_session_queue` is a strictly serial loop: it pops the next pending prompt only after
+  `run_prompt_turn(...)` returns (`crates/opencode-server/src/routes.rs:3086-3181`).
+  `run_prompt_turn` runs one `SessionPrompt` to a terminal finish, including the full
+  `loop_inner` multi-step loop and all tool calls
+  (`crates/opencode-session/src/prompt.rs:1293-1881`; the loop `continue`s after tool
+  execution at `prompt.rs:1838-1863`, and only breaks when the assistant turn is finished).
+- The `queued_pending` marker is cleared only when that next run begins consuming the prompt
+  (`crates/opencode-session/src/prompt.rs:420`); until the previous run ends, every later
+  prompt stays marked queued.
+- There is no hand-off/injection hook at a reasoning-step or tool-call boundary. Searching
+  `opencode-session` and `opencode-server` for steering / mid-turn injection finds no such
+  mechanism.
+
+### Desired behavior (decision needed)
+
+Choose a deterministic consumption boundary before implementing:
+
+1. **Step-boundary hand-off (owner-preferred).** After the current reasoning/thinking step
+   ends and before the next model request - and/or between tool calls - promote the next
+   queued prompt. This is a scheduling change, not a state-machine change.
+2. **Turn-terminal only, but explicit.** Keep draining only when the current turn ends, but
+   make that boundary deterministic and visible (status/queue depth) so clients can predict
+   it.
+3. **Preempt.** At the next step boundary, stop the current run and start the queued prompt.
+
+Whichever is chosen, state whether "processed" means *steer into the current run* or *start a
+new run*, and preserve SM-1..SM-8 (no orphan marker) and FIFO ordering.
+
+### Scope note
+
+- This facet does not change the TLA+ model (SM-1..SM-8) and adds no proof obligation; it is a
+  promptness/scheduling rule assessed against the Rust code.
+- The earlier "mid-turn steer injection" non-goal is reopened here as a candidate mechanism;
+  see the revised Non-goals.
+
 ## Formal Model (complete)
 
 The state machine was studied with TLA+ before any code change, per the TLA+ workflow.
@@ -130,11 +185,14 @@ the implementation.**
 
 ## Non-goals
 
-- Mid-turn steer injection; durable-resume of queued work (V1 remains no-resume).
+- Durable-resume of queued work (V1 remains no-resume).
 - Redesigning the queued badge/footer or the transcript ordering.
 - Rendering performance work.
 - Styling of the queued row (that is `BUG-080`, on hold: orange strip + grey background).
-  This card is state handling and correctness only.
+  This card is state handling and correctness.
+- Mid-turn steer injection is no longer a blanket non-goal: it is a candidate mechanism for
+  the deterministic next-opportunity ingestion captured under "Queue ingestion timing". The
+  exact mechanism (steer vs. preempt vs. explicit turn-terminal) is a decision needed.
 
 ## Done When
 
@@ -144,6 +202,9 @@ the implementation.**
   `queued_pending = true` and no queue/owner.
 - Quitting with queued prompts and relaunching renders them as explicit unanswered turns,
   never as permanent `will be considered` rows.
+- A queued prompt is consumed at a deterministic, observable next-opportunity boundary
+  (reasoning-step end and/or between tool calls per the chosen option), not only when an
+  entire multi-step turn completes; status/queue depth shows it pending until then.
 - The four regression tests above pass, plus the existing queued-order/footer tests.
 
 ## Verification
@@ -166,6 +227,8 @@ the implementation.**
 **Current state:** TLA+ study complete; no product code changed. Card is in `todo`.
 **Start here:** `proofs/queued-message-notes.md`, then SM-1..SM-8 in
 `invariants/message-queuing.md`.
+**Timing facet (2026-12-05):** read "Queue ingestion timing" and decide the consumption
+boundary before implementing; it changes drain scheduling, not the TLA model.
 **Do not do more TLA+ work.** The model is complete, committed, and canonical (`ad347e4`);
 do not re-run or extend it and do not add new proof obligations.
 **Implement:** Fix Plan steps 1-7 above (clear marker at ownership transfer, finalize
@@ -192,3 +255,5 @@ queued message; it does not cover placement.
 - Study sessions retired (`ses_19ed879b` original model, `ses_538ff4` extension); this card is
   the single owner. **No more TLA+ work**; the model and invariants are committed at
   `ad347e4`.
+- 2026-12-05: added "Queue ingestion timing" from a live report; binding invariant 14 added to
+  `invariants/message-queuing.md`. No product code changed; card stays `todo`.

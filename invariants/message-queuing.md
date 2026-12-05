@@ -123,12 +123,17 @@ because they are not represented anywhere.
 
 Approved 2026-09-21 via `GATE-001`. Implementation status: 1-9, 11, and 12 are implemented; 10 is
 partially implemented (in-memory queue plus transcript persistence, no resume); 13 holds (no
-lifecycle changes).
+lifecycle changes); 14 (deterministic next-opportunity ingestion) is **not** implemented - the
+drain loop consumes the next prompt only after the whole current turn completes.
 
 As of 2026-12-04 the marker/ownership state machine does **not** satisfy the derived
 state-machine invariants below: abort, failure, or a process restart can orphan a
 `queued_pending` marker, and the TUI then shows `will be considered` forever. See
 `BUG-079`, `proofs/QueuedMessageState.tla`, and `proofs/queued-message-notes.md`.
+
+As of 2026-12-05 the drain scheduling also does **not** satisfy invariant 14: a queued prompt
+waits for the entire multi-step active turn (all reasoning and tool calls) instead of being
+consumed at the next boundary. See `BUG-079` "Queue ingestion timing".
 
 1. **One active run per session.** A session executes at most one agentic prompt at a time.
    Concurrency across different sessions is allowed and independent.
@@ -185,6 +190,16 @@ state-machine invariants below: abort, failure, or a process restart can orphan 
 
 13. **No lifecycle side effects.** Queuing must not change `ort` TUI launch/attach/detach or
     same-workspace server reuse behavior; those remain owned by their own board items.
+
+14. **Deterministic next-opportunity ingestion.** A queued prompt is consumed at a defined,
+    observable agent boundary - at the end of the current reasoning/thinking step and/or
+    between tool calls, per the selected design - rather than only when an entire multi-step
+    turn completes. The boundary must be deterministic so a client can predict when a queued
+    prompt becomes active, and the queue must not sit idle at a boundary while the session
+    keeps working. This is a promptness/scheduling rule: it constrains *when* an already-owned
+    prompt drains and does not change the ownership state machine (SM-1..SM-8) or add a TLA+
+    proof obligation. Implementation currently drains only at turn completion
+    (`crates/opencode-server/src/routes.rs:3086-3181`); see `BUG-079`.
 
 ### State-Machine Invariants (TLA+ model, 2026-12-04)
 
@@ -246,6 +261,9 @@ This is the shape implemented by `GATE-001`; exact types are implementation deta
   `queued` marker, pushes a `PendingPrompt`, and returns `started` (if it took the active
   slot) or `queued` with position. A drain loop then executes prompts strictly in FIFO order,
   keeping `busy` while the queue is non-empty and transitioning to `idle` only when drained.
+- **Drain scheduling.** The drain acts at the deterministic next-opportunity boundary
+  (reasoning-step end and/or between tool calls), not only after the whole multi-step turn;
+  a queued item's status/queue position reflects it until it becomes active.
 - **Active vs queued status.** `SESSION_RUN_STATUS` gains a `queued { position, depth }`
   variant (or equivalent), and `session_status` surfaces it.
 - **Callbacks.** Permission/question callbacks are created per active prompt as today; queued
