@@ -41,6 +41,9 @@ It is distinct from:
     growth until it is answered, then resume (BUG-056 / BUG-084).
   - `tui-question-pause` / `tui-permission-pause` - the real TUI shows the
     prompt, the run stays parked, and it resumes after the answer.
+  - `tui-settings-back` - `Settings > Provider` opened from a session and exited
+    with `Esc` returns to that session (its transcript is still on screen), not
+    a blank Home. Regression net for BUG-085.
 
 ## Usage
 
@@ -55,6 +58,7 @@ scripts/qa/ort-qa.sh question-pause
 scripts/qa/ort-qa.sh permission-pause
 scripts/qa/ort-qa.sh tui-question-pause
 scripts/qa/ort-qa.sh tui-permission-pause
+scripts/qa/ort-qa.sh tui-settings-back
 scripts/qa/ort-qa.sh all
 ```
 

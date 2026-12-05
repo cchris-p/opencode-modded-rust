@@ -87,6 +87,28 @@ would be a no-op after the first navigation).
   deploy control plane rolls it out. Re-verify on the released artifact, then
   move to `done`.
 
+## Self-QA on merged development - 2026-12-05
+
+Deterministic, agent-driven integrated QA (no human TUI pass, no deploy).
+
+- Artifact: `target/debug/opencode-modded-rust`, built from `development`
+  (`81383e8`) via `ort-build` (prebuilt native provider bundle).
+- New check: `scripts/qa/ort-qa-tui-settings-back.sh`, registered as
+  `scripts/qa/ort-qa.sh tui-settings-back`. It seeds a session with a
+  deterministic mock reply, drives the real TUI in a tmux pty: `/provider` ->
+  `Settings > Provider` -> `Esc`, then asserts the session transcript is back
+  and the Settings header is gone.
+- `scripts/qa/ort-qa.sh tui-settings-back` -> **PASSED**. Observed after Esc:
+  pane shows the session transcript (`# QA mock reply.` + the `hello` prompt),
+  not a blank `New session`.
+- `scripts/qa/ort-qa.sh all` -> **ALL CHECKS PASSED** (interrupt,
+  tui-interrupt, question-pause, permission-pause, tui-question-pause,
+  tui-permission-pause, tui-settings-back).
+- No orphaned `opencode-modded-rust serve`/mock/tmux left behind (scripts tear
+  down on exit).
+- Remaining: a `development -> main` release is intentionally **not** done yet
+  (owner hold). Card stays in `qa` until the released artifact is verified.
+
 ## Related
 
 - `BUG-072` Esc could not leave Settings (fixed the Esc swallow; this is the

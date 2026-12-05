@@ -152,15 +152,20 @@ tests pass; fmt clean.
 - [x] PR #224 merged into `development` (CI green: fmt, check, clippy, test, native).
 - [x] Merged branch deleted (local + remote).
 - [x] `BUG-085` updated with merge commit.
-- [ ] Self-QA the merged code (`OPENCODE_RUST_USE_CHECKOUT=1 ort-build`) and record it.
-- [ ] Owner asked about the `development -> main` release.
+- [x] Self-QA the merged code and record it (added `ort-qa.sh tui-settings-back`;
+  `all` green on the merged build).
+- [ ] Owner approves the `development -> main` release (currently on hold).
 - [ ] (If released) fleet on the new version and QA re-verified.
-- [ ] `BUG-085` in `done` with QA evidence; this handoff archived.
+- [ ] `BUG-085` in `done` with released-artifact QA; this handoff archived.
 
 ## Completed with
 
 - 2026-12-05: PR #224 merged into `development` as `81383e8`; all required checks
   green. `fix/BUG-085-settings-back-to-session` deleted locally and remotely.
   `origin/development` fast-forwarded to `81383e8` and contains the router fix.
-  `BUG-085` remains in `qa` pending self-QA on the merged code and a
+- 2026-12-05: Self-QA passed on the merged build. Added
+  `scripts/qa/ort-qa-tui-settings-back.sh` (registered in `ort-qa.sh` and
+  `docs/qa-self-qa.md`); it drives the real TUI `/provider` -> `Esc` and asserts
+  the session transcript returns. `scripts/qa/ort-qa.sh all` -> ALL CHECKS
+  PASSED. No deploy performed (owner hold). `BUG-085` remains in `qa` pending a
   `development -> main` release; the handoff is **partial**, not archive-ready.
