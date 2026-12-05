@@ -191,10 +191,14 @@ consumed at the next boundary. See `BUG-079` "Queue ingestion timing".
 13. **No lifecycle side effects.** Queuing must not change `ort` TUI launch/attach/detach or
     same-workspace server reuse behavior; those remain owned by their own board items.
 
-14. **Deterministic next-opportunity ingestion.** A queued prompt is consumed at a defined,
-    observable agent boundary - at the end of the current reasoning/thinking step and/or
-    between tool calls, per the selected design - rather than only when an entire multi-step
-    turn completes. The boundary must be deterministic so a client can predict when a queued
+14. **Deterministic next-opportunity ingestion (step-boundary steering).** A queued prompt is
+    consumed by steering it into the running turn at the first boundary where the current
+    model step has finished generating and no tool is mid-execution (before the next provider
+    request, which includes the gap between tool calls) - rather than only when an entire
+    multi-step turn completes. Steering appends the prompt as a user message to the running
+    conversation and clears its pending marker; it does not start a new run or preempt the
+    active one, and a prompt whose model/agent/variant differs from the active run defers to
+    the next turn. The boundary must be deterministic so a client can predict when a queued
     prompt becomes active, and the queue must not sit idle at a boundary while the session
     keeps working. This is a promptness/scheduling rule: it constrains *when* an already-owned
     prompt drains and does not change the ownership state machine (SM-1..SM-8) or add a TLA+
@@ -261,9 +265,11 @@ This is the shape implemented by `GATE-001`; exact types are implementation deta
   `queued` marker, pushes a `PendingPrompt`, and returns `started` (if it took the active
   slot) or `queued` with position. A drain loop then executes prompts strictly in FIFO order,
   keeping `busy` while the queue is non-empty and transitioning to `idle` only when drained.
-- **Drain scheduling.** The drain acts at the deterministic next-opportunity boundary
-  (reasoning-step end and/or between tool calls), not only after the whole multi-step turn;
-  a queued item's status/queue position reflects it until it becomes active.
+- **Drain scheduling.** The drain acts at the deterministic next-opportunity boundary: before
+  the next provider request, once the current model step has finished and no tool is
+  mid-execution (including between tool calls). It steers the next queued prompt into the
+  running turn rather than waiting for whole-turn completion or preempting the run; a queued
+  item's status/queue position reflects it until it is steered.
 - **Active vs queued status.** `SESSION_RUN_STATUS` gains a `queued { position, depth }`
   variant (or equivalent), and `session_status` surfaces it.
 - **Callbacks.** Permission/question callbacks are created per active prompt as today; queued

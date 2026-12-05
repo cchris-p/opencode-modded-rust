@@ -96,27 +96,31 @@ whether ownership is tracked.
   `opencode-session` and `opencode-server` for steering / mid-turn injection finds no such
   mechanism.
 
-### Desired behavior (decision needed)
+### Chosen behavior (2026-12-05): step-boundary steering
 
-Choose a deterministic consumption boundary before implementing:
+Owner decision: consume queued prompts at the next step boundary by **steering into the
+running turn** (not preempting it, not waiting for the whole turn).
 
-1. **Step-boundary hand-off (owner-preferred).** After the current reasoning/thinking step
-   ends and before the next model request - and/or between tool calls - promote the next
-   queued prompt. This is a scheduling change, not a state-machine change.
-2. **Turn-terminal only, but explicit.** Keep draining only when the current turn ends, but
-   make that boundary deterministic and visible (status/queue depth) so clients can predict
-   it.
-3. **Preempt.** At the next step boundary, stop the current run and start the queued prompt.
-
-Whichever is chosen, state whether "processed" means *steer into the current run* or *start a
-new run*, and preserve SM-1..SM-8 (no orphan marker) and FIFO ordering.
+- **Boundary.** At the first point where the current model step has finished generating and
+  no tool is mid-execution - before the next provider request, which includes the gap
+  between tool calls.
+- **Action.** Pop the next queued prompt in FIFO order, append it as a normal user message to
+  the running conversation, clear its `queued_pending` marker, and continue the same run. No
+  new run and no preemption.
+- **Context guard.** If the queued prompt specified a different model/agent/variant than the
+  active run, defer it to the next turn boundary (deterministic fallback) instead of
+  switching context mid-run.
+- **Abort/cancel.** Abort still cancels the active run; individual queued-cancel is unchanged.
+- **Observability.** Status stays `queued { position, depth }` until the prompt is steered;
+  the steer is the deterministic, observable `queued -> consumed` transition.
+- **Preserve** FIFO ordering and SM-1..SM-8 (no orphan marker).
 
 ### Scope note
 
 - This facet does not change the TLA+ model (SM-1..SM-8) and adds no proof obligation; it is a
   promptness/scheduling rule assessed against the Rust code.
-- The earlier "mid-turn steer injection" non-goal is reopened here as a candidate mechanism;
-  see the revised Non-goals.
+- The earlier "mid-turn steer injection" non-goal is overridden: step-boundary steering is the
+  chosen mechanism (see "Chosen behavior").
 
 ## Formal Model (complete)
 
@@ -182,6 +186,13 @@ the implementation.**
    - TUI never renders `will be considered` for a message whose marker is cleared.
 7. Do not change the badge/footer contract (`GATE-001`, `FEAT-083`) or natural transcript
    order (`BUG-078`); this is a marker/ownership lifecycle fix.
+8. Implement step-boundary steering per "Chosen behavior": before each provider request in
+   `loop_inner` (after a step's generation and between tool executions), offer the next queued
+   prompt to the runner, append it as a user message to the running session, and clear its
+   marker. Wire this as a runner-supplied poll/hand-off callback so `opencode-session` stays
+   decoupled from the server's `SESSION_QUEUES`; defer a prompt whose model/agent/variant
+   differs from the active run to the next turn. Add a regression test that a prompt queued
+   during a tool-calling turn is steered in before the turn ends.
 
 ## Non-goals
 
@@ -190,9 +201,8 @@ the implementation.**
 - Rendering performance work.
 - Styling of the queued row (that is `BUG-080`, on hold: orange strip + grey background).
   This card is state handling and correctness.
-- Mid-turn steer injection is no longer a blanket non-goal: it is a candidate mechanism for
-  the deterministic next-opportunity ingestion captured under "Queue ingestion timing". The
-  exact mechanism (steer vs. preempt vs. explicit turn-terminal) is a decision needed.
+- Mid-turn steer injection is **in scope** as the chosen mechanism (step-boundary steering;
+  see "Queue ingestion timing"). Preemption and durable resume remain out of scope.
 
 ## Done When
 
@@ -202,9 +212,9 @@ the implementation.**
   `queued_pending = true` and no queue/owner.
 - Quitting with queued prompts and relaunching renders them as explicit unanswered turns,
   never as permanent `will be considered` rows.
-- A queued prompt is consumed at a deterministic, observable next-opportunity boundary
-  (reasoning-step end and/or between tool calls per the chosen option), not only when an
-  entire multi-step turn completes; status/queue depth shows it pending until then.
+- A queued prompt is steered into the running turn at a deterministic, observable boundary
+  (before the next provider request / between tool calls), not only when an entire multi-step
+  turn completes; status/queue depth shows it pending until then.
 - The four regression tests above pass, plus the existing queued-order/footer tests.
 
 ## Verification
@@ -227,8 +237,9 @@ the implementation.**
 **Current state:** TLA+ study complete; no product code changed. Card is in `todo`.
 **Start here:** `proofs/queued-message-notes.md`, then SM-1..SM-8 in
 `invariants/message-queuing.md`.
-**Timing facet (2026-12-05):** read "Queue ingestion timing" and decide the consumption
-boundary before implementing; it changes drain scheduling, not the TLA model.
+**Timing facet (2026-12-05):** step-boundary steering is chosen (see "Chosen behavior"); it
+changes drain scheduling, not the TLA model. Implement it via a runner-supplied hand-off
+callback so `opencode-session` does not depend on the server queue.
 **Do not do more TLA+ work.** The model is complete, committed, and canonical (`ad347e4`);
 do not re-run or extend it and do not add new proof obligations.
 **Implement:** Fix Plan steps 1-7 above (clear marker at ownership transfer, finalize
