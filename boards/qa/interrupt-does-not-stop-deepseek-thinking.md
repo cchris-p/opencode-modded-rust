@@ -469,3 +469,11 @@ passed), existing abort tests pass; `cargo clippy` has no new errors.
   `part_delta_ignored_after_message_finished` unit test; the live `ort` visual
   check is the remaining owner step.
 - CI on PR #230: clippy, check, test, fmt, native all green.
+
+## Release (2026-12-06)
+
+- Shipped in **v0.1.9** (release PR #231, merge `aa30164`).
+- Fleet deploy verified at `aa30164` on all active machines (incl. xp-farmer
+  after a transient SSH-unreachable retry).
+- Remaining gate: live QA on the released build — after accepting an interrupt,
+  reasoning/text must stop immediately with no further appends.

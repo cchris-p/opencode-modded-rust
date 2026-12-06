@@ -106,3 +106,13 @@ compaction and the TUI/server part converters each dropped the compaction marker
 - A future improvement could wire the fuller LLM-based `CompactionEngine::process`
   (`crates/opencode-session/src/compaction.rs`) in place of the heuristic summary; this
   card only aligns manual to the existing (working) auto path.
+
+## Release (2026-12-06)
+
+- Shipped in **v0.1.9** (release PR #231, merge `aa30164`).
+- Fleet deploy verified at `aa30164` on all active machines (incl. xp-farmer
+  after a transient SSH-unreachable retry).
+- Remaining gate: live QA on the released build — `/compact` must compact and
+  render the "Session compacted" block (native artifacts now present on the
+  fleet, so `POST /session/{id}/compaction` returning `{success:true}` can be
+  confirmed end-to-end).

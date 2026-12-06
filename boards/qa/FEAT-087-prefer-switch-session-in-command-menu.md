@@ -51,3 +51,11 @@ to the slash menu (`/session…` → `/sessions`, which is the Switch Session co
 
 - Landed via PR #230 into `development` (rebased cleanly on merged BUG-087).
   Live `ort` confirmation of the ordering is the remaining QA step.
+
+## Release (2026-12-06)
+
+- Shipped in **v0.1.9** (release PR #231, merge `aa30164`).
+- Fleet deploy verified at `aa30164` on all active machines (incl. xp-farmer
+  after a transient SSH-unreachable retry).
+- Remaining gate: live QA on the released build — typing a `session` prefix in
+  the slash menu selects Switch Session first.

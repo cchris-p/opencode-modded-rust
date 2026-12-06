@@ -127,3 +127,13 @@ freeze by coalescing the TUI's refetch cadence rather than by streaming deltas:
   `crates/opencode-tui/src/context/session_context.rs`.
 - Vanilla reference: `$HOME/repos/opencode-modded` `dev`, pinned `f54ce313b`
   (`packages/opencode/src/session/processor.ts`, `session.ts`).
+
+## Release (2026-12-06)
+
+- Shipped in **v0.1.9** (release PR #231, merge `aa30164`, release `v0.1.9`).
+- Fleet deploy verified at `aa30164` on all active machines: matrillobase1,
+  matrillosub1/2, j8rsxy, webapps, jasper, panda-express, and xp-farmer (retried
+  after a transient SSH-unreachable skip).
+- Remaining gate: live QA on the released build — send a long answer in `ort`,
+  confirm text/reasoning render continuously (not ~200ms refetch chunks) and
+  compare the feel against vanilla. Card stays in `qa` until that is recorded.
