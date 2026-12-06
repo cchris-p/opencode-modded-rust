@@ -1026,6 +1026,31 @@ impl App {
                     }
                     self.sync_prompt_spinner_state();
                 }
+                CustomEvent::StateChanged(StateChange::PartDelta {
+                    session_id,
+                    message_id,
+                    field,
+                    offset,
+                    delta,
+                }) => {
+                    // Apply the append to the in-memory transcript at token rate
+                    // so output appears continuously instead of in refetch
+                    // chunks. A gap (unknown message or missing prefix) falls
+                    // back to a coalesced full refetch.
+                    if let Route::Session { session_id: active } = self.context.current_route() {
+                        if active == *session_id {
+                            let applied =
+                                self.context.session.write().append_part_delta(
+                                    session_id, message_id, field, *offset, delta,
+                                );
+                            if applied {
+                                self.event_caused_change = true;
+                            } else {
+                                self.pending_session_sync = Some(session_id.to_string());
+                            }
+                        }
+                    }
+                }
                 CustomEvent::StateChanged(StateChange::SessionStatusBusy(session_id)) => {
                     // A newly busy session means any prior confirmed interrupt has
                     // been resolved (cancelled turn drained or a queued turn
@@ -1165,7 +1190,17 @@ impl App {
                             self.pending_session_sync = None;
                         }
                     }
-                    if self.last_session_sync.elapsed() >= Duration::from_secs(2) {
+                    // While a turn is streaming, in-place `message.part.delta`
+                    // appends keep the transcript current; a periodic full
+                    // refetch during the stream could reset the local text to a
+                    // slightly older server snapshot and drop already-rendered
+                    // deltas. The idle sync and structural updates cover
+                    // completion, so only poll periodically when not running.
+                    let streaming = matches!(
+                        self.context.session.read().status(&session_id),
+                        SessionStatus::Running
+                    );
+                    if !streaming && self.last_session_sync.elapsed() >= Duration::from_secs(2) {
                         if self.sync_session_from_server(&session_id).is_ok() {
                             tick_changed = true;
                         }
@@ -5931,6 +5966,35 @@ fn forward_server_event(data_lines: &[String], event_tx: &Sender<Event>) {
             };
             let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
                 StateChange::SessionUpdated(session_id.to_string()),
+            )));
+        }
+        Some("message.part.delta") => {
+            let Some(session_id) = session_id else {
+                return;
+            };
+            let Some(message_id) = value.get("messageID").and_then(|item| item.as_str()) else {
+                return;
+            };
+            let Some(delta) = value.get("delta").and_then(|item| item.as_str()) else {
+                return;
+            };
+            let field = value
+                .get("field")
+                .and_then(|item| item.as_str())
+                .unwrap_or("text");
+            let offset = value
+                .get("offset")
+                .and_then(|item| item.as_u64())
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(0);
+            let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+                StateChange::PartDelta {
+                    session_id: session_id.to_string(),
+                    message_id: message_id.to_string(),
+                    field: field.to_string(),
+                    offset,
+                    delta: delta.to_string(),
+                },
             )));
         }
         Some("session.status") => {

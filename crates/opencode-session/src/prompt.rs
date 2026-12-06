@@ -136,7 +136,35 @@ pub struct AgentParams {
     pub max_steps: Option<u32>,
 }
 
-pub type SessionUpdateHook = Arc<dyn Fn(&Session) + Send + Sync + 'static>;
+/// An incremental text/reasoning append emitted while a turn streams.
+///
+/// `offset` is the byte offset in the target part where `delta` begins. It lets a
+/// consumer apply the delta idempotently: if it already holds more of the part
+/// (for example after a full-session refetch), it skips the overlapping prefix
+/// instead of duplicating text. This matches vanilla's `message.part.delta`
+/// event, which carries `{ sessionID, messageID, partID, field, delta }`.
+#[derive(Debug, Clone)]
+pub struct SessionDelta {
+    pub session_id: String,
+    pub message_id: String,
+    /// `"text"` or `"reasoning"`.
+    pub field: String,
+    pub offset: usize,
+    pub delta: String,
+}
+
+/// Update delivered to a [`SessionUpdateHook`].
+///
+/// `Snapshot` carries the whole session (structural state and reconciliation);
+/// `Delta` carries a single incremental append for token-rate rendering. Both
+/// travel through one hook so a consumer observes them in emission order.
+#[derive(Debug, Clone)]
+pub enum SessionUpdate {
+    Snapshot(Box<Session>),
+    Delta(SessionDelta),
+}
+
+pub type SessionUpdateHook = Arc<dyn Fn(SessionUpdate) + Send + Sync + 'static>;
 
 /// One queued prompt handed to the running turn at a step boundary (BUG-079
 /// step-boundary steering). The server owns queue membership and only returns
@@ -1633,7 +1661,7 @@ impl SessionPrompt {
                 assistant_metadata.insert("mode".to_string(), serde_json::json!(agent));
             }
             session.messages.push(SessionMessage {
-                id: assistant_message_id,
+                id: assistant_message_id.clone(),
                 session_id: session_id.clone(),
                 role: MessageRole::Assistant,
                 parts: Vec::new(),
@@ -1667,10 +1695,19 @@ impl SessionPrompt {
                 };
                 match event_result {
                     Ok(StreamEvent::TextDelta(text)) => {
+                        let mut offset = 0;
                         if let Some(assistant) = session.messages.get_mut(assistant_index) {
-                            Self::append_delta_part(assistant, false, &text);
+                            offset = Self::append_delta_part(assistant, false, &text);
                         }
                         session.touch();
+                        Self::emit_delta(
+                            update_hook.as_ref(),
+                            &session_id,
+                            &assistant_message_id,
+                            "text",
+                            offset,
+                            &text,
+                        );
                         Self::maybe_emit_session_update(
                             update_hook.as_ref(),
                             session,
@@ -1681,10 +1718,19 @@ impl SessionPrompt {
                     Ok(StreamEvent::TextStart) | Ok(StreamEvent::TextEnd) => {}
                     Ok(StreamEvent::ReasoningStart { .. }) => {}
                     Ok(StreamEvent::ReasoningDelta { text, .. }) => {
+                        let mut offset = 0;
                         if let Some(assistant) = session.messages.get_mut(assistant_index) {
-                            Self::append_delta_part(assistant, true, &text);
+                            offset = Self::append_delta_part(assistant, true, &text);
                         }
                         session.touch();
+                        Self::emit_delta(
+                            update_hook.as_ref(),
+                            &session_id,
+                            &assistant_message_id,
+                            "reasoning",
+                            offset,
+                            &text,
+                        );
                         Self::maybe_emit_session_update(
                             update_hook.as_ref(),
                             session,
@@ -2022,7 +2068,30 @@ impl SessionPrompt {
 
     fn emit_session_update(update_hook: Option<&SessionUpdateHook>, session: &Session) {
         if let Some(hook) = update_hook {
-            hook(session);
+            hook(SessionUpdate::Snapshot(Box::new(session.clone())));
+        }
+    }
+
+    /// Emit one incremental append for token-rate rendering.
+    fn emit_delta(
+        update_hook: Option<&SessionUpdateHook>,
+        session_id: &str,
+        message_id: &str,
+        field: &str,
+        offset: usize,
+        delta: &str,
+    ) {
+        if delta.is_empty() {
+            return;
+        }
+        if let Some(hook) = update_hook {
+            hook(SessionUpdate::Delta(SessionDelta {
+                session_id: session_id.to_string(),
+                message_id: message_id.to_string(),
+                field: field.to_string(),
+                offset,
+                delta: delta.to_string(),
+            }));
         }
     }
 
@@ -2039,20 +2108,24 @@ impl SessionPrompt {
         }
     }
 
-    fn append_delta_part(message: &mut SessionMessage, reasoning: bool, delta: &str) {
+    /// Append `delta` to the trailing part of the requested kind and return the
+    /// byte offset at which the append began (0 when a new part is created).
+    fn append_delta_part(message: &mut SessionMessage, reasoning: bool, delta: &str) -> usize {
         if delta.is_empty() {
-            return;
+            return 0;
         }
 
         for part in message.parts.iter_mut().rev() {
             match (&mut part.part_type, reasoning) {
                 (PartType::Reasoning { text }, true) => {
+                    let offset = text.len();
                     text.push_str(delta);
-                    return;
+                    return offset;
                 }
                 (PartType::Text { text, .. }, false) => {
+                    let offset = text.len();
                     text.push_str(delta);
-                    return;
+                    return offset;
                 }
                 _ => {}
             }
@@ -2074,6 +2147,7 @@ impl SessionPrompt {
             created_at: chrono::Utc::now(),
             message_id: None,
         });
+        0
     }
 
     fn mark_aborted(session: &mut Session) {
@@ -5311,11 +5385,17 @@ mod tests {
 
         let snapshots = Arc::new(StdMutex::new(Vec::<Session>::new()));
         let snapshot_sink = snapshots.clone();
-        let hook: SessionUpdateHook = Arc::new(move |snapshot| {
-            snapshot_sink
+        let deltas = Arc::new(StdMutex::new(Vec::<(String, usize, String)>::new()));
+        let delta_sink = deltas.clone();
+        let hook: SessionUpdateHook = Arc::new(move |update| match update {
+            SessionUpdate::Snapshot(snapshot) => snapshot_sink
                 .lock()
                 .expect("snapshot lock should not poison")
-                .push(snapshot.clone());
+                .push(*snapshot),
+            SessionUpdate::Delta(delta) => delta_sink
+                .lock()
+                .expect("delta lock should not poison")
+                .push((delta.field, delta.offset, delta.delta)),
         });
 
         let input = PromptInput {
@@ -5364,6 +5444,17 @@ mod tests {
             "expected at least one streamed partial assistant snapshot"
         );
         drop(snapshots_guard);
+
+        let deltas_guard = deltas.lock().expect("delta lock should not poison");
+        assert_eq!(
+            deltas_guard.as_slice(),
+            &[
+                ("text".to_string(), 0, "Hel".to_string()),
+                ("text".to_string(), 3, "lo".to_string()),
+            ],
+            "streamed text must surface as incremental deltas with byte offsets"
+        );
+        drop(deltas_guard);
 
         let final_text = session
             .messages
