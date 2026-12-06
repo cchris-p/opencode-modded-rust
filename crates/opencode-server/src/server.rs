@@ -126,6 +126,26 @@ pub struct ServerState {
     message_repo: Option<MessageRepository>,
 }
 
+/// Reconcile persisted queued markers at startup (BUG-079). The volatile queue
+/// is empty after a restart, so every `queued_pending` marker is an orphan;
+/// clear it and mark the turn explicitly unstarted (never delete or auto-run).
+pub(crate) fn reconcile_queued_markers(session: &mut opencode_session::Session) -> bool {
+    let mut changed = false;
+    for message in &mut session.messages {
+        if message.metadata.remove("queued_pending").is_some() {
+            message.metadata.insert(
+                "queue_reconciled".to_string(),
+                serde_json::json!("unstarted"),
+            );
+            changed = true;
+        }
+    }
+    if changed {
+        session.touch();
+    }
+    changed
+}
+
 impl ServerState {
     pub fn new() -> Self {
         let (tx, _) = broadcast::channel(1024);
@@ -188,8 +208,9 @@ impl ServerState {
         for mut stored in stored_sessions {
             let stored_messages = message_repo.list_for_session(&stored.id).await?;
             stored.messages = stored_messages;
-            let session: opencode_session::Session =
+            let mut session: opencode_session::Session =
                 serde_json::from_value(serde_json::to_value(stored)?)?;
+            reconcile_queued_markers(&mut session);
             manager.update(session);
         }
 
