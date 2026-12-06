@@ -74,7 +74,12 @@ impl ConfigLoader {
     }
 
     pub fn load_from_file<P: AsRef<Path>>(&mut self, path: P) -> Result<()> {
-        let path = path.as_ref();
+        self.load_from_file_impl(path.as_ref(), true)
+    }
+
+    /// Load one config file. When `keep_model` is false, the file's `model` key
+    /// is dropped before merge so it cannot set the effective chat model.
+    fn load_from_file_impl(&mut self, path: &Path, keep_model: bool) -> Result<()> {
         if !path.exists() {
             return Ok(());
         }
@@ -90,8 +95,12 @@ impl ConfigLoader {
         let content = resolve_file_references(&content, base_dir)
             .with_context(|| format!("Failed to resolve file references in: {:?}", path))?;
 
-        let config: Config = parse_jsonc(&content)
+        let mut config: Config = parse_jsonc(&content)
             .with_context(|| format!("Failed to parse config file: {:?}", path))?;
+
+        if !keep_model {
+            config.model = None;
+        }
 
         self.config.merge(config);
         self.config_paths.push(path.to_path_buf());
@@ -144,7 +153,17 @@ impl ConfigLoader {
         ] {
             let found = find_up(target, &start_dir, &stop_dir);
             for path in found.into_iter().rev() {
-                self.load_from_file(path)?;
+                // A workspace that ships a tracked `opencode.jsonc` and also has
+                // a sibling `opencode.json` is using the latter as the
+                // machine-local runtime overlay (FEAT-015 manual selection /
+                // permission grants). That overlay must not silently control
+                // the default chat model: a stale pin there is the recurring
+                // "default model is not opencode-go" defect. Ignore only its
+                // `model`; every other key (permissions, etc.) still merges. A
+                // workspace with only `opencode.json` is honored normally.
+                let is_runtime_overlay =
+                    target == "opencode.json" && path.with_extension("jsonc").exists();
+                self.load_from_file_impl(&path, !is_runtime_overlay)?;
             }
         }
 
@@ -2095,37 +2114,67 @@ mod tests {
     }
 
     #[test]
-    fn manual_selection_round_trip_reports_project_config_source() {
+    fn runtime_overlay_model_does_not_override_tracked_jsonc() {
         let _guard = ENV_LOCK.lock().unwrap();
         std::env::remove_var("OPENCODE_CONFIG_CONTENT");
-        let temp = TestDir::new("opencode_config_manual_round_trip");
+        let temp = TestDir::new("opencode_config_runtime_overlay_tracked");
         fs::write(
             temp.path.join("opencode.jsonc"),
-            r#"{ "model": "deepseek/deepseek-flash" }"#,
+            r#"{ "model": "tracked/workspace-model" }"#,
         )
         .unwrap();
 
-        // Settings > Provider persists the manual selection to the project-local
-        // runtime config (`opencode.json`), which outranks the shipped jsonc.
+        // A sibling `opencode.json` (the FEAT-015 machine-local runtime overlay)
+        // must not silently replace the tracked/default chat model. This is the
+        // recurring "default model is not opencode-go" failure mode.
         update_config(
             &temp.path,
             &Config {
-                model: Some("openai/gpt-5".to_string()),
+                model: Some("stale/local-model".to_string()),
                 ..Default::default()
             },
         )
         .unwrap();
 
         let (config, source) = load_config_with_source(&temp.path).unwrap();
-        assert_eq!(config.model.as_deref(), Some("openai/gpt-5"));
+        assert_eq!(config.model.as_deref(), Some("tracked/workspace-model"));
         assert_eq!(source.as_deref(), Some(MODEL_SOURCE_PROJECT_CONFIG));
 
-        // A second load plus a fresh loader reproduces the selection, modeling a
-        // full TUI/app restart.
+        // A fresh loader reproduces the same decision after a full restart.
         let mut reload = ConfigLoader::new();
         reload.load_all(&temp.path).unwrap();
-        assert_eq!(reload.config().model.as_deref(), Some("openai/gpt-5"));
-        assert_eq!(reload.model_source(), Some(MODEL_SOURCE_PROJECT_CONFIG));
+        assert_eq!(
+            reload.config().model.as_deref(),
+            Some("tracked/workspace-model")
+        );
+    }
+
+    #[test]
+    fn runtime_overlay_model_does_not_override_product_default() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::remove_var("OPENCODE_CONFIG_CONTENT");
+        let temp = TestDir::new("opencode_config_runtime_overlay_default");
+        // Tracked config exists but intentionally does not pin a chat model.
+        fs::write(temp.path.join("opencode.jsonc"), r#"{ "theme": "system" }"#).unwrap();
+
+        update_config(
+            &temp.path,
+            &Config {
+                model: Some("deepseek/deepseek-flash".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let (config, source) = load_config_with_source(&temp.path).unwrap();
+        assert_eq!(config.model.as_deref(), Some(DEFAULT_MODEL));
+        assert_eq!(source.as_deref(), Some(MODEL_SOURCE_PRODUCT_DEFAULT));
+
+        // The stale runtime pin is still on disk; it just does not control the
+        // chat model. Permission/sibling keys in that file still merge.
+        let written = fs::read_to_string(temp.path.join("opencode.json")).unwrap();
+        let parsed: Config = parse_jsonc(&written).unwrap();
+        assert_eq!(parsed.model.as_deref(), Some("deepseek/deepseek-flash"));
     }
 
     #[test]

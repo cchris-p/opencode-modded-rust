@@ -243,3 +243,144 @@ credential/plan problem for the profile, not the default-model path.
   `odn`, `ortsel`) intentionally uses that model and bypasses the default.
 - Card may remain in `qa` for the next release/owner check; the default-model
   defect **on this machine** is fixed and verified.
+
+## Release - 2026-12-04 (v0.1.7 shipped; default verified on installed binary)
+
+- The provider-surface allowlist work (#220) and the machine-local pin removal
+  shipped in `v0.1.7` (release PR #223, merge `6dc24cb`); all active machines
+  verified at that commit.
+- The installed `opencode-modded-rust` on this host is now `0.1.7`.
+- `debug config` in this workspace resolves `opencode-go/deepseek-v4.1-flash`
+  after removing the stale `opencode.json` pin (see QA Correction above).
+- Card stays in `qa`; a future manual model selection will re-pin the workspace
+  by design (FEAT-015).
+
+## Root cause of the recurring "novita is still the default" on mb1 - 2026-12-04
+
+Owner re-report (the recurring one): on `matrillobase1` a bare `ort`/`opencode`
+still launches `novita-ai/deepseek/deepseek-r1-0528` instead of
+`opencode-go/deepseek-v4.1-flash`. This was **not** a product/config bug and not
+the workspace `opencode.json`. It was a machine-local shell override.
+
+`~/.bashrc` (mb1 only) redefined `ort()` *after* sourcing `opencode-config`:
+
+```sh
+# Machine-local override (matrillobase1 only): `ort` launches the Novita AI
+# DeepSeek profile by default. Use `ort-deepseek` (or `ortd`) for the native
+# DeepSeek provider path. Defined after opencode-config so it wins.
+ort() {
+  ort-deepseek-novita "$@"
+}
+```
+
+Because `opencode()` delegates to `ort()`, every bare `ort`/`opencode` on this
+host ran the `odn` profile, i.e. `tui --model
+novita-ai/deepseek/deepseek-r1-0528`. Confirmed from the live process argv:
+
+```text
+opencode-modded-rust tui --model novita-ai/deepseek/deepseek-r1-0528 --port 3188
+```
+
+`/config/providers` reported `effective_model=novita-ai/deepseek/deepseek-r1-0528`
+with `selection_source=environment (OPENCODE_TUI_MODEL)`. The product default and
+the workspace config were never at fault.
+
+This override also violates the centralized-config invariant (machine variance
+belongs in the tracked `opencode/host-config.json`, never a hand-edited shell
+file) and is why the same report kept resurfacing after every config/precedence
+fix.
+
+### Fix applied (this host)
+
+- Removed the `ort()` override block from `~/.bashrc` (backup:
+  `~/.bashrc.bak-<timestamp>`), leaving a comment pointing at `odn` for anyone
+  who wants the Novita profile explicitly.
+- Verified a fresh login shell now defines `ort()` from `opencode-config`:
+  `declare -f ort` -> `ort () { omr "$@" }`.
+
+### Provider-menu state on the installed binary (same session)
+
+- Installed artifact is `opencode-modded-rust 0.1.7`
+  (`~/.local/share/ort/bin/current` -> `6dc24cb`), which contains the
+  allowlist fix.
+- Live `GET /provider` ids: `ollama, opencode-go, anthropic, deepseek,
+  novita-ai, openai` (opencode-go present).
+- Live `GET /config/providers` includes `opencode-go` with 31 models, name
+  `opencode-go`; `Settings > Provider` renders the `V1_PROVIDER_IDS` allowlist
+  from this response.
+- So on v0.1.7 `opencode-go` **is** a selectable provider surface. The reason it
+  looked absent/defaulted-away was the `.bashrc` override selecting `novita-ai`
+  as the active provider/model. With the override removed, a new shell resolves
+  the product default.
+
+### Residual / next step
+
+- Existing shells and already-running TUI sessions keep the old override until
+  they are restarted or re-source `~/.bashrc`; `exec bash` / a new terminal is
+  enough for the launcher.
+- If a *new* shell still lands on a non-default model, capture
+  `opencode-modded-rust --version`, the TUI argv, and `GET /config/providers`
+  before filing again; those three distinguish a stale binary from a config
+  pin from a launcher profile.
+
+## Another attempt - 2026-12-05 (runtime overlay must not control the default model)
+
+Owner re-report: a bare `ort` must always resolve
+`opencode-go/deepseek-v4.1-flash`; no machine-local / workspace-local config may
+silently make Novita AI, DeepSeek Flash, or any other model the default. This has
+recurred repeatedly because the "fix" each time was a one-time deletion of a
+machine-local file, and the next manual model selection (or launch profile)
+re-created it.
+
+Live evidence for this pass:
+
+- Two running TUIs on this host were launched with
+  `tui --model novita-ai/deepseek/deepseek-r1-0528` (the now-removed
+  matrillobase1-only `.bashrc` `ort()` override). The first prompt and the
+  auto-title request both `403 ACCESS_DENY`'d.
+- The workspace's gitignored machine-local `opencode.json` again carried
+  `"model": "deepseek/deepseek-flash"` (the FEAT-015 persisted-selection
+  artifact), which outranks the tracked `opencode.jsonc` and the product default.
+- `~/.local/state/opencode/model.json` (`recent[0] = deepseek/deepseek-flash`) is
+  vanilla state; ORT does not read it. It is not the cause here.
+
+This attempt makes the control durable in the product instead of relying on
+remembering to delete files:
+
+- `crates/opencode-config/src/loader.rs`: when a workspace ships a tracked
+  `opencode.jsonc` **and** a sibling `opencode.json`, the `.json` is treated as
+  the machine-local runtime overlay and its `model` key is **ignored**. All other
+  keys (permission grants, etc.) still merge. The effective chat model then falls
+  through to the tracked `jsonc` (if it pins one) or the product default
+  `opencode-go/deepseek-v4.1-flash`. A workspace with only `opencode.json`
+  continues to be honored normally.
+- Tests: `runtime_overlay_model_does_not_override_tracked_jsonc` and
+  `runtime_overlay_model_does_not_override_product_default` (the stale runtime
+  pin stays on disk but no longer changes the effective model; permission
+  siblings still merge).
+
+### Policy consequence (deliberate)
+
+`FEAT-015` persisted a manual selection into the workspace `opencode.json`. Under
+the centralized-default policy that file can no longer change the default chat
+model; a manual selection still applies to the current session (the TUI sends it
+on the prompt) but does not become the persisted fleet default. Changing the
+fleet default is done in the centralized config, not a per-repo file. This
+directly satisfies "configs should never be local specific."
+
+### Machine cleanup
+
+- Removed the `model` key from this workspace's gitignored `opencode.json`
+  (permission grants preserved).
+- The matrillobase1 `.bashrc` `ort()` -> `ort-deepseek-novita` override remains
+  removed (comment-only); `ort()` resolves from `opencode-config`.
+
+### Verification
+
+- `cargo test -p opencode-config --lib` -> 68 passed (both new tests included).
+- `runtime_overlay_model_does_not_override_product_default` asserts the effective
+  model is the product default (`opencode-go/deepseek-v4.1-flash` via
+  `DEFAULT_MODEL`) when the runtime overlay pins a stale model.
+- Live: after rebuilding/restarting, `opencode-modded-rust debug config` in this
+  workspace must print `opencode-go/deepseek-v4.1-flash` even though the runtime
+  `opencode.json` still contains a `model` key.

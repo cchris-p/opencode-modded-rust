@@ -1429,9 +1429,18 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
 
     match msg.role {
         MessageRole::User => {
-            let message_bg = ctx.user_bg;
-            let message_border = user_border_color_for_agent(msg.agent.as_deref(), ctx.theme);
             let is_queued = is_queue_message(msg, idx, ctx.pending_assistant_idx);
+            let (message_bg, message_border) = if is_queued {
+                (
+                    message_palette::queued_message_bg(ctx.theme),
+                    message_palette::queued_border_color(ctx.theme),
+                )
+            } else {
+                (
+                    ctx.user_bg,
+                    user_border_color_for_agent(msg.agent.as_deref(), ctx.theme),
+                )
+            };
             let (user_lines, user_code_blocks) =
                 super::session_message::render_user_message_with_code(
                     msg,

@@ -101,3 +101,22 @@ selectable, and this machine keeps landing on `deepseek/deepseek-flash`.
 - Fixed and tracked in `BUG-081`; regression test added. This card stays in `qa`
   until `BUG-081`'s live provider-surface verification and this card's owner QA
   both complete.
+
+## Release - 2026-12-04 (opencode-go default shipped in v0.1.7)
+
+- `opencode-go/deepseek-v4.1-flash` is the product default and `opencode-go` is
+  selectable in all provider surfaces in `v0.1.7` (PRs #220/#221, release PR
+  #223, merge `6dc24cb`), deployed to all active machines.
+- Per BUG-081, ORT does not read vanilla
+  `~/.local/state/opencode/model.json`; resolution is `OPENCODE_TUI_MODEL` ->
+  workspace `opencode.json{,c}` -> product default.
+
+## Recurring default regression - 2026-12-04 (mb1 `.bashrc` override)
+
+The repeated "mb1 still defaults to novita" report was a host-local shell
+override, not this feature or config precedence: `~/.bashrc` redefined `ort()`
+to run `ort-deepseek-novita` after sourcing `opencode-config`, forcing
+`novita-ai/deepseek/deepseek-r1-0528` on every bare `ort`/`opencode`. Removed;
+see `BUG-081` "Root cause of the recurring ... on mb1" for evidence and the
+backup. On `v0.1.7`, `opencode-go` is present in `/provider`,
+`/config/providers`, and `Settings > Provider`.

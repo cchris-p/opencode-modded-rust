@@ -53,7 +53,11 @@ fn loads_jsonc_config_file() {
 
 #[test]
 fn merges_multiple_config_files_with_correct_precedence() {
-    // Later-loaded override earlier. Project loads .jsonc then .json; .json wins for overlapping keys.
+    // Later-loaded keys override earlier ones, with one intentional deviation:
+    // when a tracked `opencode.jsonc` and a sibling `opencode.json` both exist,
+    // the `.json` is this product's machine-local runtime overlay (FEAT-015) and
+    // its `model` must not control the chat model (centralized-default policy,
+    // BUG-081). Everything else in the `.json` still wins normally.
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().to_path_buf();
     write_config(
@@ -63,15 +67,17 @@ fn merges_multiple_config_files_with_correct_precedence() {
     );
     write_config(
         &dir,
-        r#"{"$schema":"https://opencode.ai/config.json","model":"override"}"#,
+        r#"{"$schema":"https://opencode.ai/config.json","model":"override","username":"override"}"#,
         "opencode.json",
     );
 
     let mut loader = ConfigLoader::new();
     let config = loader.load_all(&dir).unwrap();
 
-    assert_eq!(config.model.as_deref(), Some("override"));
-    assert_eq!(config.username.as_deref(), Some("base"));
+    // The runtime overlay's model is ignored; the tracked jsonc model stays.
+    assert_eq!(config.model.as_deref(), Some("base"));
+    // Non-model keys from the runtime overlay still merge with normal precedence.
+    assert_eq!(config.username.as_deref(), Some("override"));
 }
 
 #[test]

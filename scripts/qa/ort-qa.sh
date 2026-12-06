@@ -34,6 +34,9 @@ ORT self-QA checks:
                    parked until it is answered.
   tui-permission-pause Real TUI shows the permission prompt and the run stays
                    parked until it is answered.
+  tui-settings-back    Esc from Settings > Provider returns to the previous
+                   session (transcript visible), not a blank Home. Regression
+                   net for BUG-085.
 EOF
 }
 
@@ -45,6 +48,7 @@ run() {
     permission-pause) exec "$HERE/ort-qa-pause.sh" permission "${@:2}" ;;
     tui-question-pause)   exec "$HERE/ort-qa-tui-pause.sh" question "${@:2}" ;;
     tui-permission-pause) exec "$HERE/ort-qa-tui-pause.sh" permission "${@:2}" ;;
+    tui-settings-back)    exec "$HERE/ort-qa-tui-settings-back.sh" "${@:2}" ;;
     *)
       echo "unknown check: $1" >&2
       list_checks >&2
@@ -63,6 +67,7 @@ case "${1:-}" in
     "$HERE/ort-qa-pause.sh" permission
     "$HERE/ort-qa-tui-pause.sh" question
     "$HERE/ort-qa-tui-pause.sh" permission
+    "$HERE/ort-qa-tui-settings-back.sh"
     echo "ort-qa: ALL CHECKS PASSED"
     ;;
   *) run "$@" ;;

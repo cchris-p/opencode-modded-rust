@@ -412,3 +412,14 @@ window/toast reaches the live daily driver only through the next
 
 This card stays in `qa`; the code fix is delivered on `development` and the
 release is the remaining gate.
+
+## Release - 2026-12-04 (v0.1.7 shipped; installed binary verified)
+
+- `8f1cfec` shipped in `v0.1.7` (release PR #223, merge `6dc24cb`) and deployed
+  to all active machines.
+- Post-deploy QA on the installed `v0.1.7` binary:
+  - `scripts/qa/ort-qa.sh all` -> ALL CHECKS PASSED.
+  - `QA_ESC_DELAY_MS=8000 scripts/qa/ort-qa.sh tui-interrupt` -> PASS (an 8s
+    second press now confirms). This FAILED on the previous installed `v0.1.6`.
+- The installed `ort` on this host is now `0.1.7` (`6dc24cb`). Card stays in
+  `qa` for owner live confirmation.

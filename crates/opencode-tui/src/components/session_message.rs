@@ -11,6 +11,10 @@ use super::markdown::MarkdownRenderer;
 use crate::context::{Message, MessagePart};
 use crate::theme::Theme;
 
+/// Bright orange used for the strip beside a queued message so it reads as
+/// pending at a glance regardless of the active theme.
+const QUEUED_STRIP_ORANGE: Color = Color::Rgb(236, 91, 43);
+
 /// Render a user message and return the raw source lines of its code blocks.
 pub fn render_user_message_with_code(
     msg: &Message,
@@ -22,8 +26,12 @@ pub fn render_user_message_with_code(
 ) -> (Vec<Line<'static>>, Vec<Vec<String>>) {
     let mut lines = Vec::new();
     let mut code_blocks = Vec::new();
-    let border_char = "  ";
-    let border_style = Style::default().fg(user_border_color_for_agent(agent, theme));
+    let border_char = if queued { "┃ " } else { "  " };
+    let border_style = if queued {
+        Style::default().fg(QUEUED_STRIP_ORANGE)
+    } else {
+        Style::default().fg(user_border_color_for_agent(agent, theme))
+    };
 
     if msg.parts.is_empty() {
         for line_text in msg.content.lines() {
@@ -110,13 +118,27 @@ pub fn render_user_message_with_code(
         }
     }
 
+    if queued {
+        // Grey background so the pending turn is visually separated from the
+        // surrounding transcript while keeping the badge's own background.
+        let queued_bg = theme.background_element;
+        for line in &mut lines {
+            line.style = line.style.bg(queued_bg);
+            for span in &mut line.spans {
+                if span.style.bg.is_none() {
+                    span.style = span.style.bg(queued_bg);
+                }
+            }
+        }
+    }
+
     (lines, code_blocks)
 }
 
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use ratatui::style::Modifier;
+    use ratatui::style::{Color, Modifier};
 
     use super::render_user_message_with_code;
     use crate::context::{Message, MessageRole, TokenUsage};
@@ -151,6 +173,57 @@ mod tests {
             .expect("rendered message should have a leading padding span");
         assert_eq!(first_span.content.as_ref(), "  ");
         assert!(!first_span.content.contains('┃'));
+    }
+
+    #[test]
+    fn queued_message_uses_orange_strip_and_grey_background() {
+        let mut theme = Theme::default();
+        theme.background_element = Color::Rgb(40, 40, 40);
+        let message = Message {
+            id: "msg-1".to_string(),
+            role: MessageRole::User,
+            content: "queued work".to_string(),
+            created_at: Utc::now(),
+            agent: None,
+            model: None,
+            mode: None,
+            finish: None,
+            error: None,
+            completed_at: None,
+            cost: 0.0,
+            tokens: TokenUsage::default(),
+            queued: false,
+            acknowledged: false,
+            parts: Vec::new(),
+        };
+
+        let lines = render_user_message_with_code(&message, &theme, false, None, true, false).0;
+        assert!(!lines.is_empty());
+
+        let strip = lines
+            .first()
+            .and_then(|line| line.spans.first())
+            .expect("queued message should have a leading strip span");
+        assert_eq!(strip.content.as_ref(), "┃ ");
+        assert_eq!(strip.style.fg, Some(super::QUEUED_STRIP_ORANGE));
+
+        for line in &lines {
+            assert_eq!(
+                line.style.bg,
+                Some(theme.background_element),
+                "every queued line must carry the grey background"
+            );
+        }
+        let body = &lines[0].spans[1..];
+        assert!(!body.is_empty(), "queued message must render body text");
+        for span in body {
+            assert_eq!(
+                span.style.bg,
+                Some(theme.background_element),
+                "queued body span {:?} must use the grey background",
+                span.content
+            );
+        }
     }
 
     #[test]
