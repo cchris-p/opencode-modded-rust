@@ -1,0 +1,48 @@
+---
+id: "FEAT-087"
+title: "Prefer the Switch Session command when typing the start of 'session' in the command menu"
+priority: "P3"
+type: "feature"
+area: "FEAT"
+spec: ""
+status: "qa"
+created: "2026-12-06"
+updated: "2026-12-06"
+---
+
+# Prefer the Switch Session command when typing the start of "session"
+
+## Summary
+
+Typing the first characters of "session" into the command menu does not reliably put
+**Switch Session** first. Several commands and the `Session` category match the same
+needle, and the fuzzy score ties are broken by command length/alphabetical order, so
+the intended action can land below unrelated entries.
+
+This is a preference/polish item, not a defect: nothing is broken, but the common
+action should win when the query is an unambiguous prefix of its name.
+
+## Intended behavior
+
+When the command-palette query is a non-empty prefix of `session`, `switch`, or
+`switch session` (case-insensitive), **Switch session** ranks first. The same applies
+to the slash menu (`/session…` → `/sessions`, which is the Switch Session command).
+
+## Scope
+
+- `crates/opencode-tui/src/components/dialogs/command_palette.rs`
+  (`filter_commands`): boost `CommandAction::SwitchSession` to the top when the query
+  is a session/switch prefix.
+- `crates/opencode-tui/src/components/prompt.rs` (`recompute_suggestions`): give
+  `/sessions` the maximum score when the typed slash token is a prefix of
+  `session`/`sessions`.
+- Non-prefix queries keep the existing fuzzy ordering; only the unambiguous prefix case
+  is pinned.
+
+## Verification
+
+- New test `typing_session_prefix_puts_switch_session_first` covers `s`, `se`, `ses`,
+  `sess`, `sessi`, `sessio`, `session` and asserts the selected action is
+  `SwitchSession`.
+- `cargo test -p opencode-tui typing_session_prefix_puts_switch_session_first` passes.
+- `cargo test -p opencode-tui` (274 tests) passes; `cargo fmt --all` clean.
