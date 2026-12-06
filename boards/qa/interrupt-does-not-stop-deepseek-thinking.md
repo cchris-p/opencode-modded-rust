@@ -423,3 +423,49 @@ release is the remaining gate.
     second press now confirms). This FAILED on the previous installed `v0.1.6`.
 - The installed `ort` on this host is now `0.1.7` (`6dc24cb`). Card stays in
   `qa` for owner live confirmation.
+
+## Regression - 2026-12-06 (streaming deltas appended after interrupt)
+
+Owner report on the `BUG-087` incremental-streaming build: after the interrupt is
+accepted and the UI already shows the session halted, "thinking" keeps getting
+appended to the transcript. This is a display/append regression introduced by
+`BUG-087`'s `message.part.delta` path, not a failure of the server abort itself
+(the session does return to idle and generation stops).
+
+Root cause (two-part):
+
+- `run_prompt_turn` runs its snapshot/delta forwarder in a detached `update_task`.
+  The hard-cancel abort path (BUG-043) drops the run future, which detaches that
+  task; deltas already buffered in the unbounded channel were then broadcast
+  **after** `finalize_run_without_terminal` and the idle transition.
+- The TUI applied every `message.part.delta` to the trailing text/reasoning part
+  with no terminal check. After abort, `mark_finished` appends a fallback text
+  part, so a late reasoning delta still finds the earlier reasoning part and
+  appends to it — visible "thinking" after the halt.
+
+Fix:
+
+- `crates/opencode-server/src/routes.rs`: `run_prompt_turn` now receives the
+  run-scoped cancel token; the update task drops buffered deltas once the run is
+  cancelled instead of forwarding them to a halted session.
+- `crates/opencode-tui/src/context/session_context.rs`: `append_part_delta`
+  treats a message that already carries a terminal record (`finish`/`error`) as
+  immutable and ignores the delta (no append, no refetch).
+
+Verification: new `part_delta_ignored_after_message_finished` test;
+`cargo test -p opencode-tui --lib` (275 passed), `opencode-server` lib (82
+passed), existing abort tests pass; `cargo clippy` has no new errors.
+
+- Regression source: `BUG-087` (incremental `message.part.delta` streaming).
+- Not the same as `BUG-064` (detached process escaping); here generation does
+  stop, only stale deltas were replayed to the view after the halt.
+- Delivery: PR #230 into `development` (three commits; BUG-057 commit also
+  compile-checked standalone).
+- QA (PR #230 branch binary, mock provider):
+  `scripts/qa/ort-qa.sh interrupt` PASS (reasoning_stream, reasoning_quiet:
+  abort stopped generation, session idle with terminal record) and
+  `scripts/qa/ort-qa.sh tui-interrupt` PASS (`Esc Esc` stopped generation via
+  the TUI). The specific post-halt append is covered by the
+  `part_delta_ignored_after_message_finished` unit test; the live `ort` visual
+  check is the remaining owner step.
+- CI on PR #230: clippy, check, test, fmt, native all green.

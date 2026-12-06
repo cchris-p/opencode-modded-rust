@@ -399,6 +399,7 @@ const SESSION_QUEUE_LIMIT: usize = 32;
 
 /// A prompt that has been durably accepted and materialized into the session,
 /// awaiting its turn in the per-session FIFO queue.
+#[derive(Clone)]
 struct PendingPrompt {
     message_id: String,
     prompt_text: String,
@@ -917,16 +918,35 @@ async fn clear_session_revert(
 async fn start_compaction(
     State(state): State<Arc<ServerState>>,
     Path(id): Path<String>,
-) -> Result<Json<SessionInfo>> {
-    let mut sessions = state.sessions.lock().await;
-    let session = sessions
-        .get_mut(&id)
-        .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
-    session.start_compacting();
-    let info = session_to_info(session);
-    drop(sessions);
+) -> Result<Json<serde_json::Value>> {
+    // Manual `/compact` must run the exact same compaction the prompt loop uses
+    // for proactive/reactive auto-compaction. Previously this only flipped the
+    // session status to `compacting` and never compacted anything, while the TUI
+    // called a different (non-existent) route, so the command looked broken.
+    let summary = {
+        let mut sessions = state.sessions.lock().await;
+        let session = sessions
+            .get_mut(&id)
+            .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
+        opencode_session::prompt::compact_session_history(session)
+    };
+
+    let compacted = summary.is_some();
+    state.broadcast(
+        &serde_json::json!({
+            "type": "session.updated",
+            "sessionID": id,
+            "source": "session.compacted",
+        })
+        .to_string(),
+    );
     persist_sessions_if_enabled(&state).await;
-    Ok(Json(info))
+
+    Ok(Json(serde_json::json!({
+        "success": compacted,
+        "compacted": compacted,
+        "summary": summary,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1042,6 +1062,9 @@ fn part_to_info(part: &opencode_session::MessagePart) -> PartInfo {
         text: match &part.part_type {
             opencode_session::PartType::Text { text, .. } => Some(text.clone()),
             opencode_session::PartType::Reasoning { text } => Some(text.clone()),
+            // Surface the compaction summary so the transcript renders a visible
+            // "compacted" block for both manual and automatic compaction.
+            opencode_session::PartType::Compaction { summary } => Some(summary.clone()),
             _ => None,
         },
         file: if let opencode_session::PartType::File {
@@ -1226,6 +1249,19 @@ fn session_parts_to_provider_content(
                 media_type: None,
                 provider_options: None,
             }),
+            opencode_session::PartType::Compaction { summary } => {
+                Some(opencode_provider::ContentPart {
+                    content_type: "text".to_string(),
+                    text: Some(summary.clone()),
+                    image_url: None,
+                    tool_use: None,
+                    tool_result: None,
+                    cache_control: None,
+                    filename: None,
+                    media_type: None,
+                    provider_options: None,
+                })
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -1695,6 +1731,237 @@ mod session_queue_tests {
                 .map(|queue| queue.pending.len()),
             Some(2),
             "abort must not clear the queue"
+        );
+    }
+
+    #[tokio::test]
+    async fn pop_for_steering_clears_marker_and_removes_queue_entry() {
+        let (state, session_id) = test_state_with_session().await;
+        pin_active(&session_id).await;
+        let accepted = accept_prompt(
+            &state,
+            &session_id,
+            "waiting".to_string(),
+            null_provider(),
+            "test".to_string(),
+            "model".to_string(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let steer = take_queued_prompt_for_steering(
+            state.clone(),
+            session_id.clone(),
+            "/tmp/gate001-queue-test".to_string(),
+            "test".to_string(),
+            "model".to_string(),
+            None,
+            None,
+        )
+        .await
+        .expect("compatible prompt should steer");
+        assert_eq!(steer.message_id, accepted.message_id);
+        assert_eq!(
+            SESSION_QUEUES
+                .lock()
+                .await
+                .get(&session_id)
+                .map(|queue| queue.pending.len()),
+            Some(0)
+        );
+        let sessions = state.sessions.lock().await;
+        let message = sessions
+            .get(&session_id)
+            .unwrap()
+            .messages
+            .iter()
+            .find(|message| message.id == accepted.message_id)
+            .unwrap();
+        assert!(
+            message.metadata.get("queued_pending").is_none(),
+            "steered prompt must stop advertising queued"
+        );
+    }
+
+    #[tokio::test]
+    async fn pop_for_steering_defers_incompatible_prompt() {
+        let (state, session_id) = test_state_with_session().await;
+        pin_active(&session_id).await;
+        let accepted = accept_prompt(
+            &state,
+            &session_id,
+            "waiting".to_string(),
+            null_provider(),
+            "test".to_string(),
+            "model".to_string(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let steer = take_queued_prompt_for_steering(
+            state.clone(),
+            session_id.clone(),
+            "/tmp/gate001-queue-test".to_string(),
+            "test".to_string(),
+            "other-model".to_string(),
+            None,
+            None,
+        )
+        .await;
+        assert!(steer.is_none());
+        assert_eq!(
+            SESSION_QUEUES
+                .lock()
+                .await
+                .get(&session_id)
+                .map(|queue| queue.pending.len()),
+            Some(1)
+        );
+        let sessions = state.sessions.lock().await;
+        let message = sessions
+            .get(&session_id)
+            .unwrap()
+            .messages
+            .iter()
+            .find(|message| message.id == accepted.message_id)
+            .unwrap();
+        assert!(message.metadata.get("queued_pending").is_some());
+    }
+
+    #[tokio::test]
+    async fn pop_then_abort_leaves_no_queued_marker() {
+        let (state, session_id) = test_state_with_session().await;
+        pin_active(&session_id).await;
+        let first = accept_prompt(
+            &state,
+            &session_id,
+            "first".to_string(),
+            null_provider(),
+            "test".to_string(),
+            "model".to_string(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let second = accept_prompt(
+            &state,
+            &session_id,
+            "second".to_string(),
+            null_provider(),
+            "test".to_string(),
+            "model".to_string(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let steer = take_queued_prompt_for_steering(
+            state.clone(),
+            session_id.clone(),
+            "/tmp/gate001-queue-test".to_string(),
+            "test".to_string(),
+            "model".to_string(),
+            None,
+            None,
+        )
+        .await
+        .expect("first prompt pops");
+        assert_eq!(steer.message_id, first.message_id);
+
+        ACTIVE_PROMPTS.write().await.insert(
+            session_id.clone(),
+            Arc::new(opencode_session::SessionPrompt::default()),
+        );
+        let _ = abort_active_session_prompt(state.clone(), session_id.clone())
+            .await
+            .unwrap();
+
+        let sessions = state.sessions.lock().await;
+        let session = sessions.get(&session_id).unwrap();
+        assert!(
+            session
+                .messages
+                .iter()
+                .find(|message| message.id == first.message_id)
+                .unwrap()
+                .metadata
+                .get("queued_pending")
+                .is_none(),
+            "popped prompt must not keep a marker after abort"
+        );
+        assert!(
+            session
+                .messages
+                .iter()
+                .find(|message| message.id == second.message_id)
+                .unwrap()
+                .metadata
+                .get("queued_pending")
+                .is_some(),
+            "waiting prompt must stay queued"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_last_waiting_prompt_clears_queued_status_while_run_active() {
+        let (state, session_id) = test_state_with_session().await;
+        pin_active(&session_id).await;
+        let accepted = accept_prompt(
+            &state,
+            &session_id,
+            "waiting".to_string(),
+            null_provider(),
+            "test".to_string(),
+            "model".to_string(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            SESSION_RUN_STATUS.read().await.get(&session_id),
+            Some(SessionRunStatus::Queued { .. })
+        ));
+
+        let _ = cancel_queued_prompt(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(CancelQueuedPromptRequest {
+                message_id: accepted.message_id,
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            SESSION_RUN_STATUS.read().await.get(&session_id),
+            Some(SessionRunStatus::Busy)
+        ));
+    }
+
+    #[test]
+    fn reconcile_queued_markers_clears_restart_orphans() {
+        let mut session = opencode_session::Session::new("proj", ".");
+        let message = session.add_user_message_with_id("msg_queued", "queued before restart");
+        message
+            .metadata
+            .insert("queued_pending".to_string(), serde_json::json!(true));
+
+        assert!(crate::server::reconcile_queued_markers(&mut session));
+        let message = &session.messages[0];
+        assert!(message.metadata.get("queued_pending").is_none());
+        assert_eq!(
+            message
+                .metadata
+                .get("queue_reconciled")
+                .and_then(|value| value.as_str()),
+            Some("unstarted")
         );
     }
 
@@ -2958,6 +3225,8 @@ async fn accept_prompt_with_parts(
         (depth, depth, started)
     };
 
+    debug_assert_queue_invariant(state, session_id).await;
+
     let status = if started {
         SessionRunStatus::Busy
     } else {
@@ -3087,7 +3356,7 @@ async fn drain_session_queue(state: Arc<ServerState>, session_id: String) {
     loop {
         let next = {
             let mut queues = SESSION_QUEUES.lock().await;
-            match queues.get_mut(&session_id) {
+            let popped = match queues.get_mut(&session_id) {
                 Some(queue) => match queue.pending.pop_front() {
                     Some(pending) => Some(pending),
                     None => {
@@ -3096,13 +3365,29 @@ async fn drain_session_queue(state: Arc<ServerState>, session_id: String) {
                     }
                 },
                 None => None,
+            };
+            if let Some(pending) = &popped {
+                clear_queued_pending_marker_locked(&state, &session_id, &pending.message_id).await;
             }
+            popped
         };
 
         let Some(pending) = next else {
             set_session_run_status(&state, &session_id, SessionRunStatus::Idle).await;
             return;
         };
+
+        // Ownership left the waiting queue at the pop: the marker is cleared
+        // above, so `queued_pending` now means exactly "waiting in queue".
+        state.broadcast(
+            &serde_json::json!({
+                "type": "session.updated",
+                "sessionID": session_id,
+                "source": "prompt.consumed",
+            })
+            .to_string(),
+        );
+        debug_assert_queue_invariant(&state, &session_id).await;
 
         // A run-scoped cancel token that abort can trigger. Selecting the run
         // future against it lets abort drop a run parked on an await that does
@@ -3120,6 +3405,7 @@ async fn drain_session_queue(state: Arc<ServerState>, session_id: String) {
             state.clone(),
             session_id.clone(),
             pending,
+            run_cancel.clone(),
         ))
         .catch_unwind();
         let mut run = Box::pin(run);
@@ -3187,6 +3473,149 @@ fn is_queued_pending(message: &opencode_session::SessionMessage) -> bool {
         .get("queued_pending")
         .and_then(|value| value.as_bool())
         == Some(true)
+}
+
+/// Clear a queued marker in the shared session once ownership leaves the
+/// waiting queue. Must be called while `SESSION_QUEUES` is held so the marker
+/// never appears without a queue entry to another queue transition.
+async fn clear_queued_pending_marker_locked(
+    state: &Arc<ServerState>,
+    session_id: &str,
+    message_id: &str,
+) {
+    let mut sessions = state.sessions.lock().await;
+    if let Some(session) = sessions.get_mut(session_id) {
+        if let Some(message) = session.get_message_mut(message_id) {
+            if message.metadata.remove("queued_pending").is_some() {
+                session.touch();
+            }
+        }
+    }
+}
+
+/// Debug-only ownership check: every `queued_pending` marker must correspond to
+/// a waiting queue entry (SM-1/SM-3). Active prompts clear the marker at pop.
+async fn debug_assert_queue_invariant(state: &Arc<ServerState>, session_id: &str) {
+    #[cfg(debug_assertions)]
+    {
+        let pending_ids: HashSet<String> = {
+            let queues = SESSION_QUEUES.lock().await;
+            queues
+                .get(session_id)
+                .map(|queue| queue.pending.iter().map(|p| p.message_id.clone()).collect())
+                .unwrap_or_default()
+        };
+        let sessions = state.sessions.lock().await;
+        if let Some(session) = sessions.get(session_id) {
+            for message in &session.messages {
+                if is_queued_pending(message) {
+                    debug_assert!(
+                        pending_ids.contains(&message.id),
+                        "queued_pending marker without a queue entry: {}",
+                        message.id
+                    );
+                }
+            }
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (state, session_id);
+    }
+}
+
+/// Take the next queued prompt for step-boundary steering if it targets the
+/// same provider/model/variant/agent as the active run. Two-phase pop (resolve
+/// mentions first, pop second) so a resolution failure leaves it queued.
+async fn take_queued_prompt_for_steering(
+    state: Arc<ServerState>,
+    session_id: String,
+    directory: String,
+    active_provider: String,
+    active_model: String,
+    active_variant: Option<String>,
+    active_agent: Option<String>,
+) -> Option<opencode_session::SteerInput> {
+    let candidate = {
+        let queues = SESSION_QUEUES.lock().await;
+        let front = queues.get(&session_id)?.pending.front()?;
+        if front.provider_id != active_provider
+            || front.model_id != active_model
+            || front.variant != active_variant
+            || front.agent != active_agent
+        {
+            return None;
+        }
+        front.clone()
+    };
+
+    let (subagent_mentions, non_subagent_mentions) = agent_mention_names(&directory);
+    let mut parts = match opencode_session::resolve_prompt_parts(
+        &candidate.prompt_text,
+        FsPath::new(&directory),
+        &subagent_mentions,
+        &non_subagent_mentions,
+    )
+    .await
+    {
+        Ok(parts) => parts,
+        Err(_) => return None,
+    };
+    for explicit in candidate.parts {
+        if matches!(explicit, opencode_session::PartInput::Text { .. }) {
+            continue;
+        }
+        if let opencode_session::PartInput::File {
+            url: ref existing, ..
+        } = explicit
+        {
+            if parts.iter().any(|part| {
+                matches!(part, opencode_session::PartInput::File { url, .. } if url == existing)
+            }) {
+                continue;
+            }
+        }
+        parts.push(explicit);
+    }
+
+    let (message_id, depth) = {
+        let mut queues = SESSION_QUEUES.lock().await;
+        let queue = queues.get_mut(&session_id)?;
+        if queue.pending.front().map(|front| &front.message_id) != Some(&candidate.message_id) {
+            return None;
+        }
+        let popped = queue.pending.pop_front()?;
+        let depth = queue.pending.len();
+        clear_queued_pending_marker_locked(&state, &session_id, &popped.message_id).await;
+        (popped.message_id, depth)
+    };
+
+    let status = if depth == 0 {
+        SessionRunStatus::Busy
+    } else {
+        SessionRunStatus::Queued { position: 1, depth }
+    };
+    set_session_run_status(&state, &session_id, status).await;
+    state.broadcast(
+        &serde_json::json!({
+            "type": "session.updated",
+            "sessionID": session_id,
+            "source": "prompt.steered",
+        })
+        .to_string(),
+    );
+    debug_assert_queue_invariant(&state, &session_id).await;
+
+    Some(opencode_session::SteerInput {
+        message_id,
+        parts,
+        model: Some(opencode_session::prompt::ModelRef {
+            provider_id: candidate.provider_id,
+            model_id: candidate.model_id,
+        }),
+        agent: candidate.agent,
+        variant: candidate.variant,
+    })
 }
 
 fn part_text_len(part_type: &opencode_session::PartType) -> usize {
@@ -4260,7 +4689,12 @@ fn agent_mention_names(directory: &str) -> (Vec<String>, Vec<String>) {
     (subagents, non_subagents)
 }
 
-async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: PendingPrompt) {
+async fn run_prompt_turn(
+    state: Arc<ServerState>,
+    session_id: String,
+    pending: PendingPrompt,
+    run_cancel: opencode_tool::CancellationToken,
+) {
     set_session_run_status(&state, &session_id, SessionRunStatus::Busy).await;
 
     let task_state = state.clone();
@@ -4330,28 +4764,73 @@ async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: P
         .insert("agent".to_string(), serde_json::json!(&resolved.agent_name));
 
     let (update_tx, mut update_rx) =
-        tokio::sync::mpsc::unbounded_channel::<opencode_session::Session>();
+        tokio::sync::mpsc::unbounded_channel::<opencode_session::SessionUpdate>();
     let update_state = task_state.clone();
+    // When abort fires, `drain_session_queue` drops this run future to satisfy
+    // the hard-cancel guarantee (BUG-043), which detaches this update task. Any
+    // deltas still buffered in the channel were produced before the interrupt;
+    // forwarding them would append "thinking" to the transcript after the session
+    // already reported halted. Gate on the run token so a cancelled run stops
+    // emitting streaming appends (vanilla interrupt parity).
+    let update_cancel = run_cancel.clone();
     let update_task = tokio::spawn(async move {
         // BUG-047: persist turn progress as it is produced, so a stalled,
         // aborted, or exited run keeps its progress and can be resumed from the
         // latest chunk. New messages persist immediately; in-flight content
         // (streamed text/reasoning, tool calls) persists on a short throttle.
         let mut last_fingerprint = (usize::MAX, usize::MAX, usize::MAX);
+        // Structural shape (message count, part count) tracked independently of
+        // the persistence fingerprint so a part boundary is broadcast exactly
+        // once instead of on every snapshot until the next persistence flush.
+        let mut last_structural = (usize::MAX, usize::MAX);
         let mut last_persist = tokio::time::Instant::now() - STREAM_PERSIST_INTERVAL;
-        while let Some(snapshot) = update_rx.recv().await {
+        while let Some(update) = update_rx.recv().await {
+            let snapshot = match update {
+                opencode_session::SessionUpdate::Snapshot(snapshot) => *snapshot,
+                opencode_session::SessionUpdate::Delta(delta) => {
+                    if update_cancel.is_cancelled() {
+                        // The turn was aborted; drop the pre-interrupt backlog
+                        // instead of appending it to a halted session.
+                        continue;
+                    }
+                    // Token-rate append: forward it to the TUI without touching
+                    // the full-session state or triggering a refetch. The TUI
+                    // appends it in place, matching vanilla's `message.part.delta`.
+                    update_state.broadcast(
+                        &serde_json::json!({
+                            "type": "message.part.delta",
+                            "sessionID": delta.session_id,
+                            "messageID": delta.message_id,
+                            "field": delta.field,
+                            "offset": delta.offset,
+                            "delta": delta.delta,
+                        })
+                        .to_string(),
+                    );
+                    continue;
+                }
+            };
             let snapshot_id = snapshot.id.clone();
             let fingerprint = session_content_fingerprint(&snapshot);
             let message_count_changed = fingerprint.0 != last_fingerprint.0;
+            let structural_changed = (fingerprint.0, fingerprint.1) != last_structural;
+            last_structural = (fingerprint.0, fingerprint.1);
             apply_session_snapshot(&update_state, &snapshot_id, snapshot).await;
-            update_state.broadcast(
-                &serde_json::json!({
-                    "type": "session.updated",
-                    "sessionID": snapshot_id,
-                    "source": "prompt.stream",
-                })
-                .to_string(),
-            );
+            // Only structural changes (new/removed messages or parts) need the
+            // TUI to refetch. A snapshot that merely grew existing text is
+            // covered by the `message.part.delta` events above, so broadcasting
+            // `session.updated` for it would restore the full-refetch storm that
+            // made streaming feel slow (BUG-027) for no benefit.
+            if structural_changed {
+                update_state.broadcast(
+                    &serde_json::json!({
+                        "type": "session.updated",
+                        "sessionID": snapshot_id,
+                        "source": "prompt.stream",
+                    })
+                    .to_string(),
+                );
+            }
             if message_count_changed
                 || (fingerprint != last_fingerprint
                     && last_persist.elapsed() >= STREAM_PERSIST_INTERVAL)
@@ -4362,8 +4841,8 @@ async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: P
             }
         }
     });
-    let update_hook: opencode_session::SessionUpdateHook = Arc::new(move |snapshot| {
-        let _ = update_tx.send(snapshot.clone());
+    let update_hook: opencode_session::SessionUpdateHook = Arc::new(move |update| {
+        let _ = update_tx.send(update);
     });
 
     let permission_state = task_state.clone();
@@ -4802,8 +5281,37 @@ async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: P
         tools: None,
     };
 
+    let handoff_state = task_state.clone();
+    let handoff_session = session_id.clone();
+    let handoff_directory = session.directory.clone();
+    let handoff_provider = task_provider.clone();
+    let handoff_model = task_model.clone();
+    let handoff_variant = task_variant.clone();
+    let handoff_agent = task_agent.clone();
+    let queue_handoff: opencode_session::QueueHandoff = Arc::new(move || {
+        let state = handoff_state.clone();
+        let session_id = handoff_session.clone();
+        let directory = handoff_directory.clone();
+        let provider_id = handoff_provider.clone();
+        let model_id = handoff_model.clone();
+        let variant = handoff_variant.clone();
+        let agent = handoff_agent.clone();
+        Box::pin(async move {
+            take_queued_prompt_for_steering(
+                state,
+                session_id,
+                directory,
+                provider_id,
+                model_id,
+                variant,
+                agent,
+            )
+            .await
+        })
+    });
+
     if let Err(error) = prompt_runner
-        .prompt_with_update_hook(
+        .prompt_with_update_hook_and_handoff(
             input,
             &mut session,
             provider,
@@ -4812,6 +5320,7 @@ async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: P
             resolved.tools.clone(),
             resolved.params.clone(),
             Some(update_hook),
+            Some(queue_handoff),
         )
         .await
     {
@@ -5023,6 +5532,27 @@ async fn cancel_queued_prompt(
             })
             .to_string(),
         );
+        // Removing the last waiting prompt must not leave `queued` status behind
+        // while the active run continues (SM-6 / BUG-079 fix-plan item 4).
+        let status = {
+            let queues = SESSION_QUEUES.lock().await;
+            queues.get(&id).map(|queue| {
+                let depth = queue.pending.len();
+                if depth == 0 {
+                    if queue.active {
+                        SessionRunStatus::Busy
+                    } else {
+                        SessionRunStatus::Idle
+                    }
+                } else {
+                    SessionRunStatus::Queued { position: 1, depth }
+                }
+            })
+        };
+        if let Some(status) = status {
+            set_session_run_status(&state, &id, status).await;
+        }
+        debug_assert_queue_invariant(&state, &id).await;
         persist_sessions_if_enabled(&state).await;
     }
 

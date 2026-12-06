@@ -1135,14 +1135,25 @@ impl Prompt {
         let mut dedup = HashMap::<String, ()>::new();
         let mut scored: Vec<(String, i32)> = Vec::new();
         if token.starts_with('/') {
+            // Typing the first characters of "session" should put the
+            // "Switch Session" command (`/sessions`) first instead of letting a
+            // same-scoring command win on length/alphabetical tie-breaks.
+            let bare = token.trim_start_matches('/').to_ascii_lowercase();
+            let session_prefix =
+                !bare.is_empty() && ("session".starts_with(&bare) || "sessions".starts_with(&bare));
             for item in self.known_commands.iter().cloned() {
+                let pre_scored = if session_prefix && item == "/sessions" {
+                    Some(i32::MAX)
+                } else {
+                    None
+                };
                 Self::push_candidate(
                     &mut scored,
                     &mut dedup,
                     token.as_str(),
                     token_lower.as_str(),
                     item,
-                    None,
+                    pre_scored,
                 );
             }
             for item in self

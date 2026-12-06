@@ -404,6 +404,14 @@ impl CommandPalette {
         if self.query.is_empty() {
             self.filtered = (0..self.commands.len()).collect();
         } else {
+            let query_lower = self.query.trim().to_ascii_lowercase();
+            // Typing the first characters of "session" should surface "Switch
+            // session" first; otherwise unrelated commands that happen to match
+            // the same needle (or the "Session" category) can win the score.
+            let session_prefix = !query_lower.is_empty()
+                && ("session".starts_with(&query_lower)
+                    || "switch session".starts_with(&query_lower)
+                    || "switch".starts_with(&query_lower));
             let mut scored: Vec<(usize, i32)> = self
                 .commands
                 .iter()
@@ -412,7 +420,13 @@ impl CommandPalette {
                     let title_score = fuzzy_match(&self.query, &cmd.title);
                     let cat_score = fuzzy_match(&self.query, &cmd.category);
                     let best = title_score.into_iter().chain(cat_score).max();
-                    best.map(|s| (i, s))
+                    best.map(|s| {
+                        if session_prefix && matches!(cmd.action, CommandAction::SwitchSession) {
+                            (i, i32::MAX)
+                        } else {
+                            (i, s)
+                        }
+                    })
                 })
                 .collect();
             scored.sort_by(|a, b| b.1.cmp(&a.1));
@@ -525,4 +539,27 @@ impl Default for CommandPalette {
 
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_session_prefix_puts_switch_session_first() {
+        for query in ["s", "se", "ses", "sess", "sessi", "sessio", "session"] {
+            let mut palette = CommandPalette::new();
+            palette.open();
+            for c in query.chars() {
+                palette.handle_input(c);
+            }
+            assert!(
+                matches!(
+                    palette.selected_action(),
+                    Some(CommandAction::SwitchSession)
+                ),
+                "query {query:?} should select Switch session"
+            );
+        }
+    }
 }

@@ -136,7 +136,58 @@ pub struct AgentParams {
     pub max_steps: Option<u32>,
 }
 
-pub type SessionUpdateHook = Arc<dyn Fn(&Session) + Send + Sync + 'static>;
+/// An incremental text/reasoning append emitted while a turn streams.
+///
+/// `offset` is the byte offset in the target part where `delta` begins. It lets a
+/// consumer apply the delta idempotently: if it already holds more of the part
+/// (for example after a full-session refetch), it skips the overlapping prefix
+/// instead of duplicating text. This matches vanilla's `message.part.delta`
+/// event, which carries `{ sessionID, messageID, partID, field, delta }`.
+#[derive(Debug, Clone)]
+pub struct SessionDelta {
+    pub session_id: String,
+    pub message_id: String,
+    /// `"text"` or `"reasoning"`.
+    pub field: String,
+    pub offset: usize,
+    pub delta: String,
+}
+
+/// Update delivered to a [`SessionUpdateHook`].
+///
+/// `Snapshot` carries the whole session (structural state and reconciliation);
+/// `Delta` carries a single incremental append for token-rate rendering. Both
+/// travel through one hook so a consumer observes them in emission order.
+#[derive(Debug, Clone)]
+pub enum SessionUpdate {
+    Snapshot(Box<Session>),
+    Delta(SessionDelta),
+}
+
+pub type SessionUpdateHook = Arc<dyn Fn(SessionUpdate) + Send + Sync + 'static>;
+
+/// One queued prompt handed to the running turn at a step boundary (BUG-079
+/// step-boundary steering). The server owns queue membership and only returns
+/// a prompt compatible with the active run.
+#[derive(Debug, Clone)]
+pub struct SteerInput {
+    pub message_id: String,
+    pub parts: Vec<PartInput>,
+    pub model: Option<ModelRef>,
+    pub agent: Option<String>,
+    pub variant: Option<String>,
+}
+
+/// Async callback the server supplies so the runner can pull the next
+/// compatible queued prompt at a step boundary. `None` means no prompt is
+/// ready (or none is compatible) and the turn continues normally.
+pub type QueueHandoff = Arc<
+    dyn Fn() -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<SteerInput>> + Send + 'static>,
+        > + Send
+        + Sync
+        + 'static,
+>;
 
 pub struct SessionPrompt {
     state: Arc<Mutex<HashMap<String, PromptState>>>,
@@ -1051,6 +1102,32 @@ impl SessionPrompt {
         agent_params: AgentParams,
         update_hook: Option<SessionUpdateHook>,
     ) -> anyhow::Result<()> {
+        self.prompt_with_update_hook_and_handoff(
+            input,
+            session,
+            provider,
+            system_prompt,
+            dynamic_context,
+            tools,
+            agent_params,
+            update_hook,
+            None,
+        )
+        .await
+    }
+
+    pub async fn prompt_with_update_hook_and_handoff(
+        &self,
+        input: PromptInput,
+        session: &mut Session,
+        provider: Arc<dyn Provider>,
+        system_prompt: Option<String>,
+        dynamic_context: Option<String>,
+        tools: Vec<ToolDefinition>,
+        agent_params: AgentParams,
+        update_hook: Option<SessionUpdateHook>,
+        queue_handoff: Option<QueueHandoff>,
+    ) -> anyhow::Result<()> {
         self.assert_not_busy(&input.session_id).await?;
 
         let cancel_token = self.start(&input.session_id).await;
@@ -1086,6 +1163,7 @@ impl SessionPrompt {
             .unwrap_or_else(|| "anthropic".to_string());
 
         let result = Self::loop_inner(
+            self,
             session_id.clone(),
             token,
             provider,
@@ -1111,6 +1189,7 @@ impl SessionPrompt {
             self.session_inspect_callback.clone(),
             self.lsp_registry.clone(),
             update_hook,
+            queue_handoff,
         )
         .await;
 
@@ -1185,6 +1264,7 @@ impl SessionPrompt {
         }
 
         let result = Self::loop_inner(
+            self,
             session_id.clone(),
             token,
             provider,
@@ -1210,6 +1290,7 @@ impl SessionPrompt {
             self.session_inspect_callback.clone(),
             self.lsp_registry.clone(),
             None,
+            None,
         )
         .await;
 
@@ -1224,6 +1305,7 @@ impl SessionPrompt {
     }
 
     async fn loop_inner(
+        runner: &Self,
         session_id: String,
         token: CancellationToken,
         provider: Arc<dyn Provider>,
@@ -1249,6 +1331,7 @@ impl SessionPrompt {
         session_inspect_callback: Option<opencode_tool::SessionInspectCallback>,
         lsp_registry: Option<Arc<opencode_lsp::LspClientRegistry>>,
         update_hook: Option<SessionUpdateHook>,
+        queue_handoff: Option<QueueHandoff>,
     ) -> anyhow::Result<()> {
         let mut step = 0u32;
         let provider_type = ProviderType::from_provider_id(&provider_id);
@@ -1294,6 +1377,38 @@ impl SessionPrompt {
             if token.is_cancelled() {
                 tracing::info!("Prompt loop cancelled for session {}", session_id);
                 break;
+            }
+
+            // BUG-079 step-boundary steering: at the start of every step after
+            // the first, hand the next compatible queued prompt into the running
+            // turn before the next provider request is built. The active prompt
+            // is always answered first because the first iteration is skipped.
+            if step > 0 {
+                if let Some(handoff) = queue_handoff.as_ref() {
+                    if let Some(steer) = handoff().await {
+                        let input = PromptInput {
+                            session_id: session_id.clone(),
+                            message_id: Some(steer.message_id.clone()),
+                            model: steer.model.clone(),
+                            agent: steer.agent.clone(),
+                            no_reply: false,
+                            system: None,
+                            variant: steer.variant.clone(),
+                            parts: steer.parts,
+                            tools: None,
+                        };
+                        match runner.create_user_message(&input, session).await {
+                            Ok(()) => {
+                                session.touch();
+                                Self::emit_session_update(update_hook.as_ref(), session);
+                                tracing::info!(session = %session_id, message = %steer.message_id, "Steered queued prompt into the active turn");
+                            }
+                            Err(error) => {
+                                tracing::error!(session = %session_id, message = %steer.message_id, %error, "Failed to steer queued prompt");
+                            }
+                        }
+                    }
+                }
             }
 
             let mut filtered_messages = Self::filter_compacted_messages(&session.messages);
@@ -1356,6 +1471,47 @@ impl SessionPrompt {
                     Self::finalize_incomplete_turn(session, "max-steps", &error);
                     Self::emit_session_update(update_hook.as_ref(), session);
                     break;
+                }
+            }
+
+            // BUG-079 step-boundary steering: before the next provider request,
+            // hand the next compatible queued prompt into the running turn. Skip
+            // the first step so the active prompt is always answered first;
+            // `step > 0` means a model step and/or tool batch has completed.
+            if step > 0 {
+                if let Some(handoff) = queue_handoff.as_ref() {
+                    if let Some(steer) = handoff().await {
+                        let input = PromptInput {
+                            session_id: session_id.clone(),
+                            message_id: Some(steer.message_id.clone()),
+                            model: steer.model.clone(),
+                            agent: steer.agent.clone(),
+                            no_reply: false,
+                            system: None,
+                            variant: steer.variant.clone(),
+                            parts: steer.parts,
+                            tools: None,
+                        };
+                        match runner.create_user_message(&input, session).await {
+                            Ok(()) => {
+                                session.touch();
+                                Self::emit_session_update(update_hook.as_ref(), session);
+                                tracing::info!(
+                                    session = %session_id,
+                                    message = %steer.message_id,
+                                    "Steered queued prompt into the active turn"
+                                );
+                            }
+                            Err(error) => {
+                                tracing::error!(
+                                    session = %session_id,
+                                    message = %steer.message_id,
+                                    %error,
+                                    "Failed to steer queued prompt into the active turn"
+                                );
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1505,7 +1661,7 @@ impl SessionPrompt {
                 assistant_metadata.insert("mode".to_string(), serde_json::json!(agent));
             }
             session.messages.push(SessionMessage {
-                id: assistant_message_id,
+                id: assistant_message_id.clone(),
                 session_id: session_id.clone(),
                 role: MessageRole::Assistant,
                 parts: Vec::new(),
@@ -1539,10 +1695,19 @@ impl SessionPrompt {
                 };
                 match event_result {
                     Ok(StreamEvent::TextDelta(text)) => {
+                        let mut offset = 0;
                         if let Some(assistant) = session.messages.get_mut(assistant_index) {
-                            Self::append_delta_part(assistant, false, &text);
+                            offset = Self::append_delta_part(assistant, false, &text);
                         }
                         session.touch();
+                        Self::emit_delta(
+                            update_hook.as_ref(),
+                            &session_id,
+                            &assistant_message_id,
+                            "text",
+                            offset,
+                            &text,
+                        );
                         Self::maybe_emit_session_update(
                             update_hook.as_ref(),
                             session,
@@ -1553,10 +1718,19 @@ impl SessionPrompt {
                     Ok(StreamEvent::TextStart) | Ok(StreamEvent::TextEnd) => {}
                     Ok(StreamEvent::ReasoningStart { .. }) => {}
                     Ok(StreamEvent::ReasoningDelta { text, .. }) => {
+                        let mut offset = 0;
                         if let Some(assistant) = session.messages.get_mut(assistant_index) {
-                            Self::append_delta_part(assistant, true, &text);
+                            offset = Self::append_delta_part(assistant, true, &text);
                         }
                         session.touch();
+                        Self::emit_delta(
+                            update_hook.as_ref(),
+                            &session_id,
+                            &assistant_message_id,
+                            "reasoning",
+                            offset,
+                            &text,
+                        );
                         Self::maybe_emit_session_update(
                             update_hook.as_ref(),
                             session,
@@ -1894,7 +2068,30 @@ impl SessionPrompt {
 
     fn emit_session_update(update_hook: Option<&SessionUpdateHook>, session: &Session) {
         if let Some(hook) = update_hook {
-            hook(session);
+            hook(SessionUpdate::Snapshot(Box::new(session.clone())));
+        }
+    }
+
+    /// Emit one incremental append for token-rate rendering.
+    fn emit_delta(
+        update_hook: Option<&SessionUpdateHook>,
+        session_id: &str,
+        message_id: &str,
+        field: &str,
+        offset: usize,
+        delta: &str,
+    ) {
+        if delta.is_empty() {
+            return;
+        }
+        if let Some(hook) = update_hook {
+            hook(SessionUpdate::Delta(SessionDelta {
+                session_id: session_id.to_string(),
+                message_id: message_id.to_string(),
+                field: field.to_string(),
+                offset,
+                delta: delta.to_string(),
+            }));
         }
     }
 
@@ -1911,20 +2108,24 @@ impl SessionPrompt {
         }
     }
 
-    fn append_delta_part(message: &mut SessionMessage, reasoning: bool, delta: &str) {
+    /// Append `delta` to the trailing part of the requested kind and return the
+    /// byte offset at which the append began (0 when a new part is created).
+    fn append_delta_part(message: &mut SessionMessage, reasoning: bool, delta: &str) -> usize {
         if delta.is_empty() {
-            return;
+            return 0;
         }
 
         for part in message.parts.iter_mut().rev() {
             match (&mut part.part_type, reasoning) {
                 (PartType::Reasoning { text }, true) => {
+                    let offset = text.len();
                     text.push_str(delta);
-                    return;
+                    return offset;
                 }
                 (PartType::Text { text, .. }, false) => {
+                    let offset = text.len();
                     text.push_str(delta);
-                    return;
+                    return offset;
                 }
                 _ => {}
             }
@@ -1946,6 +2147,7 @@ impl SessionPrompt {
             created_at: chrono::Utc::now(),
             message_id: None,
         });
+        0
     }
 
     fn mark_aborted(session: &mut Session) {
@@ -2465,6 +2667,21 @@ impl SessionPrompt {
                 PartType::Reasoning { text } => Some(ContentPart {
                     content_type: "reasoning".to_string(),
                     text: Some(text.clone()),
+                    image_url: None,
+                    tool_use: None,
+                    tool_result: None,
+                    cache_control: None,
+                    filename: None,
+                    media_type: None,
+                    provider_options: None,
+                }),
+                PartType::Compaction { summary } => Some(ContentPart {
+                    // The compaction summary replaces the dropped history, so it
+                    // must reach the model as normal assistant context. Dropping
+                    // it here would discard the only surviving trace of the prior
+                    // conversation.
+                    content_type: "text".to_string(),
+                    text: Some(summary.clone()),
                     image_url: None,
                     tool_use: None,
                     tool_result: None,
@@ -3330,6 +3547,20 @@ impl SessionPrompt {
 
         Some(summary)
     }
+}
+
+/// Compact a persisted session's history using the same heuristic that the
+/// proactive/reactive auto-compaction path uses inside the prompt loop.
+///
+/// This is the entry point for the manual `/compact` command: manual and
+/// automatic compaction must insert the same `Compaction` marker so the
+/// transcript shows an identical "compacted" block either way.
+///
+/// Returns the generated summary when compaction ran, or `None` when there is
+/// nothing older than the newest user prompt to compact (for example a single
+/// oversized paste, or an empty session).
+pub fn compact_session_history(session: &mut Session) -> Option<String> {
+    SessionPrompt::compact_history(session)
 }
 
 impl Default for SessionPrompt {
@@ -4590,6 +4821,77 @@ mod tests {
         }
     }
 
+    struct SteeringSequenceProvider {
+        model: ModelInfo,
+        calls: std::sync::atomic::AtomicUsize,
+        requests: Arc<StdMutex<Vec<Vec<String>>>>,
+    }
+
+    #[async_trait]
+    impl Provider for SteeringSequenceProvider {
+        fn id(&self) -> &str {
+            "mock"
+        }
+
+        fn name(&self) -> &str {
+            "Mock"
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![self.model.clone()]
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            if self.model.id == id {
+                Some(&self.model)
+            } else {
+                None
+            }
+        }
+
+        async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ProviderError> {
+            Err(ProviderError::InvalidRequest(
+                "chat() not used in this test".to_string(),
+            ))
+        }
+
+        async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            let texts: Vec<String> = request
+                .messages
+                .iter()
+                .map(|message| match &message.content {
+                    Content::Text(text) => text.clone(),
+                    _ => String::new(),
+                })
+                .collect();
+            self.requests.lock().unwrap().push(texts);
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let events = if call == 0 {
+                vec![
+                    StreamEvent::Start,
+                    StreamEvent::FinishStep {
+                        finish_reason: Some("tool-calls".to_string()),
+                        usage: StreamUsage::default(),
+                        provider_metadata: None,
+                    },
+                    StreamEvent::Done,
+                ]
+            } else {
+                vec![
+                    StreamEvent::Start,
+                    StreamEvent::TextDelta("done".to_string()),
+                    StreamEvent::FinishStep {
+                        finish_reason: Some("stop".to_string()),
+                        usage: StreamUsage::default(),
+                        provider_metadata: None,
+                    },
+                    StreamEvent::Done,
+                ]
+            };
+            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
+        }
+    }
+
     #[test]
     fn first_step_postprocessing_waits_for_tool_free_step() {
         assert!(!SessionPrompt::should_run_first_step_postprocessing(
@@ -5014,6 +5316,38 @@ mod tests {
         assert!(SessionPrompt::reactive_compact(&mut session).is_none());
     }
 
+    #[test]
+    fn compact_session_history_matches_auto_compaction() {
+        // The manual `/compact` entry point must produce the same compaction
+        // marker/logic as automatic compaction so the two paths cannot drift.
+        let mut session = Session::new("proj", ".");
+        let session_id = session.id.clone();
+        for i in 0..3 {
+            session
+                .messages
+                .push(SessionMessage::user(session_id.clone(), format!("old {i}")));
+            session
+                .messages
+                .push(SessionMessage::assistant(session_id.clone()));
+        }
+        session
+            .messages
+            .push(SessionMessage::user(session_id, "latest"));
+
+        let summary = compact_session_history(&mut session)
+            .expect("manual compaction should run on multi-turn history");
+        assert!(!summary.is_empty());
+        assert!(
+            session.messages.iter().any(|m| m
+                .parts
+                .iter()
+                .any(|p| matches!(p.part_type, PartType::Compaction { .. }))),
+            "manual compaction must insert a visible Compaction part"
+        );
+        let filtered = SessionPrompt::filter_compacted_messages(&session.messages);
+        assert!(collect_text(filtered.last().unwrap()).contains("latest"));
+    }
+
     fn collect_text(message: &SessionMessage) -> String {
         message
             .parts
@@ -5112,11 +5446,17 @@ mod tests {
 
         let snapshots = Arc::new(StdMutex::new(Vec::<Session>::new()));
         let snapshot_sink = snapshots.clone();
-        let hook: SessionUpdateHook = Arc::new(move |snapshot| {
-            snapshot_sink
+        let deltas = Arc::new(StdMutex::new(Vec::<(String, usize, String)>::new()));
+        let delta_sink = deltas.clone();
+        let hook: SessionUpdateHook = Arc::new(move |update| match update {
+            SessionUpdate::Snapshot(snapshot) => snapshot_sink
                 .lock()
                 .expect("snapshot lock should not poison")
-                .push(snapshot.clone());
+                .push(*snapshot),
+            SessionUpdate::Delta(delta) => delta_sink
+                .lock()
+                .expect("delta lock should not poison")
+                .push((delta.field, delta.offset, delta.delta)),
         });
 
         let input = PromptInput {
@@ -5166,6 +5506,17 @@ mod tests {
         );
         drop(snapshots_guard);
 
+        let deltas_guard = deltas.lock().expect("delta lock should not poison");
+        assert_eq!(
+            deltas_guard.as_slice(),
+            &[
+                ("text".to_string(), 0, "Hel".to_string()),
+                ("text".to_string(), 3, "lo".to_string()),
+            ],
+            "streamed text must surface as incremental deltas with byte offsets"
+        );
+        drop(deltas_guard);
+
         let final_text = session
             .messages
             .iter()
@@ -5174,6 +5525,100 @@ mod tests {
             .map(SessionMessage::get_text)
             .unwrap_or_default();
         assert_eq!(final_text, "Hello");
+    }
+
+    #[tokio::test]
+    async fn step_boundary_handoff_steers_queued_prompt_into_running_turn() {
+        let requests = Arc::new(StdMutex::new(Vec::<Vec<String>>::new()));
+        let provider = Arc::new(SteeringSequenceProvider {
+            model: ModelInfo {
+                id: "test-model".to_string(),
+                name: "Test Model".to_string(),
+                provider: "mock".to_string(),
+                context_window: 8192,
+                max_output_tokens: 1024,
+                supports_vision: false,
+                supports_tools: false,
+                cost_per_million_input: 0.0,
+                cost_per_million_output: 0.0,
+            },
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            requests: requests.clone(),
+        });
+        let prompt = SessionPrompt::default();
+        let mut session = Session::new("proj", ".");
+        session.set_title("Steering test");
+
+        let handed_off = Arc::new(StdMutex::new(false));
+        let handoff_flag = handed_off.clone();
+        let handoff: QueueHandoff = Arc::new(move || {
+            let flag = handoff_flag.clone();
+            Box::pin(async move {
+                let mut done = flag.lock().unwrap();
+                if *done {
+                    return None;
+                }
+                *done = true;
+                Some(SteerInput {
+                    message_id: "msg_steer".to_string(),
+                    parts: vec![PartInput::Text {
+                        text: "steered prompt".to_string(),
+                    }],
+                    model: Some(ModelRef {
+                        provider_id: "mock".to_string(),
+                        model_id: "test-model".to_string(),
+                    }),
+                    agent: None,
+                    variant: None,
+                })
+            })
+        });
+
+        let input = PromptInput {
+            session_id: session.id.clone(),
+            message_id: None,
+            model: Some(ModelRef {
+                provider_id: "mock".to_string(),
+                model_id: "test-model".to_string(),
+            }),
+            agent: None,
+            no_reply: false,
+            system: None,
+            variant: None,
+            parts: vec![PartInput::Text {
+                text: "active prompt".to_string(),
+            }],
+            tools: None,
+        };
+
+        prompt
+            .prompt_with_update_hook_and_handoff(
+                input,
+                &mut session,
+                provider,
+                None,
+                None,
+                Vec::new(),
+                AgentParams::default(),
+                None,
+                Some(handoff),
+            )
+            .await
+            .expect("steering prompt should succeed");
+
+        let requests = requests.lock().unwrap();
+        assert!(requests.len() >= 2, "expected at least two model steps");
+        assert!(
+            requests[1]
+                .iter()
+                .any(|text| text.contains("steered prompt")),
+            "the second model request must include the steered prompt: {:?}",
+            requests
+        );
+        drop(requests);
+
+        let steered = session.get_message("msg_steer").expect("steered message");
+        assert!(steered.get_text().contains("steered prompt"));
     }
 
     #[tokio::test]
