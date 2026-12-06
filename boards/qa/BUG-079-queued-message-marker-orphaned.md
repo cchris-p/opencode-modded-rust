@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/message-queuing.md"
-status: "doing"
+status: "qa"
 created: "2026-12-04"
 ---
 
@@ -293,3 +293,11 @@ queued message; it does not cover placement.
 - **Tests.** `opencode-session --lib` 193 passed (incl. steering test);
   `opencode-server --lib` 87 passed (incl. pop/abort no-orphan, steering pop/defer, cancel
   status, restart reconcile). `cargo fmt --check` clean; clippy no errors on both crates.
+## QA Handoff (2026-12-05)
+
+- PR `fix/BUG-079-queued-marker-ownership` open against `development`.
+- QA environment: the isolated worktree at `/home/matrillo/apps/opencode-modded-rust-bug079`
+  (the main checkout has unrelated in-progress work).
+- Focus: queue a prompt during a tool-calling turn and confirm it is steered in before the turn
+  ends; abort/restart must not leave `will be considered`; cancel the last waiting prompt while
+  a run is active and confirm status leaves `queued`.
