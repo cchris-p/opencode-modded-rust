@@ -4330,7 +4330,7 @@ async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: P
         .insert("agent".to_string(), serde_json::json!(&resolved.agent_name));
 
     let (update_tx, mut update_rx) =
-        tokio::sync::mpsc::unbounded_channel::<opencode_session::Session>();
+        tokio::sync::mpsc::unbounded_channel::<opencode_session::SessionUpdate>();
     let update_state = task_state.clone();
     let update_task = tokio::spawn(async move {
         // BUG-047: persist turn progress as it is produced, so a stalled,
@@ -4338,20 +4338,53 @@ async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: P
         // latest chunk. New messages persist immediately; in-flight content
         // (streamed text/reasoning, tool calls) persists on a short throttle.
         let mut last_fingerprint = (usize::MAX, usize::MAX, usize::MAX);
+        // Structural shape (message count, part count) tracked independently of
+        // the persistence fingerprint so a part boundary is broadcast exactly
+        // once instead of on every snapshot until the next persistence flush.
+        let mut last_structural = (usize::MAX, usize::MAX);
         let mut last_persist = tokio::time::Instant::now() - STREAM_PERSIST_INTERVAL;
-        while let Some(snapshot) = update_rx.recv().await {
+        while let Some(update) = update_rx.recv().await {
+            let snapshot = match update {
+                opencode_session::SessionUpdate::Snapshot(snapshot) => *snapshot,
+                opencode_session::SessionUpdate::Delta(delta) => {
+                    // Token-rate append: forward it to the TUI without touching
+                    // the full-session state or triggering a refetch. The TUI
+                    // appends it in place, matching vanilla's `message.part.delta`.
+                    update_state.broadcast(
+                        &serde_json::json!({
+                            "type": "message.part.delta",
+                            "sessionID": delta.session_id,
+                            "messageID": delta.message_id,
+                            "field": delta.field,
+                            "offset": delta.offset,
+                            "delta": delta.delta,
+                        })
+                        .to_string(),
+                    );
+                    continue;
+                }
+            };
             let snapshot_id = snapshot.id.clone();
             let fingerprint = session_content_fingerprint(&snapshot);
             let message_count_changed = fingerprint.0 != last_fingerprint.0;
+            let structural_changed = (fingerprint.0, fingerprint.1) != last_structural;
+            last_structural = (fingerprint.0, fingerprint.1);
             apply_session_snapshot(&update_state, &snapshot_id, snapshot).await;
-            update_state.broadcast(
-                &serde_json::json!({
-                    "type": "session.updated",
-                    "sessionID": snapshot_id,
-                    "source": "prompt.stream",
-                })
-                .to_string(),
-            );
+            // Only structural changes (new/removed messages or parts) need the
+            // TUI to refetch. A snapshot that merely grew existing text is
+            // covered by the `message.part.delta` events above, so broadcasting
+            // `session.updated` for it would restore the full-refetch storm that
+            // made streaming feel slow (BUG-027) for no benefit.
+            if structural_changed {
+                update_state.broadcast(
+                    &serde_json::json!({
+                        "type": "session.updated",
+                        "sessionID": snapshot_id,
+                        "source": "prompt.stream",
+                    })
+                    .to_string(),
+                );
+            }
             if message_count_changed
                 || (fingerprint != last_fingerprint
                     && last_persist.elapsed() >= STREAM_PERSIST_INTERVAL)
@@ -4362,8 +4395,8 @@ async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: P
             }
         }
     });
-    let update_hook: opencode_session::SessionUpdateHook = Arc::new(move |snapshot| {
-        let _ = update_tx.send(snapshot.clone());
+    let update_hook: opencode_session::SessionUpdateHook = Arc::new(move |update| {
+        let _ = update_tx.send(update);
     });
 
     let permission_state = task_state.clone();

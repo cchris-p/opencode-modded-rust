@@ -38,6 +38,14 @@ pub enum CustomEvent {
 pub enum StateChange {
     SessionCreated(String),
     SessionUpdated(String),
+    /// An incremental text/reasoning append for token-rate rendering.
+    PartDelta {
+        session_id: String,
+        message_id: String,
+        field: String,
+        offset: usize,
+        delta: String,
+    },
     SessionStatusBusy(String),
     SessionStatusIdle(String),
     SessionStatusRetrying {
