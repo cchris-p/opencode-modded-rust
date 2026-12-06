@@ -461,3 +461,11 @@ passed), existing abort tests pass; `cargo clippy` has no new errors.
   stop, only stale deltas were replayed to the view after the halt.
 - Delivery: PR #230 into `development` (three commits; BUG-057 commit also
   compile-checked standalone).
+- QA (PR #230 branch binary, mock provider):
+  `scripts/qa/ort-qa.sh interrupt` PASS (reasoning_stream, reasoning_quiet:
+  abort stopped generation, session idle with terminal record) and
+  `scripts/qa/ort-qa.sh tui-interrupt` PASS (`Esc Esc` stopped generation via
+  the TUI). The specific post-halt append is covered by the
+  `part_delta_ignored_after_message_finished` unit test; the live `ort` visual
+  check is the remaining owner step.
+- CI on PR #230: clippy, check, test, fmt, native all green.
