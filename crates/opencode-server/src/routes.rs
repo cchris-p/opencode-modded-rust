@@ -3370,6 +3370,7 @@ async fn drain_session_queue(state: Arc<ServerState>, session_id: String) {
             state.clone(),
             session_id.clone(),
             pending,
+            run_cancel.clone(),
         ))
         .catch_unwind();
         let mut run = Box::pin(run);
@@ -4653,7 +4654,12 @@ fn agent_mention_names(directory: &str) -> (Vec<String>, Vec<String>) {
     (subagents, non_subagents)
 }
 
-async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: PendingPrompt) {
+async fn run_prompt_turn(
+    state: Arc<ServerState>,
+    session_id: String,
+    pending: PendingPrompt,
+    run_cancel: opencode_tool::CancellationToken,
+) {
     set_session_run_status(&state, &session_id, SessionRunStatus::Busy).await;
 
     let task_state = state.clone();
@@ -4725,6 +4731,13 @@ async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: P
     let (update_tx, mut update_rx) =
         tokio::sync::mpsc::unbounded_channel::<opencode_session::SessionUpdate>();
     let update_state = task_state.clone();
+    // When abort fires, `drain_session_queue` drops this run future to satisfy
+    // the hard-cancel guarantee (BUG-043), which detaches this update task. Any
+    // deltas still buffered in the channel were produced before the interrupt;
+    // forwarding them would append "thinking" to the transcript after the session
+    // already reported halted. Gate on the run token so a cancelled run stops
+    // emitting streaming appends (vanilla interrupt parity).
+    let update_cancel = run_cancel.clone();
     let update_task = tokio::spawn(async move {
         // BUG-047: persist turn progress as it is produced, so a stalled,
         // aborted, or exited run keeps its progress and can be resumed from the
@@ -4740,6 +4753,11 @@ async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: P
             let snapshot = match update {
                 opencode_session::SessionUpdate::Snapshot(snapshot) => *snapshot,
                 opencode_session::SessionUpdate::Delta(delta) => {
+                    if update_cancel.is_cancelled() {
+                        // The turn was aborted; drop the pre-interrupt backlog
+                        // instead of appending it to a halted session.
+                        continue;
+                    }
                     // Token-rate append: forward it to the TUI without touching
                     // the full-session state or triggering a refetch. The TUI
                     // appends it in place, matching vanilla's `message.part.delta`.
