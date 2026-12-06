@@ -918,16 +918,35 @@ async fn clear_session_revert(
 async fn start_compaction(
     State(state): State<Arc<ServerState>>,
     Path(id): Path<String>,
-) -> Result<Json<SessionInfo>> {
-    let mut sessions = state.sessions.lock().await;
-    let session = sessions
-        .get_mut(&id)
-        .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
-    session.start_compacting();
-    let info = session_to_info(session);
-    drop(sessions);
+) -> Result<Json<serde_json::Value>> {
+    // Manual `/compact` must run the exact same compaction the prompt loop uses
+    // for proactive/reactive auto-compaction. Previously this only flipped the
+    // session status to `compacting` and never compacted anything, while the TUI
+    // called a different (non-existent) route, so the command looked broken.
+    let summary = {
+        let mut sessions = state.sessions.lock().await;
+        let session = sessions
+            .get_mut(&id)
+            .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
+        opencode_session::prompt::compact_session_history(session)
+    };
+
+    let compacted = summary.is_some();
+    state.broadcast(
+        &serde_json::json!({
+            "type": "session.updated",
+            "sessionID": id,
+            "source": "session.compacted",
+        })
+        .to_string(),
+    );
     persist_sessions_if_enabled(&state).await;
-    Ok(Json(info))
+
+    Ok(Json(serde_json::json!({
+        "success": compacted,
+        "compacted": compacted,
+        "summary": summary,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1043,6 +1062,9 @@ fn part_to_info(part: &opencode_session::MessagePart) -> PartInfo {
         text: match &part.part_type {
             opencode_session::PartType::Text { text, .. } => Some(text.clone()),
             opencode_session::PartType::Reasoning { text } => Some(text.clone()),
+            // Surface the compaction summary so the transcript renders a visible
+            // "compacted" block for both manual and automatic compaction.
+            opencode_session::PartType::Compaction { summary } => Some(summary.clone()),
             _ => None,
         },
         file: if let opencode_session::PartType::File {
@@ -1227,6 +1249,19 @@ fn session_parts_to_provider_content(
                 media_type: None,
                 provider_options: None,
             }),
+            opencode_session::PartType::Compaction { summary } => {
+                Some(opencode_provider::ContentPart {
+                    content_type: "text".to_string(),
+                    text: Some(summary.clone()),
+                    image_url: None,
+                    tool_use: None,
+                    tool_result: None,
+                    cache_control: None,
+                    filename: None,
+                    media_type: None,
+                    provider_options: None,
+                })
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -3370,6 +3405,7 @@ async fn drain_session_queue(state: Arc<ServerState>, session_id: String) {
             state.clone(),
             session_id.clone(),
             pending,
+            run_cancel.clone(),
         ))
         .catch_unwind();
         let mut run = Box::pin(run);
@@ -4653,7 +4689,12 @@ fn agent_mention_names(directory: &str) -> (Vec<String>, Vec<String>) {
     (subagents, non_subagents)
 }
 
-async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: PendingPrompt) {
+async fn run_prompt_turn(
+    state: Arc<ServerState>,
+    session_id: String,
+    pending: PendingPrompt,
+    run_cancel: opencode_tool::CancellationToken,
+) {
     set_session_run_status(&state, &session_id, SessionRunStatus::Busy).await;
 
     let task_state = state.clone();
@@ -4725,6 +4766,13 @@ async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: P
     let (update_tx, mut update_rx) =
         tokio::sync::mpsc::unbounded_channel::<opencode_session::SessionUpdate>();
     let update_state = task_state.clone();
+    // When abort fires, `drain_session_queue` drops this run future to satisfy
+    // the hard-cancel guarantee (BUG-043), which detaches this update task. Any
+    // deltas still buffered in the channel were produced before the interrupt;
+    // forwarding them would append "thinking" to the transcript after the session
+    // already reported halted. Gate on the run token so a cancelled run stops
+    // emitting streaming appends (vanilla interrupt parity).
+    let update_cancel = run_cancel.clone();
     let update_task = tokio::spawn(async move {
         // BUG-047: persist turn progress as it is produced, so a stalled,
         // aborted, or exited run keeps its progress and can be resumed from the
@@ -4740,6 +4788,11 @@ async fn run_prompt_turn(state: Arc<ServerState>, session_id: String, pending: P
             let snapshot = match update {
                 opencode_session::SessionUpdate::Snapshot(snapshot) => *snapshot,
                 opencode_session::SessionUpdate::Delta(delta) => {
+                    if update_cancel.is_cancelled() {
+                        // The turn was aborted; drop the pre-interrupt backlog
+                        // instead of appending it to a halted session.
+                        continue;
+                    }
                     // Token-rate append: forward it to the TUI without touching
                     // the full-session state or triggering a refetch. The TUI
                     // appends it in place, matching vanilla's `message.part.delta`.

@@ -2930,10 +2930,14 @@ impl App {
             return;
         };
         match client.compact_session(&session_id) {
-            Ok(_) => {
+            Ok(response) => {
                 let _ = self.sync_session_from_server(&session_id);
-                self.alert_dialog
-                    .set_message("Session compacted successfully.");
+                let message = if response.compacted {
+                    "Session compacted successfully.".to_string()
+                } else {
+                    "Nothing to compact: no history older than the latest prompt.".to_string()
+                };
+                self.alert_dialog.set_message(&message);
                 self.alert_dialog.open();
             }
             Err(err) => {
@@ -5458,6 +5462,13 @@ fn format_transcript_part(
         }
         ContextMessagePart::File { path, .. } => format!("**File:** `{}`\n\n", path),
         ContextMessagePart::Image { url } => format!("**Image:** {}\n\n", url),
+        ContextMessagePart::Compaction { summary } => {
+            if summary.trim().is_empty() {
+                "_Session compacted._\n\n".to_string()
+            } else {
+                format!("_Session compacted._\n\n{}\n\n", summary)
+            }
+        }
         ContextMessagePart::ToolCall {
             id,
             name,
@@ -5623,6 +5634,11 @@ fn map_api_revert(revert: &SessionRevertInfo) -> RevertInfo {
 }
 
 fn map_api_message_part(part: &crate::api::MessagePart) -> Option<ContextMessagePart> {
+    if part.part_type == "compaction" {
+        let summary = part.text.clone().unwrap_or_default();
+        return Some(ContextMessagePart::Compaction { summary });
+    }
+
     if let Some(text) = &part.text {
         if part.ignored == Some(true) {
             return None;
@@ -5685,6 +5701,9 @@ fn message_part_text(part: &ContextMessagePart) -> String {
         }
         ContextMessagePart::File { path, .. } => format!("[file] {}", path),
         ContextMessagePart::Image { url } => format!("[image] {}", url),
+        ContextMessagePart::Compaction { summary } => {
+            format!("[compacted] {}", summary)
+        }
     }
 }
 
@@ -5697,6 +5716,7 @@ fn infer_task_kind_from_message(message: &Message) -> TaskKind {
         ContextMessagePart::Text { .. } | ContextMessagePart::Reasoning { .. } => {
             TaskKind::LlmResponse
         }
+        ContextMessagePart::Compaction { .. } => TaskKind::LlmResponse,
         ContextMessagePart::ToolCall { name, .. } => task_kind_from_tool_name(name),
         ContextMessagePart::ToolResult { id, .. } => message
             .parts

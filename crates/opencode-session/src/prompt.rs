@@ -2675,6 +2675,21 @@ impl SessionPrompt {
                     media_type: None,
                     provider_options: None,
                 }),
+                PartType::Compaction { summary } => Some(ContentPart {
+                    // The compaction summary replaces the dropped history, so it
+                    // must reach the model as normal assistant context. Dropping
+                    // it here would discard the only surviving trace of the prior
+                    // conversation.
+                    content_type: "text".to_string(),
+                    text: Some(summary.clone()),
+                    image_url: None,
+                    tool_use: None,
+                    tool_result: None,
+                    cache_control: None,
+                    filename: None,
+                    media_type: None,
+                    provider_options: None,
+                }),
                 PartType::File {
                     url,
                     filename,
@@ -3532,6 +3547,20 @@ impl SessionPrompt {
 
         Some(summary)
     }
+}
+
+/// Compact a persisted session's history using the same heuristic that the
+/// proactive/reactive auto-compaction path uses inside the prompt loop.
+///
+/// This is the entry point for the manual `/compact` command: manual and
+/// automatic compaction must insert the same `Compaction` marker so the
+/// transcript shows an identical "compacted" block either way.
+///
+/// Returns the generated summary when compaction ran, or `None` when there is
+/// nothing older than the newest user prompt to compact (for example a single
+/// oversized paste, or an empty session).
+pub fn compact_session_history(session: &mut Session) -> Option<String> {
+    SessionPrompt::compact_history(session)
 }
 
 impl Default for SessionPrompt {
@@ -5285,6 +5314,38 @@ mod tests {
             .push(SessionMessage::user(session_id, "single oversized prompt"));
 
         assert!(SessionPrompt::reactive_compact(&mut session).is_none());
+    }
+
+    #[test]
+    fn compact_session_history_matches_auto_compaction() {
+        // The manual `/compact` entry point must produce the same compaction
+        // marker/logic as automatic compaction so the two paths cannot drift.
+        let mut session = Session::new("proj", ".");
+        let session_id = session.id.clone();
+        for i in 0..3 {
+            session
+                .messages
+                .push(SessionMessage::user(session_id.clone(), format!("old {i}")));
+            session
+                .messages
+                .push(SessionMessage::assistant(session_id.clone()));
+        }
+        session
+            .messages
+            .push(SessionMessage::user(session_id, "latest"));
+
+        let summary = compact_session_history(&mut session)
+            .expect("manual compaction should run on multi-turn history");
+        assert!(!summary.is_empty());
+        assert!(
+            session.messages.iter().any(|m| m
+                .parts
+                .iter()
+                .any(|p| matches!(p.part_type, PartType::Compaction { .. }))),
+            "manual compaction must insert a visible Compaction part"
+        );
+        let filtered = SessionPrompt::filter_compacted_messages(&session.messages);
+        assert!(collect_text(filtered.last().unwrap()).contains("latest"));
     }
 
     fn collect_text(message: &SessionMessage) -> String {

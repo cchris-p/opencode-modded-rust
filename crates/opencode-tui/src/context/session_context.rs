@@ -86,6 +86,12 @@ pub enum MessagePart {
         result: String,
         is_error: bool,
     },
+    /// A compaction marker inserted by manual `/compact` or automatic
+    /// (proactive/reactive) compaction. Carries the summary that replaced the
+    /// dropped history so the transcript can show that compaction happened.
+    Compaction {
+        summary: String,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -253,6 +259,13 @@ impl SessionContext {
     /// text is never duplicated. Returns `false` when the local view cannot be
     /// reconciled from this delta alone (unknown message, or a gap), which asks
     /// the caller to refetch the session.
+    ///
+    /// A message that already carries a terminal record (`finish`/`error`, for
+    /// example an aborted turn) is immutable: the server may still have buffered
+    /// deltas from the cancelled run in its event queue, and appending them here
+    /// would make "thinking" continue after the UI reported the session halted
+    /// (vanilla interrupt parity). Such a delta is treated as handled so the
+    /// caller does not refetch for output that can never be applied.
     pub fn append_part_delta(
         &mut self,
         session_id: &str,
@@ -267,6 +280,9 @@ impl SessionContext {
         let Some(message) = messages.iter_mut().find(|m| m.id == message_id) else {
             return false;
         };
+        if message.finish.is_some() || message.error.is_some() {
+            return true;
+        }
         let reasoning = field == "reasoning";
         let existing = message.parts.iter_mut().rev().find(|part| match part {
             MessagePart::Reasoning { .. } => reasoning,
@@ -464,6 +480,29 @@ mod tests {
         assert!(ctx.append_part_delta("s", "a1", "reasoning", 0, "think"));
         match &ctx.messages["s"][0].parts[0] {
             MessagePart::Reasoning { text } => assert_eq!(text, "think"),
+            other => panic!("unexpected part: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn part_delta_ignored_after_message_finished() {
+        // A late delta from a cancelled run must not append after the turn was
+        // finalized (interrupt parity): the UI has already reported it halted.
+        let mut ctx = SessionContext::new();
+        let mut msg = streaming_message("a1");
+        msg.parts = vec![MessagePart::Reasoning {
+            text: "already thought".to_string(),
+        }];
+        msg.finish = Some("aborted".to_string());
+        msg.error = Some("aborted".to_string());
+        ctx.set_messages("s", vec![msg]);
+
+        assert!(
+            ctx.append_part_delta("s", "a1", "reasoning", 14, " more"),
+            "a delta for a finished message is handled as a no-op"
+        );
+        match &ctx.messages["s"][0].parts[0] {
+            MessagePart::Reasoning { text } => assert_eq!(text, "already thought"),
             other => panic!("unexpected part: {other:?}"),
         }
     }
