@@ -116,6 +116,8 @@ freeze by coalescing the TUI's refetch cadence rather than by streaming deltas:
   - Verification: workspace `cargo check` clean; clippy reports no new hard errors (boxing the
     snapshot avoided `large_enum_variant`); `opencode-session` 192, `opencode-server` 82, and
     `opencode-tui` 273 lib tests pass, including new delta tests.
+- 2026-12-06: Opened PR #229 (base `development`); card left in `qa` for live verification of the
+  streaming feel (`ort-build && ort`, long answer, compare against vanilla).
 - Status: implementation complete on the PR branch; card left for QA verification of the live feel.
 
 ## Notes
