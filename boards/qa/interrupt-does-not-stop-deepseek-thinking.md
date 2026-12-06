@@ -459,3 +459,5 @@ passed), existing abort tests pass; `cargo clippy` has no new errors.
 - Regression source: `BUG-087` (incremental `message.part.delta` streaming).
 - Not the same as `BUG-064` (detached process escaping); here generation does
   stop, only stale deltas were replayed to the view after the halt.
+- Delivery: PR #230 into `development` (three commits; BUG-057 commit also
+  compile-checked standalone).

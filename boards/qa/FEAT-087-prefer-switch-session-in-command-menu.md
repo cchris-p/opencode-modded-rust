@@ -46,3 +46,8 @@ to the slash menu (`/session…` → `/sessions`, which is the Switch Session co
   `SwitchSession`.
 - `cargo test -p opencode-tui typing_session_prefix_puts_switch_session_first` passes.
 - `cargo test -p opencode-tui` (274 tests) passes; `cargo fmt --all` clean.
+
+## Delivery
+
+- Landed via PR #230 into `development` (rebased cleanly on merged BUG-087).
+  Live `ort` confirmation of the ordering is the remaining QA step.

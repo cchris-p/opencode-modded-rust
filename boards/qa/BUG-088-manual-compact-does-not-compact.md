@@ -93,6 +93,12 @@ compaction and the TUI/server part converters each dropped the compaction marker
   the same calls against a rebuilt binary (requires the native scopemux artifacts,
   which are not present on this host) is the remaining end-to-end check.
 
+## Delivery
+
+- Landed via PR #230 into `development` (rebased cleanly on merged BUG-087).
+- Internal suite green on the PR tree; the end-to-end `/compaction` + rendered
+  block check on a rebuilt native binary remains the QA confirmation.
+
 ## Remaining / follow-ups
 
 - Rebuild with native artifacts (`ort-build`) and confirm `POST /session/{id}/compaction`
