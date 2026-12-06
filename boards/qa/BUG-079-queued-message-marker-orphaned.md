@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/message-queuing.md"
-status: "todo"
+status: "qa"
 created: "2026-12-04"
 ---
 
@@ -268,3 +268,36 @@ queued message; it does not cover placement.
   `ad347e4`.
 - 2026-12-05: added "Queue ingestion timing" from a live report; binding invariant 14 added to
   `invariants/message-queuing.md`. No product code changed; card stays `todo`.
+## Implementation (2026-12-05)
+
+- **Marker ownership (fix-plan 1/2).** The drain now clears `queued_pending` atomically at the
+  pop from the waiting queue, while holding the queue lock (`drain_session_queue`). The marker
+  therefore means exactly "waiting in queue"; the active turn never owns a marked message, so
+  abort/panic/timeout/early-return cannot orphan it. `finalize_run_without_terminal` is
+  unchanged because there is no marker left to clear.
+- **Startup reconciliation (fix-plan 3).** `server::reconcile_queued_markers` clears every
+  persisted `queued_pending` at load (the volatile queue is empty after restart) and records
+  `queue_reconciled = "unstarted"`; it never deletes or auto-runs the turn.
+- **Status accuracy (fix-plan 4).** `cancel_queued_prompt` recomputes status after removing a
+  waiting prompt: `Busy` when a run is active with an empty queue, `Idle` otherwise, or
+  `Queued { position, depth }` while items wait.
+- **Debug invariant (fix-plan 5).** `debug_assert_queue_invariant` asserts every
+  `queued_pending` marker has a queue entry, called on accept, drain pop, cancel, and steer.
+- **Step-boundary steering (fix-plan 8 / chosen behavior).** `opencode-session` gained
+  `SteerInput` + `QueueHandoff` and a `prompt_with_update_hook_and_handoff` entry point. At the
+  start of each step after the first, the runner asks the server for the next compatible
+  queued prompt; the server pops it FIFO, resolves mentions, clears its marker, and the runner
+  appends it as a user message and continues the same run. Incompatible model/agent/variant
+  prompts are deferred to the next turn. A regression test proves the second model request
+  contains the steered prompt.
+- **Tests.** `opencode-session --lib` 193 passed (incl. steering test);
+  `opencode-server --lib` 87 passed (incl. pop/abort no-orphan, steering pop/defer, cancel
+  status, restart reconcile). `cargo fmt --check` clean; clippy no errors on both crates.
+## QA Handoff (2026-12-05)
+
+- PR `fix/BUG-079-queued-marker-ownership` open against `development`.
+- QA environment: the isolated worktree at `/home/matrillo/apps/opencode-modded-rust-bug079`
+  (the main checkout has unrelated in-progress work).
+- Focus: queue a prompt during a tool-calling turn and confirm it is steered in before the turn
+  ends; abort/restart must not leave `will be considered`; cancel the last waiting prompt while
+  a run is active and confirm status leaves `queued`.
