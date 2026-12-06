@@ -395,6 +395,10 @@ pub struct ShareResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompactResponse {
     pub success: bool,
+    #[serde(default)]
+    pub compacted: bool,
+    #[serde(default)]
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1150,7 +1154,7 @@ impl ApiClient {
     }
 
     pub fn compact_session(&self, session_id: &str) -> anyhow::Result<CompactResponse> {
-        let url = format!("{}/session/{}/compact", self.base_url, session_id);
+        let url = format!("{}/session/{}/compaction", self.base_url, session_id);
         let response = self.client.post(&url).send()?;
         if !response.status().is_success() {
             let status = response.status();

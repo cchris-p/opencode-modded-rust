@@ -86,6 +86,12 @@ pub enum MessagePart {
         result: String,
         is_error: bool,
     },
+    /// A compaction marker inserted by manual `/compact` or automatic
+    /// (proactive/reactive) compaction. Carries the summary that replaced the
+    /// dropped history so the transcript can show that compaction happened.
+    Compaction {
+        summary: String,
+    },
 }
 
 #[derive(Clone, Debug, Default)]

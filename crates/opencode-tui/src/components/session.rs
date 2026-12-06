@@ -1286,6 +1286,10 @@ fn hash_message_len_fields(msg: &Message, h: &mut DefaultHasher) {
                 result.len().hash(h);
                 is_error.hash(h);
             }
+            MessagePart::Compaction { summary } => {
+                6u8.hash(h);
+                summary.len().hash(h);
+            }
         }
     }
     msg.completed_at.is_some().hash(h);
@@ -1344,6 +1348,10 @@ fn hash_message_full_content(msg: &Message, h: &mut DefaultHasher) {
                 id.hash(h);
                 result.hash(h);
                 is_error.hash(h);
+            }
+            MessagePart::Compaction { summary } => {
+                6u8.hash(h);
+                summary.hash(h);
             }
         }
     }
@@ -1801,6 +1809,60 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                                     ctx.content_width,
                                 ),
                             );
+                        }
+                        MessagePart::Compaction { summary } => {
+                            // Render a distinct "Session compacted" block so a
+                            // manual `/compact` and automatic compaction look the
+                            // same and the user can see history was replaced.
+                            if prev_was_text || prev_was_tool {
+                                append_message_lines(
+                                    &mut lines,
+                                    &mut line_to_message,
+                                    &msg.id,
+                                    vec![Line::from("")],
+                                );
+                            }
+                            let header = Line::from(vec![
+                                Span::styled("▸ ", Style::default().fg(assistant_marker)),
+                                Span::styled(
+                                    "Session compacted",
+                                    Style::default()
+                                        .fg(ctx.theme.info)
+                                        .add_modifier(Modifier::BOLD),
+                                ),
+                            ]);
+                            append_message_lines(
+                                &mut lines,
+                                &mut line_to_message,
+                                &msg.id,
+                                paint_block_lines(
+                                    vec![header],
+                                    message_bg,
+                                    message_border,
+                                    ctx.content_width,
+                                ),
+                            );
+                            if !summary.trim().is_empty() {
+                                let rendered = super::session_text::render_text_part_with_code(
+                                    summary,
+                                    ctx.theme,
+                                    assistant_marker,
+                                );
+                                code_blocks.extend(rendered.code_blocks);
+                                append_message_lines(
+                                    &mut lines,
+                                    &mut line_to_message,
+                                    &msg.id,
+                                    paint_block_lines(
+                                        rendered.lines,
+                                        message_bg,
+                                        message_border,
+                                        ctx.content_width,
+                                    ),
+                                );
+                            }
+                            prev_was_text = true;
+                            prev_was_tool = false;
                         }
                     }
                     part_idx += 1;

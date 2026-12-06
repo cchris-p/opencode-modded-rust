@@ -918,16 +918,35 @@ async fn clear_session_revert(
 async fn start_compaction(
     State(state): State<Arc<ServerState>>,
     Path(id): Path<String>,
-) -> Result<Json<SessionInfo>> {
-    let mut sessions = state.sessions.lock().await;
-    let session = sessions
-        .get_mut(&id)
-        .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
-    session.start_compacting();
-    let info = session_to_info(session);
-    drop(sessions);
+) -> Result<Json<serde_json::Value>> {
+    // Manual `/compact` must run the exact same compaction the prompt loop uses
+    // for proactive/reactive auto-compaction. Previously this only flipped the
+    // session status to `compacting` and never compacted anything, while the TUI
+    // called a different (non-existent) route, so the command looked broken.
+    let summary = {
+        let mut sessions = state.sessions.lock().await;
+        let session = sessions
+            .get_mut(&id)
+            .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
+        opencode_session::prompt::compact_session_history(session)
+    };
+
+    let compacted = summary.is_some();
+    state.broadcast(
+        &serde_json::json!({
+            "type": "session.updated",
+            "sessionID": id,
+            "source": "session.compacted",
+        })
+        .to_string(),
+    );
     persist_sessions_if_enabled(&state).await;
-    Ok(Json(info))
+
+    Ok(Json(serde_json::json!({
+        "success": compacted,
+        "compacted": compacted,
+        "summary": summary,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1043,6 +1062,9 @@ fn part_to_info(part: &opencode_session::MessagePart) -> PartInfo {
         text: match &part.part_type {
             opencode_session::PartType::Text { text, .. } => Some(text.clone()),
             opencode_session::PartType::Reasoning { text } => Some(text.clone()),
+            // Surface the compaction summary so the transcript renders a visible
+            // "compacted" block for both manual and automatic compaction.
+            opencode_session::PartType::Compaction { summary } => Some(summary.clone()),
             _ => None,
         },
         file: if let opencode_session::PartType::File {
@@ -1227,6 +1249,19 @@ fn session_parts_to_provider_content(
                 media_type: None,
                 provider_options: None,
             }),
+            opencode_session::PartType::Compaction { summary } => {
+                Some(opencode_provider::ContentPart {
+                    content_type: "text".to_string(),
+                    text: Some(summary.clone()),
+                    image_url: None,
+                    tool_use: None,
+                    tool_result: None,
+                    cache_control: None,
+                    filename: None,
+                    media_type: None,
+                    provider_options: None,
+                })
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
