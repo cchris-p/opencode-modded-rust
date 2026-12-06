@@ -301,3 +301,11 @@ queued message; it does not cover placement.
 - Focus: queue a prompt during a tool-calling turn and confirm it is steered in before the turn
   ends; abort/restart must not leave `will be considered`; cancel the last waiting prompt while
   a run is active and confirm status leaves `queued`.
+
+## Merge (2026-12-06)
+
+- PR #228 merged into `development` as `166fbfa`; the task branch was cleaned up.
+- Remaining gate: owner QA. Card stays in `qa` until a QA report is recorded or the owner
+  explicitly completes it.
+- Next agent: run `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-session --lib` and
+  `-p opencode-server --lib`; do not promote to `done` without QA.
