@@ -166,6 +166,29 @@ pub enum SessionUpdate {
 
 pub type SessionUpdateHook = Arc<dyn Fn(SessionUpdate) + Send + Sync + 'static>;
 
+/// One queued prompt handed to the running turn at a step boundary (BUG-079
+/// step-boundary steering). The server owns queue membership and only returns
+/// a prompt compatible with the active run.
+#[derive(Debug, Clone)]
+pub struct SteerInput {
+    pub message_id: String,
+    pub parts: Vec<PartInput>,
+    pub model: Option<ModelRef>,
+    pub agent: Option<String>,
+    pub variant: Option<String>,
+}
+
+/// Async callback the server supplies so the runner can pull the next
+/// compatible queued prompt at a step boundary. `None` means no prompt is
+/// ready (or none is compatible) and the turn continues normally.
+pub type QueueHandoff = Arc<
+    dyn Fn() -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<SteerInput>> + Send + 'static>,
+        > + Send
+        + Sync
+        + 'static,
+>;
+
 pub struct SessionPrompt {
     state: Arc<Mutex<HashMap<String, PromptState>>>,
     session_state: Arc<RwLock<SessionStateManager>>,
@@ -1079,6 +1102,32 @@ impl SessionPrompt {
         agent_params: AgentParams,
         update_hook: Option<SessionUpdateHook>,
     ) -> anyhow::Result<()> {
+        self.prompt_with_update_hook_and_handoff(
+            input,
+            session,
+            provider,
+            system_prompt,
+            dynamic_context,
+            tools,
+            agent_params,
+            update_hook,
+            None,
+        )
+        .await
+    }
+
+    pub async fn prompt_with_update_hook_and_handoff(
+        &self,
+        input: PromptInput,
+        session: &mut Session,
+        provider: Arc<dyn Provider>,
+        system_prompt: Option<String>,
+        dynamic_context: Option<String>,
+        tools: Vec<ToolDefinition>,
+        agent_params: AgentParams,
+        update_hook: Option<SessionUpdateHook>,
+        queue_handoff: Option<QueueHandoff>,
+    ) -> anyhow::Result<()> {
         self.assert_not_busy(&input.session_id).await?;
 
         let cancel_token = self.start(&input.session_id).await;
@@ -1114,6 +1163,7 @@ impl SessionPrompt {
             .unwrap_or_else(|| "anthropic".to_string());
 
         let result = Self::loop_inner(
+            self,
             session_id.clone(),
             token,
             provider,
@@ -1139,6 +1189,7 @@ impl SessionPrompt {
             self.session_inspect_callback.clone(),
             self.lsp_registry.clone(),
             update_hook,
+            queue_handoff,
         )
         .await;
 
@@ -1213,6 +1264,7 @@ impl SessionPrompt {
         }
 
         let result = Self::loop_inner(
+            self,
             session_id.clone(),
             token,
             provider,
@@ -1238,6 +1290,7 @@ impl SessionPrompt {
             self.session_inspect_callback.clone(),
             self.lsp_registry.clone(),
             None,
+            None,
         )
         .await;
 
@@ -1252,6 +1305,7 @@ impl SessionPrompt {
     }
 
     async fn loop_inner(
+        runner: &Self,
         session_id: String,
         token: CancellationToken,
         provider: Arc<dyn Provider>,
@@ -1277,6 +1331,7 @@ impl SessionPrompt {
         session_inspect_callback: Option<opencode_tool::SessionInspectCallback>,
         lsp_registry: Option<Arc<opencode_lsp::LspClientRegistry>>,
         update_hook: Option<SessionUpdateHook>,
+        queue_handoff: Option<QueueHandoff>,
     ) -> anyhow::Result<()> {
         let mut step = 0u32;
         let provider_type = ProviderType::from_provider_id(&provider_id);
@@ -1322,6 +1377,38 @@ impl SessionPrompt {
             if token.is_cancelled() {
                 tracing::info!("Prompt loop cancelled for session {}", session_id);
                 break;
+            }
+
+            // BUG-079 step-boundary steering: at the start of every step after
+            // the first, hand the next compatible queued prompt into the running
+            // turn before the next provider request is built. The active prompt
+            // is always answered first because the first iteration is skipped.
+            if step > 0 {
+                if let Some(handoff) = queue_handoff.as_ref() {
+                    if let Some(steer) = handoff().await {
+                        let input = PromptInput {
+                            session_id: session_id.clone(),
+                            message_id: Some(steer.message_id.clone()),
+                            model: steer.model.clone(),
+                            agent: steer.agent.clone(),
+                            no_reply: false,
+                            system: None,
+                            variant: steer.variant.clone(),
+                            parts: steer.parts,
+                            tools: None,
+                        };
+                        match runner.create_user_message(&input, session).await {
+                            Ok(()) => {
+                                session.touch();
+                                Self::emit_session_update(update_hook.as_ref(), session);
+                                tracing::info!(session = %session_id, message = %steer.message_id, "Steered queued prompt into the active turn");
+                            }
+                            Err(error) => {
+                                tracing::error!(session = %session_id, message = %steer.message_id, %error, "Failed to steer queued prompt");
+                            }
+                        }
+                    }
+                }
             }
 
             let mut filtered_messages = Self::filter_compacted_messages(&session.messages);
@@ -1384,6 +1471,47 @@ impl SessionPrompt {
                     Self::finalize_incomplete_turn(session, "max-steps", &error);
                     Self::emit_session_update(update_hook.as_ref(), session);
                     break;
+                }
+            }
+
+            // BUG-079 step-boundary steering: before the next provider request,
+            // hand the next compatible queued prompt into the running turn. Skip
+            // the first step so the active prompt is always answered first;
+            // `step > 0` means a model step and/or tool batch has completed.
+            if step > 0 {
+                if let Some(handoff) = queue_handoff.as_ref() {
+                    if let Some(steer) = handoff().await {
+                        let input = PromptInput {
+                            session_id: session_id.clone(),
+                            message_id: Some(steer.message_id.clone()),
+                            model: steer.model.clone(),
+                            agent: steer.agent.clone(),
+                            no_reply: false,
+                            system: None,
+                            variant: steer.variant.clone(),
+                            parts: steer.parts,
+                            tools: None,
+                        };
+                        match runner.create_user_message(&input, session).await {
+                            Ok(()) => {
+                                session.touch();
+                                Self::emit_session_update(update_hook.as_ref(), session);
+                                tracing::info!(
+                                    session = %session_id,
+                                    message = %steer.message_id,
+                                    "Steered queued prompt into the active turn"
+                                );
+                            }
+                            Err(error) => {
+                                tracing::error!(
+                                    session = %session_id,
+                                    message = %steer.message_id,
+                                    %error,
+                                    "Failed to steer queued prompt into the active turn"
+                                );
+                            }
+                        }
+                    }
                 }
             }
 
@@ -4664,6 +4792,77 @@ mod tests {
         }
     }
 
+    struct SteeringSequenceProvider {
+        model: ModelInfo,
+        calls: std::sync::atomic::AtomicUsize,
+        requests: Arc<StdMutex<Vec<Vec<String>>>>,
+    }
+
+    #[async_trait]
+    impl Provider for SteeringSequenceProvider {
+        fn id(&self) -> &str {
+            "mock"
+        }
+
+        fn name(&self) -> &str {
+            "Mock"
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![self.model.clone()]
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            if self.model.id == id {
+                Some(&self.model)
+            } else {
+                None
+            }
+        }
+
+        async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ProviderError> {
+            Err(ProviderError::InvalidRequest(
+                "chat() not used in this test".to_string(),
+            ))
+        }
+
+        async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            let texts: Vec<String> = request
+                .messages
+                .iter()
+                .map(|message| match &message.content {
+                    Content::Text(text) => text.clone(),
+                    _ => String::new(),
+                })
+                .collect();
+            self.requests.lock().unwrap().push(texts);
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let events = if call == 0 {
+                vec![
+                    StreamEvent::Start,
+                    StreamEvent::FinishStep {
+                        finish_reason: Some("tool-calls".to_string()),
+                        usage: StreamUsage::default(),
+                        provider_metadata: None,
+                    },
+                    StreamEvent::Done,
+                ]
+            } else {
+                vec![
+                    StreamEvent::Start,
+                    StreamEvent::TextDelta("done".to_string()),
+                    StreamEvent::FinishStep {
+                        finish_reason: Some("stop".to_string()),
+                        usage: StreamUsage::default(),
+                        provider_metadata: None,
+                    },
+                    StreamEvent::Done,
+                ]
+            };
+            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
+        }
+    }
+
     #[test]
     fn first_step_postprocessing_waits_for_tool_free_step() {
         assert!(!SessionPrompt::should_run_first_step_postprocessing(
@@ -5265,6 +5464,100 @@ mod tests {
             .map(SessionMessage::get_text)
             .unwrap_or_default();
         assert_eq!(final_text, "Hello");
+    }
+
+    #[tokio::test]
+    async fn step_boundary_handoff_steers_queued_prompt_into_running_turn() {
+        let requests = Arc::new(StdMutex::new(Vec::<Vec<String>>::new()));
+        let provider = Arc::new(SteeringSequenceProvider {
+            model: ModelInfo {
+                id: "test-model".to_string(),
+                name: "Test Model".to_string(),
+                provider: "mock".to_string(),
+                context_window: 8192,
+                max_output_tokens: 1024,
+                supports_vision: false,
+                supports_tools: false,
+                cost_per_million_input: 0.0,
+                cost_per_million_output: 0.0,
+            },
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            requests: requests.clone(),
+        });
+        let prompt = SessionPrompt::default();
+        let mut session = Session::new("proj", ".");
+        session.set_title("Steering test");
+
+        let handed_off = Arc::new(StdMutex::new(false));
+        let handoff_flag = handed_off.clone();
+        let handoff: QueueHandoff = Arc::new(move || {
+            let flag = handoff_flag.clone();
+            Box::pin(async move {
+                let mut done = flag.lock().unwrap();
+                if *done {
+                    return None;
+                }
+                *done = true;
+                Some(SteerInput {
+                    message_id: "msg_steer".to_string(),
+                    parts: vec![PartInput::Text {
+                        text: "steered prompt".to_string(),
+                    }],
+                    model: Some(ModelRef {
+                        provider_id: "mock".to_string(),
+                        model_id: "test-model".to_string(),
+                    }),
+                    agent: None,
+                    variant: None,
+                })
+            })
+        });
+
+        let input = PromptInput {
+            session_id: session.id.clone(),
+            message_id: None,
+            model: Some(ModelRef {
+                provider_id: "mock".to_string(),
+                model_id: "test-model".to_string(),
+            }),
+            agent: None,
+            no_reply: false,
+            system: None,
+            variant: None,
+            parts: vec![PartInput::Text {
+                text: "active prompt".to_string(),
+            }],
+            tools: None,
+        };
+
+        prompt
+            .prompt_with_update_hook_and_handoff(
+                input,
+                &mut session,
+                provider,
+                None,
+                None,
+                Vec::new(),
+                AgentParams::default(),
+                None,
+                Some(handoff),
+            )
+            .await
+            .expect("steering prompt should succeed");
+
+        let requests = requests.lock().unwrap();
+        assert!(requests.len() >= 2, "expected at least two model steps");
+        assert!(
+            requests[1]
+                .iter()
+                .any(|text| text.contains("steered prompt")),
+            "the second model request must include the steered prompt: {:?}",
+            requests
+        );
+        drop(requests);
+
+        let steered = session.get_message("msg_steer").expect("steered message");
+        assert!(steered.get_text().contains("steered prompt"));
     }
 
     #[tokio::test]
