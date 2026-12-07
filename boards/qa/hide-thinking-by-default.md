@@ -155,3 +155,12 @@ Owner request (2026-12-06):
   default plus the persisted `/thinking` toggle rather than rendering the
   reasoning body. The seeded value and `/thinking` persistence are deterministic;
   the body rendering remains covered by the TUI unit tests and `BUG-022`.
+
+## Merge - 2026-12-06
+
+- PR https://github.com/cchris-p/opencode-modded-rust/pull/233 merged into
+  `development` as `54f933b` (`Merge pull request #233`).
+- Remote and local `feat/FEAT-089-hide-thinking-default` branches deleted; the
+  main checkout is back on a synced `development`.
+- Card remains in `qa` per the repo convention for merged items awaiting owner
+  confirmation; the agent-run QA report above is recorded.
