@@ -12,6 +12,7 @@ use crate::router::Router;
 use crate::theme::Theme;
 
 const DEFAULT_TIPS_HIDDEN: bool = true;
+const DEFAULT_THINKING_VISIBLE: bool = false;
 
 #[derive(Clone)]
 pub struct ProviderInfo {
@@ -229,7 +230,7 @@ impl AppContext {
                 &ui_kv,
                 "thinking_visibility",
                 tui.and_then(|t| t.thinking),
-                true,
+                DEFAULT_THINKING_VISIBLE,
             )),
             show_tool_calls: RwLock::new(seed_bool(
                 &ui_kv,
@@ -683,8 +684,18 @@ mod tests {
         let context = AppContext::from_ui_kv(UiKv::default(), None);
 
         assert!(*context.show_tool_calls.read());
+        assert!(!*context.show_thinking.read());
         assert!(!*context.show_scrollbar.read());
         assert_eq!(*context.message_density.read(), MessageDensity::Compact);
+    }
+
+    #[test]
+    fn thinking_defaults_to_hidden_when_unset() {
+        let kv = UiKv::default();
+        assert_eq!(kv.get_bool_opt("thinking_visibility"), None);
+
+        let context = AppContext::from_ui_kv(kv, None);
+        assert!(!*context.show_thinking.read());
     }
 
     #[test]

@@ -78,6 +78,7 @@ qa_cleanup() {
 # sets it as the default model so prompt_async resolves it.
 qa_write_config() {
   local base_url="$1"
+  mkdir -p "$XDG_CONFIG_HOME/opencode"
   cat > "$XDG_CONFIG_HOME/opencode/opencode.json" <<JSON
 {
   "model": "$QA_MODEL",
@@ -97,6 +98,13 @@ qa_write_config() {
   }
 }
 JSON
+  # macOS `dirs::config_dir()` ignores XDG_CONFIG_HOME, so mirror the isolated
+  # global config where the server actually looks on that platform.
+  if [ "$(uname -s)" = "Darwin" ]; then
+    local mac_dir="$HOME/Library/Application Support/opencode"
+    mkdir -p "$mac_dir"
+    cp "$XDG_CONFIG_HOME/opencode/opencode.json" "$mac_dir/opencode.json"
+  fi
 }
 
 # qa_start_mock <scenario> [quiet_secs] - start the mock provider, set QA_MOCK_PORT.

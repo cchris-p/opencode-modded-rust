@@ -42,8 +42,9 @@ Defined in: `crates/opencode-tui/src/branding.rs`
 - Startup precedence: persisted `kv.json` value > `opencode.json` `tui` default
   > built-in default. See
   `crates/opencode-tui/src/context/app_context.rs` (`new_with_config`).
-- `/thinking` surfaces live reasoning content by default; any block can be
-  manually collapsed to the `▶ Thinking (N lines)` header.
+- Reasoning content is hidden by default; `/thinking` surfaces live reasoning
+  for the session. When reasoning is shown, any block can be manually collapsed
+  to the `▶ Thinking (N lines)` header.
 - Tool calls render through the shared block pipeline (gutter, background,
   padding, word-aware wrapping). Bash/shell uses a distinct terminal block: a
   `$`-prefixed command wrapped to width, output in an inset `│` region, and a

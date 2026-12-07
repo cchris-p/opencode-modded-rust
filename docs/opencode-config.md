@@ -29,7 +29,7 @@ over config, and config wins over the built-in default.
 
 | Key | Type | Built-in default |
 | --- | --- | --- |
-| `thinking` | boolean | `true` |
+| `thinking` | boolean | `false` |
 | `tool_calls` | boolean | `true` |
 | `tool_details` | boolean | `true` |
 | `terminal_output` | boolean | `true` |
