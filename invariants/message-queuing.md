@@ -162,10 +162,10 @@ consumed at the next boundary. See `BUG-079` "Queue ingestion timing".
    through normal session state (`session.updated` / transcript). A queued user message
    appears immediately and is marked pending until it becomes active. In the TUI, a pending
    queued message stays in its natural transcript position (below the live assistant turn,
-   including its thinking block) and is marked by the `QUEUED` badge rather than being lifted
-   above the live turn; when the server consumes a prompt it clears the pending marker and
-   the message becomes a normal ingested turn. TUI and CLI observe the same ordering and
-   results.
+   including its thinking block) and is marked by an orange left strip plus the
+   acknowledgement footer rather than being lifted above the live turn; when the server
+   consumes a prompt it clears the pending marker and the message becomes a normal ingested
+   turn. TUI and CLI observe the same ordering and results.
 
 8. **Abort and cancel are complete.** The runtime can cancel the active run and can
    explicitly remove queued prompts. Cancelled items are represented as cancelled turns and
@@ -308,14 +308,17 @@ The TUI and CLI behavior below is implemented; the API item is implemented throu
 4. **Cancelled-turn representation:** an explicit cancel removes the queued prompt and its materialized user message; no cancelled turn is retained.
 5. **Restart policy:** the queue is in-memory; accepted-but-unstarted messages persist in the transcript and are never auto-executed or silently deleted. No resume in V1.
 6. **Queue bound and overflow:** per-session default 32 with an explicit `queue is full` rejection.
-7. **TUI queued-message rendering:** pending `QUEUED` badge plus explicit cancel; queued
-   messages keep their natural transcript position below the live assistant turn (including
-   its thinking block) and are distinguished by the badge, not by reordering (updated
-   2026-12-02 from the 2026-11-11 "above the live assistant turn" reorder, which put a queued
-   prompt above the thinking block; vanilla renders queued messages in place). Since
-   2026-11-30 (`FEAT-083`) queued and previously-queued prompts also carry an acknowledgement
-   footer (`✓ acknowledged · will be considered` while queued, `✓ acknowledged · now being
-   considered` once a run consumes it); ordinary prompts sent from idle are unchanged.
+7. **TUI queued-message rendering:** pending queued messages show an orange left strip (the
+   standard build indicator orange) flush against the transcript frame and the
+   acknowledgement footer, plus explicit cancel; queued messages keep their natural transcript
+   position below the live assistant turn (including its thinking block) and are distinguished
+   by the strip/footer, not by reordering (updated 2026-12-02 from the 2026-11-11 "above the
+   live assistant turn" reorder, which put a queued prompt above the thinking block; vanilla
+   renders queued messages in place). Since 2026-11-30 (`FEAT-083`) queued and
+   previously-queued prompts also carry an acknowledgement footer (`✓ acknowledged · will be
+   considered` while queued, `✓ acknowledged · now being considered` once a run consumes it);
+   ordinary prompts sent from idle are unchanged. The separate `QUEUED` badge was removed on
+   2026-12-07 (`BUG-080`); the acknowledgement footer is the pending indicator.
 8. **`--stream` while queued:** return queued immediately (session, message id, position); `--stream` follows once active. Implemented in `CLI-001` (`done`).
 9. **Status vocabulary:** `idle | busy | queued` with position/depth; `retry` retained.
 
