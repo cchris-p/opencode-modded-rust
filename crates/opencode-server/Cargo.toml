@@ -12,6 +12,7 @@ opencode-provider = { path = "../opencode-provider" }
 opencode-session = { path = "../opencode-session" }
 opencode-scopemux = { path = "../opencode-scopemux" }
 opencode-storage = { path = "../opencode-storage" }
+opencode-util = { path = "../opencode-util" }
 opencode-types = { path = "../opencode-types" }
 opencode-config = { path = "../opencode-config" }
 opencode-mcp = { path = "../opencode-mcp" }

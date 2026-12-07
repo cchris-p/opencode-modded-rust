@@ -248,6 +248,95 @@ pub fn record_starvation(gap: Duration) {
     ));
 }
 
+// ---------------------------------------------------------------------------
+// FUTURE-PROOFING-018: per-turn trace correlation.
+//
+// The TUI runs in a different process from the `serve` backend that emits the
+// per-turn performance sample, so the client cannot stamp trace counters onto
+// that sample directly. Instead the client records a `"tui"` performance
+// record for each turn window (busy -> idle) in the same JSONL store; the
+// archive joins it to the `"turn"` record by `session_id` and time. This works
+// whether or not `OPENCODE_TUI_TRACE` is set, because the counters below are
+// always incremented.
+// ---------------------------------------------------------------------------
+
+/// A snapshot of the cumulative trace counters.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TraceSnapshot {
+    pub draws: u64,
+    pub draw_ns: u64,
+    pub syncs: u64,
+    pub sync_ns: u64,
+    pub starvation_events: u64,
+    pub starvation_ns: u64,
+}
+
+/// Snapshot the current cumulative counters.
+pub fn snapshot() -> TraceSnapshot {
+    TraceSnapshot {
+        draws: DRAWS.load(Ordering::Relaxed),
+        draw_ns: DRAW_NS.load(Ordering::Relaxed),
+        syncs: SYNCS.load(Ordering::Relaxed),
+        sync_ns: SYNC_NS.load(Ordering::Relaxed),
+        starvation_events: STARVATION_EVENTS.load(Ordering::Relaxed),
+        starvation_ns: STARVATION_NS.load(Ordering::Relaxed),
+    }
+}
+
+static PERF_TURN_START: Mutex<Option<TraceSnapshot>> = Mutex::new(None);
+
+/// Mark the start of a turn for trace correlation (called when a session goes
+/// busy).
+pub fn perf_turn_begin() {
+    let mut guard = PERF_TURN_START
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = Some(snapshot());
+}
+
+/// Mark the end of a turn: compute the busiest deltas and append a `"tui"`
+/// performance record. A no-op when no turn start was recorded or telemetry is
+/// disabled.
+pub fn perf_turn_end(session_id: &str) {
+    let start = {
+        let mut guard = PERF_TURN_START
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.take()
+    };
+    let Some(start) = start else {
+        return;
+    };
+    if !opencode_util::perf::enabled() {
+        return;
+    }
+    let end = snapshot();
+    let draw_ms = end.draw_ns.saturating_sub(start.draw_ns) as f64 / 1_000_000.0;
+    let sync_ms = end.sync_ns.saturating_sub(start.sync_ns) as f64 / 1_000_000.0;
+    let starvation_events = end
+        .starvation_events
+        .saturating_sub(start.starvation_events);
+    let starvation_ms = end.starvation_ns.saturating_sub(start.starvation_ns) as f64 / 1_000_000.0;
+    let created_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let sample = opencode_util::PerfSample {
+        schema_version: opencode_util::PERF_SCHEMA_VERSION,
+        record_type: "tui".to_string(),
+        created_at,
+        session_id: Some(session_id.to_string()),
+        hostname: Some(opencode_util::perf::hostname()),
+        harness: Some("ort".to_string()),
+        tui_draw_ms: Some(draw_ms),
+        tui_sync_ms: Some(sync_ms),
+        tui_starvation_events: Some(starvation_events),
+        tui_starvation_ms: Some(starvation_ms),
+        ..Default::default()
+    };
+    opencode_util::perf::append(&sample);
+}
+
 struct Counters {
     loop_iterations: u64,
     session_updated: u64,

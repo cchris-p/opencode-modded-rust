@@ -31,6 +31,25 @@ pub(crate) fn total_cost(messages: &[Message]) -> f64 {
         .sum()
 }
 
+/// Approximate decode tokens/second for the last completed assistant step,
+/// derived from its completion window (`created_at` → `completed_at`). The
+/// authoritative decode-window metric lives in the performance samples; this
+/// is the footer readout (`FUTURE-PROOFING-018`).
+pub(crate) fn last_tok_per_s(messages: &[Message]) -> Option<f64> {
+    let message = messages.iter().rev().find(|m| {
+        matches!(m.role, MessageRole::Assistant) && m.tokens.output > 0 && m.completed_at.is_some()
+    })?;
+    let completed = message.completed_at?;
+    let seconds = completed
+        .signed_duration_since(message.created_at)
+        .num_milliseconds() as f64
+        / 1000.0;
+    if seconds <= 0.0 {
+        return None;
+    }
+    Some(message.tokens.output as f64 / seconds)
+}
+
 pub(crate) fn model_context_limit(providers: &[ProviderInfo], model_id: Option<&str>) -> u64 {
     let Some(model_id) = model_id else {
         return 0;

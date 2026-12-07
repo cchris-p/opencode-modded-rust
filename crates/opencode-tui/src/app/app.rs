@@ -1056,6 +1056,9 @@ impl App {
                     }
                 }
                 CustomEvent::StateChanged(StateChange::SessionStatusBusy(session_id)) => {
+                    // FUTURE-PROOFING-018: capture the trace-counter baseline for
+                    // this turn so Idle can emit correlated client metrics.
+                    trace::perf_turn_begin();
                     // A newly busy session means any prior confirmed interrupt has
                     // been resolved (cancelled turn drained or a queued turn
                     // started), so the pending latch can be released.
@@ -1064,6 +1067,7 @@ impl App {
                     self.sync_prompt_spinner_state();
                 }
                 CustomEvent::StateChanged(StateChange::SessionStatusIdle(session_id)) => {
+                    trace::perf_turn_end(&session_id);
                     self.set_session_status(session_id, SessionStatus::Idle);
                     // The turn ended; pull the final transcript immediately so the
                     // completed content appears without waiting for the periodic
