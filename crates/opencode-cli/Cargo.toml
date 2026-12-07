@@ -50,3 +50,4 @@ dirs = { workspace = true }
 sqlx = { workspace = true }
 url = { workspace = true }
 which = { workspace = true }
+libc = "0.2"
