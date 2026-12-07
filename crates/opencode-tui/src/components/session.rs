@@ -383,18 +383,25 @@ impl SessionView {
             let current_model = self.context.current_model.read();
             super::context_usage::context_usage(&messages, &providers, current_model.as_deref())
         };
-        let context_and_cost = usage.map(|usage| {
-            let context_text = super::context_usage::format_context(&usage);
+        let mut readout_parts: Vec<String> = Vec::new();
+        if let Some(usage) = usage {
+            readout_parts.push(super::context_usage::format_context(&usage));
             if total_cost > 0.0 {
-                format!(
-                    "{} · {}",
-                    context_text,
-                    super::context_usage::format_cost(total_cost)
-                )
-            } else {
-                context_text
+                readout_parts.push(super::context_usage::format_cost(total_cost));
             }
-        });
+        }
+        // FUTURE-PROOFING-018: keep the per-turn throughput readout visible in
+        // the session header now that the prompt footer shows the session id.
+        if let Some(tok_s) = super::context_usage::last_tok_per_s(&messages) {
+            if tok_s >= 0.05 {
+                readout_parts.push(format!("{:.1} tok/s", tok_s));
+            }
+        }
+        let context_and_cost = if readout_parts.is_empty() {
+            None
+        } else {
+            Some(readout_parts.join(" · "))
+        };
 
         let content = if is_narrow {
             let mut lines = vec![Line::from(vec![Span::styled(

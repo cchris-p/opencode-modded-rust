@@ -32,6 +32,13 @@ Defined in: `crates/opencode-tui/src/branding.rs`
 - Braille/KnightRider switchable spinner
 - Refined message block layout and status line
 - Syntect code highlighting and path-aware completion
+- Two-level advisory memory-pressure banner (`Warning` / `Critical`) from the
+  `memory` module, with env-configurable thresholds (`OPENCODE_MEMORY_WARNING_MB`,
+  `OPENCODE_MEMORY_CRITICAL_MB`, `OPENCODE_MEMORY_WATCH`)
+- Prompt footer shows the active session id (the token/cost readout lives in
+  the session header and sidebar `Context` section)
+- Server-loss detection: if the local server stops answering, the TUI exits
+  gracefully and the CLI prints `ort --session <id>` for the last active session
 
 ## Display state and toggles
 

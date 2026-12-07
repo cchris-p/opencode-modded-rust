@@ -4,6 +4,7 @@ mod dialogs;
 mod diff;
 mod home;
 mod markdown;
+mod memory_banner;
 mod message_palette;
 mod permission;
 mod prompt;
@@ -32,6 +33,7 @@ pub use dialogs::{
 pub use diff::{DiffLine, DiffLineType, DiffMode, DiffView};
 pub use home::HomeView;
 pub use markdown::{CodeBlock, MarkdownBlock, MarkdownRenderer};
+pub use memory_banner::{desired_height as memory_banner_height, render as render_memory_banner};
 pub use permission::{PermissionAction, PermissionPrompt, PermissionRequest, PermissionType};
 pub use prompt::{Prompt, PromptStashEntry};
 pub use question::{QuestionOption, QuestionPrompt, QuestionRequest, QuestionType};
