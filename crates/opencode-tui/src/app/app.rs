@@ -596,10 +596,14 @@ impl App {
                 }
 
                 if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
-                    // If there's an active selection, copy it (TS parity). Otherwise Ctrl+C
-                    // clears the prompt input field instead of quitting the session.
-                    if self.selection.is_active() {
-                        self.copy_selection();
+                    // Copy only when there is a real (non-empty) selection. A plain
+                    // click leaves a zero-length selection active, so `is_active()`
+                    // alone would copy nothing and skip clearing the prompt. When
+                    // nothing is actually selected, Ctrl+C clears the prompt input
+                    // field instead of quitting the session.
+                    if let Some(text) = self.selection_text() {
+                        self.write_selection_to_clipboard(&text);
+                        self.clear_selection();
                         return Ok(());
                     }
                     self.slash_popup.close();
@@ -2427,10 +2431,12 @@ impl App {
         self.prompt.clear();
     }
 
-    /// Copy the current screen selection to clipboard and show a toast.
-    fn copy_selection(&mut self) {
+    /// Text for the current screen/transcript selection, or `None` when the
+    /// selection is empty (for example a plain click with no drag) or only
+    /// whitespace. Callers use this to copy only when there is real content.
+    fn selection_text(&self) -> Option<String> {
         if !self.selection.is_active() {
-            return;
+            return None;
         }
 
         // Transcript selections use content coordinates, which lets copy span a
@@ -2445,6 +2451,19 @@ impl App {
                     .get_selected_text(|row| lines.get(row as usize).cloned())
                     .as_str(),
             )
+        };
+
+        if text.trim().is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+
+    /// Copy the current screen selection to clipboard and show a toast.
+    fn copy_selection(&mut self) {
+        let Some(text) = self.selection_text() else {
+            return;
         };
         self.write_selection_to_clipboard(&text);
         self.clear_selection();
