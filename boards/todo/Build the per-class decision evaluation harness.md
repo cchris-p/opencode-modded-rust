@@ -76,3 +76,14 @@ review triage. Every class needs its own evidence.
   class in the benchmark registry (`STD-183`) and reports its Jev-vs-Laya result
 - Registry repo `admin-xx/jev-laya-benchmarks` — canonical registry; the
   `ort-decision-classes` entry is seeded there and gains per-class metrics here
+
+## Gate (2026-12-06)
+
+Implementation of this card is **blocked** until both gates clear:
+
+- `SCOPE-020` - ScopeMux live-usage + owner QA must pass (on pass, all ScopeMux
+  cards move to `done`).
+- `DECISION-019` (DECISION-CONFIRMATION) - owner confirms the decision-layer
+  direction after ScopeMux is proven live; itself blocked by `SCOPE-020`.
+
+No `DECISION-*` implementation starts before these clear.

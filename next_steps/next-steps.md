@@ -2,66 +2,62 @@
 
 ## Where We Left Off
 The v0.1.9 release is shipped and fleet-deployed (`aa30164`); installed artifact
-here is `v0.1.9`. This pass closed out the last human-gated handoff: `BUG-085`
-(settings back-navigation) was verified against the **released artifact** and
-moved to `done`, and `H-024` was archived. The v0.1.9 live-QA burst is
-intentionally **held in `qa`** under a new 90-day shipped-unverified auto-close
-policy (see `invariants/qa/README.md`) — it is not addressed until a defect is
-reported, and auto-closes to `done` on 2027-03-06 if none is. No cards are in
-`doing`. The P1 decision-layer substrate (`DECISION-003`-`006`) is still
-unstarted.
+here is `v0.1.9`. `H-024`/`BUG-085` is closed out (verified on the released
+artifact, card `done`, handoff archived). The v0.1.9 live-QA burst is held in
+`qa` under the new 90-day shipped-unverified auto-close policy (auto-closes
+2027-03-06 if no defect reported). **New this pass:** all `DECISION-*`
+implementation is now gated behind two owner-only gates — `SCOPE-020` (ScopeMux
+live-usage + owner QA) and `DECISION-019` (DECISION-CONFIRMATION, itself blocked
+by `SCOPE-020`). When `SCOPE-020` passes, all ScopeMux cards move to `done`. No
+cards are in `doing`.
 
 ## Needs Human Intervention
-- `qa` lane staleness (most cards untouched since 2026-10-23) and `hold`/
-  `refinement` staleness (`BUG-035`, `CLI-002`, `CLI-009`, `FEAT-036`,
-  `FEAT-062`, `RESEARCH-002`, `START-020`-`024`, `DECISION-001`, `EPIC-001`,
-  `FUTURE-PROOFING-001`/`013`, `SKILLS-002`/`004`, `START-029`): staleness flags
-  only; owner QA/clearance required before ranking. See `bd --check-attention`.
+- **`SCOPE-020`** (ScopeMux live-usage + owner-QA gate): owner-only. Passing it
+  closes all open ScopeMux cards and unblocks `DECISION-019`.
+- **`DECISION-019`** (DECISION-CONFIRMATION): owner-only; blocked by `SCOPE-020`;
+  blocks all `DECISION-*` implementation.
+- `qa` lane staleness and `hold`/`refinement` staleness (see `bd --check-attention`):
+  staleness flags only; owner QA/clearance required before ranking.
 - `CLI-007` (`done`): "Needs post-merge QA" — surfaced, not auto-closed.
 
 ## Stale Handoffs
-- **H-024** (BUG-085): **archived** — release gate satisfied by v0.1.9; BUG-085
-  verified on the released artifact and moved to `done`.
 - **H-023** (boards-workflow streamlining): **partial** — `FEAT-082` §1 merged
   (PR #213, `b3e4761`). Open: `FEAT-082` §2-3 (claim+card banner; lifecycle
-  auto-claim behind `STD-047`) and `DECISION-018` (needs the `DECISION-003`-`006`
-  substrate). Still the coherent packet for boards work; not archive-ready.
+  auto-claim behind `STD-047`) and `DECISION-018` (blocked by the new gates).
+  Not archive-ready.
 
 ## Doing Review
 - No cards in `doing`.
 
 ## Recommended Order
-1. **`DECISION-003` -> `DECISION-004` -> `DECISION-005` -> `DECISION-006`**
-   substrate chain — P1 foundational unblocker for the whole decision layer and
-   for `DECISION-018` (the deferred half of H-023).
+1. **`BUG-082`** (orphaned local server processes) — clean, well-scoped P2 with a
+   clear plan; safe standalone win while the decision gates sit with the owner.
+   [quick win]
 2. **`FEAT-082` section 2** (claim + card session-context banner) — dependency-free
-   slice; section 3 stays blocked behind `STD-047`. [quick win]
-3. **`BUG-082`** (orphaned local server processes) and **`BUG-050`**
-   (permanent-allow config write failures) — independent P2 bugs. [quick wins]
-4. **`DECISION-018`** (Jev board-task classification, advisory) — only after the
-   substrate; shadow-mode on the ~200-card holdout before promotion past
-   `advisory`.
+   read surface; §3 stays blocked behind `STD-047`. [quick win]
+3. **`BUG-050`** (permanent-allow config write failures) — needs a repro session
+   with the owner (toast + server log) before the fix; intermittent. [needs repro]
+4. **Gated (owner-only):** `SCOPE-020` -> `DECISION-019` -> then `DECISION-003`-`006`
+   and the rest of the `DECISION-*` program. Do not start until both gates clear.
 
 ## Best Next Step
-- **`DECISION-003`** — the P1 substrate unblocker that releases the decision-layer
-  chain (including the deferred `DECISION-018` half of H-023). Pending your choice
-  after reviewing points 3-6 above.
+- **`BUG-082`** — the cleanest agent-actionable quick win now that `DECISION-*` is
+  gated behind the owner-only `SCOPE-020`/`DECISION-019` gates. (The gates
+  themselves are owner-driven.)
 
 ## Offer
-- I can take these in order, one at a time, and trim this file as each is done.
-  Proceed? [awaiting your OK]
+- I can take `BUG-082` next (or `FEAT-082` §2), one at a time, and trim this file
+  as each is done. Proceed? [awaiting your OK]
 
 ## Completed
-- 2026-12-06: Closed out `H-024`/`BUG-085` — ran
-  `scripts/qa/ort-qa-tui-settings-back.sh` against the released v0.1.9 artifact
-  (`QA_BIN=~/.local/share/ort/bin/current/opencode-modded-rust`) -> PASSED;
-  moved `BUG-085` to `done` (Fixed); archived `H-024`.
-- 2026-12-06: Established the **90-day shipped-unverified auto-close** policy in
-  `invariants/qa/README.md`; applied it to the v0.1.9 live-QA burst (`BUG-079`,
-  `BUG-088`, `FEAT-087`, `BUG-087`, `interrupt-does-not-stop-deepseek-thinking`),
-  which stays in `qa` until a reported defect or 2027-03-06.
+- 2026-12-06: Closed out `H-024`/`BUG-085` (released-artifact QA PASSED ->
+  `BUG-085` `done`, handoff archived).
+- 2026-12-06: Established the 90-day shipped-unverified auto-close policy
+  (`invariants/qa/README.md`) and applied it to the v0.1.9 live-QA burst.
+- 2026-12-06: Created the decision-layer gates `SCOPE-020` and `DECISION-019`
+  (block all `DECISION-*` implementation); stamped the gate on every `DECISION-*`
+  card and the `DECISION-001` epic.
 
 ## Notes
-- Session role: `agent-1` (where-left-off review + closeout).
-- `bd --check-attention` still flags the large stale `qa`/`hold`/`refinement` set;
-  surfaced, not auto-resumed.
+- Session role: `agent-1` (where-left-off review + closeout + gate authoring).
+- `bd --check-attention` surfaces `SCOPE-020` and `DECISION-019` as owner gates.
