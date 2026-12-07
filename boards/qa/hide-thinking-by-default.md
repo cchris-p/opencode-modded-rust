@@ -127,12 +127,31 @@ Owner request (2026-12-06):
 - Default hidden uses the existing `show_thinking == false` behavior: reasoning
   parts are not rendered. A collapsed `▶ Thinking (N lines)` indicator while
   hidden is left as a separate follow-up per the card.
-## QA Handoff
+
+## QA Report - 2026-12-06 (agent-run)
 
 - PR: https://github.com/cchris-p/opencode-modded-rust/pull/233 (base
-  `development`, branch `feat/FEAT-089-hide-thinking-default`).
-- Verify on a clean state dir with no `thinking_visibility` entry: reasoning is
-  hidden at first launch; `/thinking` reveals it; restart keeps the toggled
-  choice.
-- Verify `tui.thinking: true` and `tui.thinking: false` in `opencode.json` are
-  honored on separate runs.
+  `development`, branch `feat/FEAT-089-hide-thinking-default`, implementation
+  commit `b4dad68`).
+- Built `target/debug/opencode-modded-rust` from the branch (with
+  `SCOPEMUX_CORE_DIR=/Users/cchrisleepyles/apps/scopemux-core`).
+- Added `scripts/qa/ort-qa-tui-thinking.sh` and registered
+  `scripts/qa/ort-qa.sh tui-thinking-hidden`. It drives the real TUI in tmux on
+  an isolated HOME/DB against the deterministic `reasoning_stream` mock and
+  asserts: no reasoning text on a fresh launch, no `thinking_visibility=true` in
+  the isolated kv, and `/thinking` persists `thinking_visibility=true`.
+- `scripts/qa/ort-qa.sh all` -> **ALL CHECKS PASSED**, including the new
+  `tui-thinking-hidden` check and the existing interrupt/pause/settings checks.
+- Fixed a QA-harness portability gap found while running on macOS:
+  `scripts/qa/ort-qa-lib.sh` now mirrors the isolated global config into
+  `~/Library/Application Support/opencode` because `dirs::config_dir()` ignores
+  `XDG_CONFIG_HOME` on macOS. Without this the mock provider was never loaded and
+  every check returned 502.
+- Unit/static: `cargo test -p opencode-tui --lib -- --test-threads=1` -> 277
+  passed; `cargo fmt --all -- --check` clean; `cargo clippy -p opencode-tui
+  --all-targets` adds no new warning.
+- Residual: the mock reasoning stream does not currently drive a renderable
+  reasoning part through the live TUI, so the integrated check proves the hidden
+  default plus the persisted `/thinking` toggle rather than rendering the
+  reasoning body. The seeded value and `/thinking` persistence are deterministic;
+  the body rendering remains covered by the TUI unit tests and `BUG-022`.

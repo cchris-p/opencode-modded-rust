@@ -29,7 +29,9 @@ It is distinct from:
   drops the connection.
 - **Isolated runtime**: each run uses a fresh `HOME`/`XDG_*` tree and a scrubbed
   environment (`env -i` + whitelist) so the operator's DB, config, and model pins
-  cannot leak in. Never touches the real `opencode.db`.
+  cannot leak in. Never touches the real `opencode.db`. On macOS the harness
+  also mirrors its config into `~/Library/Application Support/opencode`, because
+  `dirs::config_dir()` ignores `XDG_CONFIG_HOME` there.
 - **Signal, not eyeballing**: checks assert a status field, a persisted terminal
   record, or a mock connection-close event. A green check is evidence.
 - **Two layers per behavior** (server path first, then the real TUI):
@@ -44,6 +46,8 @@ It is distinct from:
   - `tui-settings-back` - `Settings > Provider` opened from a session and exited
     with `Esc` returns to that session (its transcript is still on screen), not
     a blank Home. Regression net for BUG-085.
+  - `tui-thinking-hidden` - reasoning is hidden on a fresh isolated launch and
+    `/thinking` persists the visibility override. Regression net for FEAT-089.
 
 ## Usage
 
@@ -59,6 +63,7 @@ scripts/qa/ort-qa.sh permission-pause
 scripts/qa/ort-qa.sh tui-question-pause
 scripts/qa/ort-qa.sh tui-permission-pause
 scripts/qa/ort-qa.sh tui-settings-back
+scripts/qa/ort-qa.sh tui-thinking-hidden
 scripts/qa/ort-qa.sh all
 ```
 
