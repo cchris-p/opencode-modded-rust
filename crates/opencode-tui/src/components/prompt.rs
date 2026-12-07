@@ -1360,6 +1360,11 @@ impl Prompt {
         if cost > 0.0 {
             text.push_str(&format!(" · {}", super::context_usage::format_cost(cost)));
         }
+        if let Some(tok_s) = super::context_usage::last_tok_per_s(messages) {
+            if tok_s >= 0.05 {
+                text.push_str(&format!(" · {:.1} tok/s", tok_s));
+            }
+        }
         Some(text)
     }
 

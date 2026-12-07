@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "FUTURE-PROOFING"
 spec: "wiki/harness-substrate.md"
-status: "todo"
+status: "qa"
 created: "2026-12-07"
 ---
 
@@ -168,3 +168,77 @@ All of the following are **P0 for slice 1** (owner decision 2026-12-07):
   - Third pass decisions: kill switch = `OPENCODE_PERF_TELEMETRY=0` env +
     `perfTelemetry.enabled=false` config; TUI tok/s readout in the prompt footer.
 - Fully refined; ready to schedule (`todo` → `doing`).
+
+## Dev Notes (implementation 2026-12-07)
+
+### A1 sample contract (implemented)
+- Sink: JSONL at `dirs::data_local_dir()/opencode/perf/samples.jsonl`
+  (`OPENCODE_PERF_TELEMETRY_PATH` overrides). Non-blocking bounded writer
+  thread; a full queue drops a sample instead of stalling a turn.
+- Schema version `1` (`opencode_util::PERF_SCHEMA_VERSION`). One JSON object per
+  line, `record_type` = `"turn"` or `"tui"`. No prompt/response text.
+- Full field list documented in `wiki/agent-evaluation-strategy.md`
+  § "Continuous performance telemetry (`FUTURE-PROOFING-018`)": tags
+  (host/harness/build/model/provider/repo/dir/session/agent/plan/thinking/
+  endpoint), tokens + cache, `ttft_ms`, explicit decode window `decode_ms`
+  (first token → last token), `decode_tokens`, `decode_tok_s`,
+  `turn_latency_ms`, per-step `step_latency_ms`, provider health, TUI trace
+  fields, best-effort GPU fields.
+- A1 is the gate for `STD-199`: archive must ingest this record shape.
+
+### A2 emission (implemented)
+- `crates/opencode-session/src/perf.rs`: `TurnPerf` drop-guard created in
+  `SessionPrompt::loop_inner`. It is updated per step (`begin_step`,
+  `mark_token`, `end_step`, `set_input`) and emits exactly one sample on
+  completion, abort, or error. Emits nothing when a turn has zero steps.
+- Wired in `crates/opencode-session/src/prompt.rs` loop; outcome marked
+  completed/aborted/error at the matching exits.
+
+### A3 TUI trace correlation (implemented)
+- `crates/opencode-tui/src/trace.rs`: `snapshot()`, `perf_turn_begin()`,
+  `perf_turn_end(session)` append a `record_type="tui"` sample with draw/sync/
+  starvation deltas for the busy→idle window. Always collected, independent of
+  `OPENCODE_TUI_TRACE`. Joined to the `turn` record by `session_id` + time in
+  the archive.
+
+### A4 local endpoint + GPU (best-effort, implemented)
+- `TurnPerf` classifies `endpoint_kind` (`local` vs `hosted`) from the provider
+  id; for local endpoints it probes `nvidia-smi` (VRAM used/total, util) on a
+  detached thread **after** the turn so it cannot stall the hot path. Cold/warm
+  prefill is currently left null; the decode window + TTFT are recorded.
+
+### A5 TUI tok/s readout (implemented)
+- `crates/opencode-tui/src/components/context_usage.rs::last_tok_per_s` +
+  `components/prompt.rs` footer: shows `· N.N tok/s` next to context/cost for
+  the last completed assistant step (derived from its completion window). The
+  authoritative decode-window rate is the sample's `decode_tok_s`.
+
+### A6 kill switch (implemented)
+- `opencode_util::perf::configure(enabled)`: config `perfTelemetry.enabled`
+  (new schema field) is applied from `run_prompt_turn`; `OPENCODE_PERF_TELEMETRY=0`
+  / `false` / `off` disables and wins over config. On by default.
+
+### A7 non-blocking + privacy (implemented)
+- Writer is a bounded background thread; serialization is on the caller but
+  sends with `try_send` (never blocks). No text fields exist in the sample.
+  Unit tests do not pollute the real store (`cfg!(test)` guard).
+
+### Verification
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo check --workspace --all-targets` — pass.
+- `cargo clippy` on touched crates — no new warnings from this change.
+- `cargo test --lib -p opencode-session` — 196 pass (incl. perf tests);
+  `-p opencode-tui` — 277 pass; `-p opencode-util` — 20 pass.
+- Live `serve` + API prompt on `opencode-go/deepseek-v4.1-flash` emitted a real
+  turn sample: `tokens_output=75`, `ttft_ms≈4880`, `decode_ms≈673`,
+  `decode_tok_s≈111.4`, `outcome=completed`, `hostname=matrillobase1`.
+- Kill switch: with `OPENCODE_PERF_TELEMETRY=0`, no sample was written.
+
+### Remaining (QA)
+
+- PR: #235 (`feature/FUTURE-PROOFING-018-perf-telemetry` → `development`).- TUI footer readout needs a visual check in a real `ort` session (code path is
+  compiled and unit-covered indirectly).
+- Cold vs warm prefill classification is not yet distinguished in samples.
+- Non-interactive `run` chat loop (`run_chat_session`) is a separate code path
+  and is not instrumented in slice 1; the interactive server/SessionPrompt path
+  is the daily driver and is instrumented.
+- Phase B (`STD-199` archive ingest) is tracked separately.

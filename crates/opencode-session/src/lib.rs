@@ -5,6 +5,7 @@ pub mod instruction;
 pub mod llm;
 pub mod message;
 pub mod message_v2;
+pub mod perf;
 pub mod prompt;
 pub mod retrieval;
 pub mod retry;

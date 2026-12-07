@@ -1338,6 +1338,18 @@ impl SessionPrompt {
         let mut post_first_step_ran = false;
         let loaded_instructions = opencode_tool::LoadedInstructions::new();
 
+        // FUTURE-PROOFING-018: continuous per-turn performance telemetry. The
+        // guard emits exactly one sample when this function returns, however it
+        // returns (completed, aborted, or error). It is a no-op when telemetry
+        // is disabled via `OPENCODE_PERF_TELEMETRY=0` / `perfTelemetry.enabled`.
+        let mut turn_perf = crate::perf::TurnPerf::new(
+            session_id.clone(),
+            model_id.clone(),
+            provider_id.clone(),
+            agent_name.map(|name| name.to_string()),
+            Some(session.directory.clone()),
+        );
+
         // Title generation is driven by the first *user* message, not the first
         // assistant step, so tool-first, aborted, and stream entrypoints all get
         // a durable title. `should_generate_title` re-reads the session on every
@@ -1516,6 +1528,7 @@ impl SessionPrompt {
             }
 
             step += 1;
+            turn_perf.begin_step();
 
             if Self::should_compact(&filtered_messages, &model_limits) {
                 tracing::info!(
@@ -1631,6 +1644,7 @@ impl SessionPrompt {
                         ));
                     }
                     tracing::error!("Provider error for session {}: {}", session_id, e);
+                    turn_perf.mark_error(e.to_string());
                     return Err(anyhow::anyhow!("{}", e));
                 }
             };
@@ -1695,6 +1709,7 @@ impl SessionPrompt {
                 };
                 match event_result {
                     Ok(StreamEvent::TextDelta(text)) => {
+                        turn_perf.mark_token();
                         let mut offset = 0;
                         if let Some(assistant) = session.messages.get_mut(assistant_index) {
                             offset = Self::append_delta_part(assistant, false, &text);
@@ -1718,6 +1733,7 @@ impl SessionPrompt {
                     Ok(StreamEvent::TextStart) | Ok(StreamEvent::TextEnd) => {}
                     Ok(StreamEvent::ReasoningStart { .. }) => {}
                     Ok(StreamEvent::ReasoningDelta { text, .. }) => {
+                        turn_perf.mark_token();
                         let mut offset = 0;
                         if let Some(assistant) = session.messages.get_mut(assistant_index) {
                             offset = Self::append_delta_part(assistant, true, &text);
@@ -1805,6 +1821,7 @@ impl SessionPrompt {
                     Ok(StreamEvent::Start) => {}
                     Ok(StreamEvent::Error(msg)) => {
                         tracing::error!("Stream error for session {}: {}", session_id, msg);
+                        turn_perf.mark_error(msg.clone());
                         return Err(anyhow::anyhow!("Provider error: {}", msg));
                     }
                     // ToolResult/ToolError come from Responses API; legacy stream
@@ -1813,6 +1830,7 @@ impl SessionPrompt {
                     Ok(StreamEvent::StartStep) => {}
                     Err(e) => {
                         tracing::error!("Stream error for session {}: {}", session_id, e);
+                        turn_perf.mark_error(e.to_string());
                         return Err(anyhow::anyhow!("{}", e));
                     }
                 }
@@ -1858,6 +1876,29 @@ impl SessionPrompt {
                     cache_read_tokens,
                     ..Default::default()
                 });
+            }
+
+            // FUTURE-PROOFING-018: close the step in the turn-performance guard
+            // and stamp per-step decode metrics onto the assistant message so the
+            // TUI can render a tok/s readout from the transcript it already has.
+            turn_perf.end_step(completion_tokens, finish_reason.clone());
+            turn_perf.set_input(prompt_tokens, cache_read_tokens);
+            if let Some(assistant_msg) = session.messages.get_mut(assistant_index) {
+                if let Some(tok_s) = turn_perf.step_tok_s() {
+                    assistant_msg
+                        .metadata
+                        .insert("perf_tok_per_s".to_string(), serde_json::json!(tok_s));
+                }
+                if let Some(ttft_ms) = turn_perf.ttft_ms() {
+                    assistant_msg
+                        .metadata
+                        .insert("perf_ttft_ms".to_string(), serde_json::json!(ttft_ms));
+                }
+                if let Some(decode_ms) = turn_perf.step_decode_ms() {
+                    assistant_msg
+                        .metadata
+                        .insert("perf_decode_ms".to_string(), serde_json::json!(decode_ms));
+                }
             }
 
             let aggregated_usage = session.get_usage();
@@ -2050,6 +2091,9 @@ impl SessionPrompt {
         if token.is_cancelled() {
             Self::mark_aborted(session);
             Self::abort_pending_tool_calls(session);
+            turn_perf.mark_aborted();
+        } else {
+            turn_perf.mark_completed();
         }
 
         Self::prune_after_loop(session);
