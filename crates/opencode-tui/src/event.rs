@@ -18,6 +18,8 @@ pub enum CustomEvent {
     StreamChunk(String),
     StreamComplete,
     StreamError(String),
+    /// The local server stopped answering after a successful connection.
+    ServerLost,
     ToolCallStart {
         id: String,
         name: String,

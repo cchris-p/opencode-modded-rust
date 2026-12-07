@@ -7,6 +7,7 @@ pub mod context;
 pub mod event;
 pub mod file_index;
 pub mod hooks;
+pub mod memory;
 pub mod router;
 pub mod terminal;
 pub mod theme;
@@ -22,8 +23,18 @@ pub use theme::Theme;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TuiExit {
-    Exit { session_id: Option<String> },
-    Detach { session_id: Option<String> },
+    Exit {
+        session_id: Option<String>,
+    },
+    Detach {
+        session_id: Option<String>,
+    },
+    /// The local server stopped answering after a successful connection, most
+    /// likely because it was killed (for example by the OOM killer). The CLI
+    /// prints a resume hint so the session can be reopened by id.
+    ServerLost {
+        session_id: Option<String>,
+    },
 }
 
 fn setup_panic_hook() {
