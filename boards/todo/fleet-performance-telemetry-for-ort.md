@@ -25,7 +25,7 @@ This is the continuous, fleet-wide counterpart to the one-shot
 which fixed the *rendering* rate (token-rate streaming) but did not measure the
 *actual* throughput.
 
-The archive half is split into standards card `STD-198`.
+The archive half is split into standards card `STD-199`.
 
 ## Why this exists
 
@@ -65,14 +65,14 @@ All of the following are **P0 for slice 1** (owner decision 2026-12-07):
   version/commit, model + provider, workspace/repo, session id, agent role,
   plan mode, thinking on/off, local-vs-hosted endpoint, target endpoint host.
 - Emit samples locally (buffered, non-blocking); the central session archive
-  ingests them (`STD-198`).
+  ingests them (`STD-199`).
 - Add a **user-facing tok/s readout in the TUI** (owner decision 2026-12-07).
 
 ## Out of scope / non-goals
 
 - **Vanilla OpenCode sessions** — explicitly excluded (owner decision
   2026-12-07). ORT-only; vanilla comparison remains a manual scoreboard.
-- Archive schema, ingest, rollup, and report — owned by `STD-198`.
+- Archive schema, ingest, rollup, and report — owned by `STD-199`.
 - Changing model/provider behavior or routing.
 - A public leaderboard or a permanent benchmark platform.
 - Storing prompt or response text in performance samples.
@@ -82,13 +82,13 @@ All of the following are **P0 for slice 1** (owner decision 2026-12-07):
 ## Decisions (2026-12-07 owner refinement)
 
 - **Sink ownership:** split — ORT owns emit (this card); standards owns archive
-  schema/ingest/rollup/report (`STD-198`).
+  schema/ingest/rollup/report (`STD-199`).
 - **tok/s + TTFT timing source:** provider usage plus a client-measured
   first-token→last-token span; client-only fallback documented.
 - **Local endpoint / GPU host probing:** ORT pushes from the caller host, tagging
   caller host **and** target endpoint host (handles cross-host Ollama/llama.cpp).
 - **Rollup destination:** archive rollup table **plus** a committed markdown
-  report (cadence/window detail in `STD-198`).
+  report (cadence/window detail in `STD-199`).
 - **TUI:** add a user-facing tok/s readout in the prompt footer, next to the
   existing context/token usage, in the same slice.
 - **Card identity:** stays under `FUTURE-PROOFING` (efficiency axis, ties to
@@ -101,11 +101,11 @@ All of the following are **P0 for slice 1** (owner decision 2026-12-07):
 - **Source of truth (emit side):** ORT emits per-turn performance samples to a
   local performance store, non-blocking.
 - **Aggregation:** the central **session archive** ingests the local store
-  through the collector pass (standards-owned: `STD-198`, building on `STD-071`,
+  through the collector pass (standards-owned: `STD-199`, building on `STD-071`,
   `STD-072`, `STD-076`; redaction `STD-075`; retention `STD-077` / `STD-101`).
 - **Local-first:** samples are written locally and only aggregated by the archive
   collector; no external upload.
-- **Rollup:** `STD-198` produces per-host / per-model / per-provider summaries
+- **Rollup:** `STD-199` produces per-host / per-model / per-provider summaries
   (archive table + committed report).
 - **Existing signals to build on:** `crates/opencode-storage` token/cost columns
   (`tokens_input/output/reasoning/cache_read/cache_write`, `cost`) and
@@ -124,7 +124,7 @@ All of the following are **P0 for slice 1** (owner decision 2026-12-07):
 - [ ] Local GPU endpoint and GPU host resource samples are captured, with caller
       host + target endpoint tags.
 - [ ] Samples land in the ORT local performance store and are consumable by
-      `STD-198`'s collector ingest.
+      `STD-199`'s collector ingest.
 - [ ] A user-facing tok/s readout exists in the TUI.
 - [ ] No measurable added turn latency; collection is non-blocking.
 - [ ] No prompt/response text in performance samples.
@@ -150,7 +150,7 @@ All of the following are **P0 for slice 1** (owner decision 2026-12-07):
 - `FUTURE-PROOFING-001` Future-proofing guidance epic.
 - `FEAT-069` Profile ORT CPU hotspots with Flameox — host-side profiling that
   complements per-turn telemetry.
-- `STD-198` (standards) Ingest ORT per-turn performance telemetry into the
+- `STD-199` (standards) Ingest ORT per-turn performance telemetry into the
   central session archive — the archive half of this work.
 - `wiki/harness-substrate.md`, `wiki/agent-evaluation-strategy.md`.
 
@@ -161,7 +161,7 @@ All of the following are **P0 for slice 1** (owner decision 2026-12-07):
     GPU host resources, TUI trace/stall data, hosted providers, local GPU model
     endpoints; vanilla excluded; sink = central session archive; continuous
     background + rollup, local-first.
-  - Second pass decisions: split archive work to `STD-198`; all slice-1 metrics
+  - Second pass decisions: split archive work to `STD-199`; all slice-1 metrics
     P0; tok/s from provider usage + client span; ORT pushes local endpoint/GPU
     samples from caller; rollup = archive table + report; add TUI tok/s readout;
     keep card under `FUTURE-PROOFING`; continuous emission on by default.

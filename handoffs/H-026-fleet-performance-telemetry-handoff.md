@@ -8,7 +8,7 @@ owner: ""
 target: "development"
 blocked_reason: ""
 needs_human: ""
-items: ["FUTURE-PROOFING-018", "STD-198"]
+items: ["FUTURE-PROOFING-018", "STD-199"]
 ---
 
 # Fleet-wide performance telemetry - Handoff
@@ -25,7 +25,7 @@ readout in the TUI.
 Two cards, two repos, one ordered implementation:
 
 - **`FUTURE-PROOFING-018`** (this repo) — ORT emitter + TUI readout.
-- **`STD-198`** (`~/standards`) — archive schema / ingest / rollup / report.
+- **`STD-199`** (`~/standards`) — archive schema / ingest / rollup / report.
 
 Both cards are fully refined (no open questions). This handoff is the
 implementation runbook.
@@ -34,7 +34,7 @@ implementation runbook.
 
 - [ ] `FUTURE-PROOFING-018` implemented, verified (tests + live `ort`), and in
       `qa` with evidence, including the emit contract documented.
-- [ ] `STD-198` implemented: archive schema accepts ORT samples, collector
+- [ ] `STD-199` implemented: archive schema accepts ORT samples, collector
       ingests them, rollup + committed report exist, and the read CLI exposes a
       perf query; card in `qa` with evidence.
 - [ ] The two implementations agree on one documented sample contract (Phase A1).
@@ -47,7 +47,7 @@ implementation runbook.
   performance telemetry for the ORT harness. Emit on by default; ORT-only
   (vanilla excluded); kill switch `OPENCODE_PERF_TELEMETRY=0` /
   `perfTelemetry.enabled=false`; TUI tok/s readout in the prompt footer.
-- **`STD-198`** (`todo`, `~/standards`) — Ingest ORT per-turn performance
+- **`STD-199`** (`todo`, `~/standards`) — Ingest ORT per-turn performance
   telemetry into the central session archive. Collector copies the ORT local
   perf store via consistent snapshot; standalone `perf_sample` table; hourly +
   daily rollups; committed report lives in the standards repo.
@@ -58,7 +58,7 @@ implementation runbook.
 Phase A (ORT emit contract + emitter + TUI)   [FUTURE-PROOFING-018]
         |
         v  (consumes the A1 sample contract)
-Phase B (archive schema + ingest + rollup)     [STD-198]
+Phase B (archive schema + ingest + rollup)     [STD-199]
 ```
 
 Rationale: Phase B ingests what Phase A emits, so the **sample contract (A1)
@@ -108,7 +108,7 @@ ort-build && ort   # long turn; confirm samples emitted + tok/s readout + kill s
 **Completion:** `FUTURE-PROOFING-018` → `qa` with the contract, tests, and a live
 run recorded.
 
-## Phase B — Archive schema / ingest / rollup (`STD-198`)
+## Phase B — Archive schema / ingest / rollup (`STD-199`)
 
 Work in `~/standards` (locate the archive collector implementation per `STD-063`
 / `STD-071`; branch + PR into `development` if it is code, or commit board/docs
@@ -132,7 +132,7 @@ directly on `development` if it is board/doc only).
 buffer; `standards-session-archive` perf query returns rollups; the committed
 report is generated; no prompt/response text present.
 
-**Completion:** `STD-198` → `qa` with reconciliation evidence and the report.
+**Completion:** `STD-199` → `qa` with reconciliation evidence and the report.
 
 ## Parallel-safe steps
 
@@ -181,7 +181,7 @@ vanilla telemetry, hot-path blocking.
 ## References
 
 - `FUTURE-PROOFING-018` (this repo) — emitter + TUI.
-- `STD-198` (`~/standards`) — archive ingest/rollup.
+- `STD-199` (`~/standards`) — archive ingest/rollup.
 - `BUG-087` — predecessor (rendering rate), source card for this work.
 - `FUTURE-PROOFING-007` — one-shot efficiency scoreboard; this is continuous.
 - `FEAT-069` — Flameox host profiling (complementary).
