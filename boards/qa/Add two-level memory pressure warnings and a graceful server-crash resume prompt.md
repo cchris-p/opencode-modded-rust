@@ -91,3 +91,9 @@ the less reliable `--continue` heuristic.
   clean.
 - `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-tui` — 285 passed, including
   new memory parse/classify/hysteresis and banner tests.
+
+## Merge
+
+- PR #236 merged into `development` as `973157b` (2026-12-07).
+- Remaining gate: owner QA of the warning/critical banner and the server-loss
+  resume message; not promoted to `done`.

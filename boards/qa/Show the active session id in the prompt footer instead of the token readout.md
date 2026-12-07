@@ -55,3 +55,9 @@ for resuming a specific session and for identifying the session in bug reports.
 - Same as FEAT-090: `cargo fmt --all --check`,
   `cargo check -p opencode-tui -p opencode-cli`, and
   `cargo test -p opencode-tui` (285 passed) on the PR branch.
+
+## Merge
+
+- PR #236 merged into `development` as `973157b` (2026-12-07).
+- Remaining gate: owner QA of the footer session-id readout and header tok/s;
+  not promoted to `done`.
