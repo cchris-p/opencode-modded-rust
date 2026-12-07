@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "doing"
+status: "qa"
 created: "2026-12-04"
 ---
 
@@ -78,6 +78,8 @@ old.
   fix; never kill the live TUI's server on port 3189.
 
 ## Dev Notes (2026-12-07)
+
+PR: https://github.com/cchris-p/opencode-modded-rust/pull/232
 
 Root cause confirmed: `close-current-session.sh` signals only the TUI PID (default SIGTERM),
 which bypasses `LocalTuiServer::Drop`, so the `serve` child is reparented to init and survives.
