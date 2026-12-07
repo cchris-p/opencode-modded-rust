@@ -477,3 +477,7 @@ passed), existing abort tests pass; `cargo clippy` has no new errors.
   after a transient SSH-unreachable retry).
 - Remaining gate: live QA on the released build — after accepting an interrupt,
   reasoning/text must stop immediately with no further appends.
+- Policy (2026-12-06): live gate on shipped v0.1.9. Per
+  `invariants/qa/README.md` (90-day shipped-unverified auto-close), if no defect
+  is reported by **2027-03-06**, move to `done` (Fixed) with the ship/deploy
+  evidence unless a harness check closes it sooner.

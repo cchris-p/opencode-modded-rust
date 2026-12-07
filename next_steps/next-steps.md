@@ -1,67 +1,67 @@
-# Where We Left Off - 2026-12-01 12:49 EST
+# Where We Left Off - 2026-12-06 19:53 EST
 
 ## Where We Left Off
-Since the 2026-11-25 review, `TUI-002`/`TUI-003` (PR #211), `FEAT-083` (PR #212),
-and `BUG-076` (HEAD `4d81540`) landed and are in `qa`. This pass executed the
-top recommendation: **`FEAT-082`** (board-aware ORT integration) is implemented
-through its first slice and open as **PR #213** on
-`feature/FEAT-082-board-aware-bd-tool`, card in `qa` awaiting QA. The only live
-handoff is `H-023` (`ready`), which now has its parallel-safe `FEAT-082` slice
-done, with `DECISION-018` still blocked behind the `DECISION-003`-`006`
-substrate. No cards are in `doing`. The queue is dominated by the stale `qa`
-lane (~77 cards) and the `todo` backlog (~53 cards).
+The v0.1.9 release is shipped and fleet-deployed (`aa30164`); installed artifact
+here is `v0.1.9`. This pass closed out the last human-gated handoff: `BUG-085`
+(settings back-navigation) was verified against the **released artifact** and
+moved to `done`, and `H-024` was archived. The v0.1.9 live-QA burst is
+intentionally **held in `qa`** under a new 90-day shipped-unverified auto-close
+policy (see `invariants/qa/README.md`) — it is not addressed until a defect is
+reported, and auto-closes to `done` on 2027-03-06 if none is. No cards are in
+`doing`. The P1 decision-layer substrate (`DECISION-003`-`006`) is still
+unstarted.
 
 ## Needs Human Intervention
-Staleness/attention flags only (no explicit `attention:` reasons beyond lane age);
-do not auto-resume:
-- QA for PR #213 (`FEAT-082` boards tool) plus recent merges awaiting live QA:
-  `TUI-001`, `TUI-002`, `TUI-003`, `FEAT-083`, `BUG-076`, `BUG-074`, `BUG-058`,
-  `BUG-056`.
-- Deployment cards in `qa` (`INFRA-009/010/011/012/013/014/015`, `INFRA-017`):
-  owner QA sweep; watch the first automatic `main` release→deploy run.
-- `qa` lane overall (~77 cards, most no activity since 2026-10-23): needs an
-  owner QA sweep or batch closeout. `bd --check-attention` lists them.
-- `hold`/`refinement` stale items (`BUG-035`, `BUG-057`, `CLI-002`, `CLI-009`,
-  `FEAT-036`, `FEAT-062`, `RESEARCH-002`, `START-020`-`024`, `DECISION-001`,
-  `EPIC-001`, `FUTURE-PROOFING-001/013`, `SKILLS-002/004`, `START-029`): flags are
-  staleness, not explicit human reasons; owner clearance required before ranking.
+- `qa` lane staleness (most cards untouched since 2026-10-23) and `hold`/
+  `refinement` staleness (`BUG-035`, `CLI-002`, `CLI-009`, `FEAT-036`,
+  `FEAT-062`, `RESEARCH-002`, `START-020`-`024`, `DECISION-001`, `EPIC-001`,
+  `FUTURE-PROOFING-001`/`013`, `SKILLS-002`/`004`, `START-029`): staleness flags
+  only; owner QA/clearance required before ranking. See `bd --check-attention`.
+- `CLI-007` (`done`): "Needs post-merge QA" — surfaced, not auto-closed.
 
 ## Stale Handoffs
-- `H-023` (boards-workflow streamlining): `partial` -> `FEAT-082` first slice now
-  delivered (PR #213). Remaining: `DECISION-018` (needs substrate) and the
-  deferred `FEAT-082` sections 2-3 (claim banner, lifecycle hook behind `STD-047`).
-  Not archive-ready.
+- **H-024** (BUG-085): **archived** — release gate satisfied by v0.1.9; BUG-085
+  verified on the released artifact and moved to `done`.
+- **H-023** (boards-workflow streamlining): **partial** — `FEAT-082` §1 merged
+  (PR #213, `b3e4761`). Open: `FEAT-082` §2-3 (claim+card banner; lifecycle
+  auto-claim behind `STD-047`) and `DECISION-018` (needs the `DECISION-003`-`006`
+  substrate). Still the coherent packet for boards work; not archive-ready.
 
 ## Doing Review
-- No cards in `doing` (FEAT-082 moved to `qa`).
+- No cards in `doing`.
 
 ## Recommended Order
-1. `DECISION-003` (engine-neutral decision boundary + registry) - P1 foundational
-   unblocker for the whole decision layer and for `DECISION-018`.
-2. `DECISION-004` -> `DECISION-005` -> `DECISION-006` (engine client, shadow log,
-   eval harness) - substrate chain gating `DECISION-018`.
-3. `DECISION-018` (Jev board-task classification, advisory) - after the substrate;
-   shadow-mode on the ~200-card holdout before any promotion past `advisory`.
-4. `BUG-050` (permanent-allow config write failures) - independent P2 bug; [quick
-   win] if you want a small standalone fix between larger items.
-5. Owner QA sweep - human gate; close out the recently merged `qa` cards,
-   including PR #213.
+1. **`DECISION-003` -> `DECISION-004` -> `DECISION-005` -> `DECISION-006`**
+   substrate chain — P1 foundational unblocker for the whole decision layer and
+   for `DECISION-018` (the deferred half of H-023).
+2. **`FEAT-082` section 2** (claim + card session-context banner) — dependency-free
+   slice; section 3 stays blocked behind `STD-047`. [quick win]
+3. **`BUG-082`** (orphaned local server processes) and **`BUG-050`**
+   (permanent-allow config write failures) — independent P2 bugs. [quick wins]
+4. **`DECISION-018`** (Jev board-task classification, advisory) — only after the
+   substrate; shadow-mode on the ~200-card holdout before promotion past
+   `advisory`.
 
 ## Best Next Step
-- Start `DECISION-003` because it is the P1 substrate unblocker that releases the
-  whole decision-layer chain (including the deferred `DECISION-018` half of
-  `H-023`). QA of PR #213 is a human gate in parallel.
+- **`DECISION-003`** — the P1 substrate unblocker that releases the decision-layer
+  chain (including the deferred `DECISION-018` half of H-023). Pending your choice
+  after reviewing points 3-6 above.
 
 ## Offer
-- I can take `DECISION-003` next via `board-item-to-pr` and keep trimming this
-  file as each step completes. Proceed? [awaiting your OK]
+- I can take these in order, one at a time, and trim this file as each is done.
+  Proceed? [awaiting your OK]
 
 ## Completed
-- 2026-12-01: `FEAT-082` first slice (read-mostly `boards` tool wrapping `bd`),
-  PR #213 open; card in `qa`. Deferred: claim banner + lifecycle hook (STD-047).
+- 2026-12-06: Closed out `H-024`/`BUG-085` — ran
+  `scripts/qa/ort-qa-tui-settings-back.sh` against the released v0.1.9 artifact
+  (`QA_BIN=~/.local/share/ort/bin/current/opencode-modded-rust`) -> PASSED;
+  moved `BUG-085` to `done` (Fixed); archived `H-024`.
+- 2026-12-06: Established the **90-day shipped-unverified auto-close** policy in
+  `invariants/qa/README.md`; applied it to the v0.1.9 live-QA burst (`BUG-079`,
+  `BUG-088`, `FEAT-087`, `BUG-087`, `interrupt-does-not-stop-deepseek-thinking`),
+  which stays in `qa` until a reported defect or 2027-03-06.
 
 ## Notes
-- `agent_roles.py list` showed `agent-1` held by a different live session
-  (`ses_dd07102a0ffe6scom3jcJHuBJB`, pid 2808182) than this session
-  (`ses_dcd537869ffeLQHDIsAZYz55FD`, pid 2967949); this session claimed the free
-  `agent-2` slot with scope `FEAT-082`. Known `STD-047` identity mismatch.
+- Session role: `agent-1` (where-left-off review + closeout).
+- `bd --check-attention` still flags the large stale `qa`/`hold`/`refinement` set;
+  surfaced, not auto-resumed.

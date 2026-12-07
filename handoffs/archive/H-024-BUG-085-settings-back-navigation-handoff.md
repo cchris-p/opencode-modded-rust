@@ -1,13 +1,13 @@
 ---
 id: "H-024"
 title: "BUG-085 settings back-navigation: merge, QA, and release - Handoff"
-status: "ready"
+status: "complete"
 created: "2026-12-04"
-updated: "2026-12-04"
+updated: "2026-12-06"
 owner: ""
 target: "development"
 blocked_reason: ""
-needs_human: "development->main release requires explicit owner confirmation"
+needs_human: ""
 items: ["BUG-085"]
 ---
 
@@ -169,3 +169,9 @@ tests pass; fmt clean.
   the session transcript returns. `scripts/qa/ort-qa.sh all` -> ALL CHECKS
   PASSED. No deploy performed (owner hold). `BUG-085` remains in `qa` pending a
   `development -> main` release; the handoff is **partial**, not archive-ready.
+- 2026-12-06: **Release gate satisfied.** v0.1.9 shipped (release PR #231, merge
+  `aa30164`) and was fleet-deployed; `BUG-085`'s fix (`81383e8`) is in the
+  installed artifact (mb1 runs `0.1.9`). Ran the settings-back harness against
+  the released artifact (`QA_BIN=~/.local/share/ort/bin/current/opencode-modded-rust
+  scripts/qa/ort-qa-tui-settings-back.sh`) -> **PASSED**. `BUG-085` moved to
+  `done` (disposition Fixed). Handoff **complete**; archived.

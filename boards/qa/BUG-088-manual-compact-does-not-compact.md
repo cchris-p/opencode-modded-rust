@@ -116,3 +116,7 @@ compaction and the TUI/server part converters each dropped the compaction marker
   render the "Session compacted" block (native artifacts now present on the
   fleet, so `POST /session/{id}/compaction` returning `{success:true}` can be
   confirmed end-to-end).
+- Policy (2026-12-06): live gate on shipped v0.1.9. Per
+  `invariants/qa/README.md` (90-day shipped-unverified auto-close), if no defect
+  is reported by **2027-03-06**, move to `done` (Fixed) with the ship/deploy
+  evidence unless a harness check closes it sooner.

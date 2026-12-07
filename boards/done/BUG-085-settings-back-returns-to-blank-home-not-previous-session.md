@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "qa"
+status: "done"
 created: "2026-12-04"
-updated: "2026-12-04"
+updated: "2026-12-06"
 ---
 
 # Leaving Settings/Provider Returns To A Blank Home Session
@@ -108,6 +108,18 @@ Deterministic, agent-driven integrated QA (no human TUI pass, no deploy).
   down on exit).
 - Remaining: a `development -> main` release is intentionally **not** done yet
   (owner hold). Card stays in `qa` until the released artifact is verified.
+
+## Released-artifact QA - 2026-12-06 (v0.1.9)
+
+- Shipped in **v0.1.9** (release PR #231, merge `aa30164`); fleet deploy verified
+  on all active machines. Installed artifact on mb1:
+  `~/.local/share/ort/bin/current/opencode-modded-rust` reports `0.1.9`.
+- Ran the deterministic harness against the **released artifact** directly
+  (`QA_BIN=~/.local/share/ort/bin/current/opencode-modded-rust
+  scripts/qa/ort-qa-tui-settings-back.sh`): **PASSED** — after `Esc` the pane
+  showed the session transcript (`# QA mock reply.` + the `hello` prompt), not a
+  blank Home.
+- Disposition: **Fixed**.
 
 ## Related
 

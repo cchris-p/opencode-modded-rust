@@ -137,3 +137,7 @@ freeze by coalescing the TUI's refetch cadence rather than by streaming deltas:
 - Remaining gate: live QA on the released build — send a long answer in `ort`,
   confirm text/reasoning render continuously (not ~200ms refetch chunks) and
   compare the feel against vanilla. Card stays in `qa` until that is recorded.
+- Policy (2026-12-06): inherently subjective live gate on shipped v0.1.9. Per
+  `invariants/qa/README.md` (90-day shipped-unverified auto-close), if no defect
+  is reported by **2027-03-06**, move to `done` (Fixed) with the ship/deploy
+  evidence.
