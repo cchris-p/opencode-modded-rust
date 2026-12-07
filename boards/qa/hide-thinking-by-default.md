@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: "docs/opencode-tui.md"
-status: "doing"
+status: "qa"
 created: "2026-12-06"
 updated: "2026-12-06"
 ---
@@ -127,3 +127,12 @@ Owner request (2026-12-06):
 - Default hidden uses the existing `show_thinking == false` behavior: reasoning
   parts are not rendered. A collapsed `▶ Thinking (N lines)` indicator while
   hidden is left as a separate follow-up per the card.
+## QA Handoff
+
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/233 (base
+  `development`, branch `feat/FEAT-089-hide-thinking-default`).
+- Verify on a clean state dir with no `thinking_visibility` entry: reasoning is
+  hidden at first launch; `/thinking` reveals it; restart keeps the toggled
+  choice.
+- Verify `tui.thinking: true` and `tui.thinking: false` in `opencode.json` are
+  honored on separate runs.
