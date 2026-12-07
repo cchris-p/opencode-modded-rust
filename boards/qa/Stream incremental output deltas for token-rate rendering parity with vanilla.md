@@ -100,6 +100,9 @@ freeze by coalescing the TUI's refetch cadence rather than by streaming deltas:
   path, reasoning display only.
 - `FUTURE-PROOFING-007` Build the harness efficiency scoreboard against vanilla - this card removes an
   actual harness-caused latency/feel regression that scoreboard should reflect.
+- `FUTURE-PROOFING-018` Continuous fleet-wide performance telemetry for the ORT harness - follow-up;
+  this card fixes the rendering rate, that card measures and tracks the real tok/s and turn metrics
+  across the fleet.
 
 ## Dev Notes
 
