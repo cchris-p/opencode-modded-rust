@@ -38,8 +38,22 @@ These two changes only, applied to a message rendered in the queued state.
 
 - Placement/ordering of the queued row, hoisting, or the queue region. Deprecated from this
   card.
-- Changing `QUEUED` badge/footer text, colors, or lifecycle.
+- ~~Changing `QUEUED` badge/footer text, colors, or lifecycle.~~ Superseded by the
+  2026-12-07 QA feedback below (remove the `QUEUED` badge, keep the acknowledgement footer,
+  recolor the strip).
 - State-handling/correctness of queued markers (that is `BUG-079`).
+
+## QA Feedback (2026-12-07)
+
+Owner QA of the shipped queued styling requested three refinements:
+
+1. **Alignment.** There is horizontal margin/padding between the terminal's left edge and the
+   orange queued strip. Remove it so the strip aligns with the prompt input box's left border.
+2. **No `QUEUED` badge.** Remove the `QUEUED` text and use the acknowledgement debug indicator
+   (`✓ acknowledged · will be considered`) as the queued-row indicator.
+3. **Color.** Change the reddish-orange strip (`Rgb(236, 91, 43)`) to the standard orange used
+   by the build indicator (`Rgb(245, 167, 66)` / the theme's build-agent accent) for
+   consistency.
 
 ## Done When
 
@@ -80,3 +94,39 @@ These two changes only, applied to a message rendered in the queued state.
 - Remote and local task branch cleaned up; checkout returned to synced `development`.
 - Awaiting QA on `development`; no QA report recorded yet. Merge alone does not promote this
   card.
+
+## Implementation (2026-12-07)
+
+Applied the QA refinements from above.
+
+- **Strip alignment.** The transcript's left frame is no longer drawn as a
+  `Paragraph` block border (which pushed message content one column right of the input box).
+  It is now painted as a per-line frame in `session.rs::paint_left_frame`. A queued line uses
+  the orange strip as its frame cell and drops the leading `┃` from its own gutter, so the
+  strip starts at the same column as the prompt input box border. A full-height `Block` left
+  border underlay preserves the frame on empty rows below the windowed content.
+- **Badge removed.** `session_message.rs::render_user_message_with_code` no longer emits the
+  ` QUEUED ` badge; a queued row's pending indicator is the acknowledgement footer
+  (`✓ acknowledged · will be considered`). The consumed state still shows
+  `✓ acknowledged · now being considered`.
+- **Standard orange.** `message_palette.rs::queued_border_color` now returns the build-agent
+  accent (`theme.agent_colors[hash("build") % len]`, i.e. `theme.warning` /
+  `Rgb(245, 167, 66)` for the default `opencode` theme) instead of the hardcoded
+  `Rgb(236, 91, 43)`, matching the prompt input box's build indicator.
+- **Tests.** Updated the queued badge/footer unit tests; added a regression test
+  (`queued_strip_aligns_with_the_prompt_input_border_and_uses_build_orange`) asserting the
+  queued strip column equals the prompt input border column and carries the build orange.
+  Updated the transcript ordering tests to assert the acknowledgement footer instead of the
+  removed badge.
+- **Docs.** `invariants/message-queuing.md` invariant 7 and decision 7 now record the orange
+  strip + acknowledgement footer (no `QUEUED` badge).
+- Verification: `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-tui --lib` (276 passed),
+  `cargo fmt -p opencode-tui -- --check` clean, `cargo clippy -p opencode-tui --all-targets`
+  (pre-existing warnings only).
+
+## Merge (2026-12-07)
+
+- Implemented directly on `development` (owner requested direct implement/merge) in the
+  `fix(tui): align queued strip with input box and use build orange` commit.
+- Card stays in `qa`; visual QA of the aligned build-orange strip, absent `QUEUED` badge, and
+  acknowledgement footer is the remaining gate.

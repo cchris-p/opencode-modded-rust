@@ -128,3 +128,14 @@ the runtime request one more slice / a different source / fall back?
 - `wiki/decision-layer.md`
 - `invariants/workspace-intelligence.md`
 - `invariants/decision-layer.md`
+
+## Gate (2026-12-06)
+
+Implementation of this card is **blocked** until both gates clear:
+
+- `SCOPE-020` - ScopeMux live-usage + owner QA must pass (on pass, all ScopeMux
+  cards move to `done`).
+- `DECISION-019` (DECISION-CONFIRMATION) - owner confirms the decision-layer
+  direction after ScopeMux is proven live; itself blocked by `SCOPE-020`.
+
+No `DECISION-*` implementation starts before these clear.

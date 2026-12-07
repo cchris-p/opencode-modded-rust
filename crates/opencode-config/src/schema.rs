@@ -51,6 +51,16 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub autoupdate: Option<AutoUpdateMode>,
 
+    /// Continuous performance telemetry (`FUTURE-PROOFING-018`). On by default;
+    /// set `perfTelemetry.enabled = false` (or `OPENCODE_PERF_TELEMETRY=0`) to
+    /// disable emission of per-turn performance samples.
+    #[serde(
+        rename = "perfTelemetry",
+        alias = "perf_telemetry",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub perf_telemetry: Option<PerfTelemetryConfig>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_providers: Vec<String>,
 
@@ -473,6 +483,13 @@ impl<'de> Deserialize<'de> for SkillsConfig {
 pub struct WatcherConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignore: Vec<String>,
+}
+
+/// `perfTelemetry` config block. `enabled` defaults to on.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PerfTelemetryConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

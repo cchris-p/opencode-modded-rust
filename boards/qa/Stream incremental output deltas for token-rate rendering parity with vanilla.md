@@ -100,6 +100,9 @@ freeze by coalescing the TUI's refetch cadence rather than by streaming deltas:
   path, reasoning display only.
 - `FUTURE-PROOFING-007` Build the harness efficiency scoreboard against vanilla - this card removes an
   actual harness-caused latency/feel regression that scoreboard should reflect.
+- `FUTURE-PROOFING-018` Continuous fleet-wide performance telemetry for the ORT harness - follow-up;
+  this card fixes the rendering rate, that card measures and tracks the real tok/s and turn metrics
+  across the fleet.
 
 ## Dev Notes
 
@@ -127,3 +130,17 @@ freeze by coalescing the TUI's refetch cadence rather than by streaming deltas:
   `crates/opencode-tui/src/context/session_context.rs`.
 - Vanilla reference: `$HOME/repos/opencode-modded` `dev`, pinned `f54ce313b`
   (`packages/opencode/src/session/processor.ts`, `session.ts`).
+
+## Release (2026-12-06)
+
+- Shipped in **v0.1.9** (release PR #231, merge `aa30164`, release `v0.1.9`).
+- Fleet deploy verified at `aa30164` on all active machines: matrillobase1,
+  matrillosub1/2, j8rsxy, webapps, jasper, panda-express, and xp-farmer (retried
+  after a transient SSH-unreachable skip).
+- Remaining gate: live QA on the released build — send a long answer in `ort`,
+  confirm text/reasoning render continuously (not ~200ms refetch chunks) and
+  compare the feel against vanilla. Card stays in `qa` until that is recorded.
+- Policy (2026-12-06): inherently subjective live gate on shipped v0.1.9. Per
+  `invariants/qa/README.md` (90-day shipped-unverified auto-close), if no defect
+  is reported by **2027-03-06**, move to `done` (Fixed) with the ship/deploy
+  evidence.

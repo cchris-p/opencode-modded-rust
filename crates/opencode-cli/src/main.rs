@@ -1046,17 +1046,34 @@ async fn run_tui(
         std::env::set_var("OPENCODE_TUI_SESSION", session_id);
     }
 
-    let run_result = tokio::task::spawn_blocking(|| opencode_tui::run_tui())
-        .await
-        .map_err(|e| anyhow::anyhow!("TUI task panicked: {}", e))?;
+    let run_result = tokio::task::spawn_blocking(|| opencode_tui::run_tui()).await;
+
+    // The TUI records the last session the user actually viewed so a crash can
+    // name it precisely. Read before clearing the TUI env block.
+    let active_session = std::env::var("OPENCODE_TUI_ACTIVE_SESSION")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
 
     std::env::remove_var("OPENCODE_TUI_BASE_URL");
     std::env::remove_var("OPENCODE_TUI_MODEL");
     std::env::remove_var("OPENCODE_TUI_PROMPT");
     std::env::remove_var("OPENCODE_TUI_AGENT");
     std::env::remove_var("OPENCODE_TUI_SESSION");
+    std::env::remove_var("OPENCODE_TUI_ACTIVE_SESSION");
 
-    let tui_exit = run_result?;
+    let tui_exit = match run_result {
+        Ok(Ok(exit)) => exit,
+        Ok(Err(err)) => {
+            eprintln!("\nThe ORT session ended with an error: {err}");
+            print_resume_hint(active_session.as_deref());
+            return Err(err);
+        }
+        Err(join_err) => {
+            eprintln!("\nThe ORT session terminated unexpectedly: {join_err}");
+            print_resume_hint(active_session.as_deref());
+            return Err(anyhow::anyhow!("TUI task panicked: {join_err}"));
+        }
+    };
     match tui_exit {
         opencode_tui::TuiExit::Detach { session_id } => {
             if let Some(server) = local_server.as_mut() {
@@ -1070,8 +1087,20 @@ async fn run_tui(
                 eprintln!("{line}");
             }
         }
+        opencode_tui::TuiExit::ServerLost { session_id } => {
+            // The backend stopped answering (often the host OOM-killer). Stop a
+            // hung child if it is still alive, then print the exact resume
+            // command so the user is not left guessing with `--continue`.
+            if let Some(server) = local_server.as_mut() {
+                server.stop();
+            }
+            eprintln!("\nThe local ORT server stopped unexpectedly.");
+            eprintln!("This is usually memory pressure (the host OOM-killer).");
+            eprintln!("Your session is stored on disk; reopen it with:");
+            print_resume_hint(session_id.as_deref().or(active_session.as_deref()));
+        }
         opencode_tui::TuiExit::Exit { session_id } => {
-            print_resume_hint(session_id.as_deref());
+            print_resume_hint(session_id.as_deref().or(active_session.as_deref()));
         }
     }
 
@@ -1136,6 +1165,18 @@ struct LocalTuiServer {
 impl LocalTuiServer {
     fn detach(&mut self) {
         self.terminate_on_drop = false;
+    }
+
+    /// Terminate the local server now (kill + reap) if it is still running.
+    /// Used on the server-lost path so a hung, memory-starved child does not
+    /// keep consuming the host after the TUI has exited.
+    fn stop(&mut self) {
+        self.terminate_on_drop = false;
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

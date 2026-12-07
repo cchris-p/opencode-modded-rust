@@ -974,6 +974,9 @@ pub struct MessageInfo {
     /// not yet been consumed by a run.
     pub queued: bool,
     pub cost: f64,
+    /// Decode tokens/second for this assistant step (`FUTURE-PROOFING-018`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tok_per_s: Option<f64>,
     pub tokens: MessageTokensInfo,
 }
 
@@ -1170,6 +1173,10 @@ fn message_to_info(session_id: &str, message: &opencode_session::SessionMessage)
             .map(|s| s.to_string()),
         queued: is_queued_pending(message),
         cost,
+        tok_per_s: message
+            .metadata
+            .get("perf_tok_per_s")
+            .and_then(|v| v.as_f64()),
         tokens: MessageTokensInfo {
             input: usage.input_tokens,
             output: usage.output_tokens,
@@ -5174,6 +5181,13 @@ async fn run_prompt_turn(
     // `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true` or
     // `experimental.background_subagents` in config.
     let workspace_config = load_config(FsPath::new(&session.directory)).ok();
+    // FUTURE-PROOFING-018: resolve the continuous performance telemetry switch
+    // (config `perfTelemetry.enabled` overridden by `OPENCODE_PERF_TELEMETRY`).
+    let perf_enabled = workspace_config
+        .as_ref()
+        .and_then(|config| config.perf_telemetry.as_ref())
+        .and_then(|perf| perf.enabled);
+    opencode_util::perf::configure(perf_enabled);
     let experimental_background_subagents = workspace_config
         .as_ref()
         .map(|config| config.experimental_background_subagents())

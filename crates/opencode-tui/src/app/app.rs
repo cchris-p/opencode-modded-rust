@@ -19,6 +19,7 @@ use crate::api::{
 use crate::app::state::AppState;
 use crate::app::terminal;
 use crate::command::{CommandAction, CommandRegistry};
+use crate::components::{memory_banner_height, render_memory_banner};
 use crate::components::{
     Agent, AgentSelectDialog, AlertDialog, CommandPalette, ForkDialog, ForkEntry, HelpDialog,
     HomeView, McpDialog, McpItem, Model, ModelSelectDialog, PermissionAction, PermissionPrompt,
@@ -34,6 +35,7 @@ use crate::context::{
     MessageRole, RevertInfo, Session, SessionStatus, TokenUsage, UpdateNotice,
 };
 use crate::event::{CustomEvent, Event, StateChange};
+use crate::memory::{MemoryLevel, MemoryMonitor};
 use crate::router::Route;
 use crate::trace;
 use crate::ui::{next_scroll_offset, AutoScroll, Clipboard, ContentSelection, CopyRow, Selection};
@@ -143,6 +145,13 @@ pub struct App {
     permission_prompt: PermissionPrompt,
     question_prompt: QuestionPrompt,
     toast: Toast,
+    /// Advisory system-memory pressure monitor (warning/critical banner).
+    memory: MemoryMonitor,
+    /// Last session the user viewed, retained across routes so a crash path can
+    /// print an exact `--session <id>` resume command even from Home.
+    last_session_id: Option<String>,
+    /// Set when the local server stopped answering; changes the exit message.
+    server_lost: bool,
     /// Snapshot of rendered screen lines for text selection copy.
     screen_lines: Vec<String>,
     /// Content-line anchored selection for the session transcript (FEAT-072).
@@ -314,6 +323,9 @@ impl App {
             permission_prompt: PermissionPrompt::new(),
             question_prompt: QuestionPrompt::new(),
             toast: Toast::new(),
+            memory: MemoryMonitor::from_env(),
+            last_session_id: None,
+            server_lost: false,
             screen_lines: Vec::new(),
             transcript_selection: None,
             transcript_lines: HashMap::new(),
@@ -431,10 +443,12 @@ impl App {
 
         let session_id = match self.context.current_route() {
             Route::Session { session_id } => Some(session_id),
-            _ => None,
+            _ => self.last_session_id.clone(),
         };
         let exit = if self.state == AppState::Detaching {
             TuiExit::Detach { session_id }
+        } else if self.server_lost {
+            TuiExit::ServerLost { session_id }
         } else {
             TuiExit::Exit { session_id }
         };
@@ -596,10 +610,14 @@ impl App {
                 }
 
                 if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
-                    // If there's an active selection, copy it (TS parity). Otherwise Ctrl+C
-                    // clears the prompt input field instead of quitting the session.
-                    if self.selection.is_active() {
-                        self.copy_selection();
+                    // Copy only when there is a real (non-empty) selection. A plain
+                    // click leaves a zero-length selection active, so `is_active()`
+                    // alone would copy nothing and skip clearing the prompt. When
+                    // nothing is actually selected, Ctrl+C clears the prompt input
+                    // field instead of quitting the session.
+                    if let Some(text) = self.selection_text() {
+                        self.write_selection_to_clipboard(&text);
+                        self.clear_selection();
                         return Ok(());
                     }
                     self.slash_popup.close();
@@ -1012,6 +1030,15 @@ impl App {
                 self.paste_into_active_input(&text);
             }
             Event::Custom(event) => match event {
+                CustomEvent::ServerLost => {
+                    // The server stopped answering after a successful
+                    // connection. Leave the loop so the terminal is restored and
+                    // the CLI can print the exact resume command instead of
+                    // leaving the TUI frozen on a dead backend.
+                    self.server_lost = true;
+                    self.state = AppState::Exiting;
+                    self.event_caused_change = true;
+                }
                 CustomEvent::StateChanged(StateChange::SessionUpdated(session_id)) => {
                     trace::record_session_updated();
                     if let Route::Session { session_id: active } = self.context.current_route() {
@@ -1052,6 +1079,9 @@ impl App {
                     }
                 }
                 CustomEvent::StateChanged(StateChange::SessionStatusBusy(session_id)) => {
+                    // FUTURE-PROOFING-018: capture the trace-counter baseline for
+                    // this turn so Idle can emit correlated client metrics.
+                    trace::perf_turn_begin();
                     // A newly busy session means any prior confirmed interrupt has
                     // been resolved (cancelled turn drained or a queued turn
                     // started), so the pending latch can be released.
@@ -1060,6 +1090,7 @@ impl App {
                     self.sync_prompt_spinner_state();
                 }
                 CustomEvent::StateChanged(StateChange::SessionStatusIdle(session_id)) => {
+                    trace::perf_turn_end(&session_id);
                     self.set_session_status(session_id, SessionStatus::Idle);
                     // The turn ended; pull the final transcript immediately so the
                     // completed content appears without waiting for the periodic
@@ -1166,6 +1197,22 @@ impl App {
                 tick_changed |= self.toast.tick(TICK_RATE_MS);
                 tick_changed |= self.prompt.tick_spinner(TICK_RATE_MS);
                 tick_changed |= self.sync_prompt_spinner_state();
+                if let Some(level) = self.memory.maybe_sample(Instant::now()) {
+                    tick_changed = true;
+                    if let Some(banner) = self.memory.banner() {
+                        let toast_variant = match level {
+                            MemoryLevel::Warning => ToastVariant::Warning,
+                            MemoryLevel::Critical => ToastVariant::Error,
+                            MemoryLevel::Normal => ToastVariant::Info,
+                        };
+                        let toast_ms = match level {
+                            MemoryLevel::Warning => 10_000,
+                            MemoryLevel::Critical => 20_000,
+                            MemoryLevel::Normal => 3_000,
+                        };
+                        self.toast.show(toast_variant, &banner.text, toast_ms);
+                    }
+                }
                 if self.update_config.enabled
                     && self.update_config.interval.as_secs() > 0
                     && !self.update_check_in_flight
@@ -2427,10 +2474,12 @@ impl App {
         self.prompt.clear();
     }
 
-    /// Copy the current screen selection to clipboard and show a toast.
-    fn copy_selection(&mut self) {
+    /// Text for the current screen/transcript selection, or `None` when the
+    /// selection is empty (for example a plain click with no drag) or only
+    /// whitespace. Callers use this to copy only when there is real content.
+    fn selection_text(&self) -> Option<String> {
         if !self.selection.is_active() {
-            return;
+            return None;
         }
 
         // Transcript selections use content coordinates, which lets copy span a
@@ -2445,6 +2494,19 @@ impl App {
                     .get_selected_text(|row| lines.get(row as usize).cloned())
                     .as_str(),
             )
+        };
+
+        if text.trim().is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+
+    /// Copy the current screen selection to clipboard and show a toast.
+    fn copy_selection(&mut self) {
+        let Some(text) = self.selection_text() else {
+            return;
         };
         self.write_selection_to_clipboard(&text);
         self.clear_selection();
@@ -4990,10 +5052,15 @@ impl App {
         let route = self.context.current_route();
         if let Route::Session { session_id } = &route {
             self.ensure_session_view(session_id);
+            if self.last_session_id.as_deref() != Some(session_id.as_str()) {
+                self.last_session_id = Some(session_id.clone());
+                std::env::set_var("OPENCODE_TUI_ACTIVE_SESSION", session_id);
+            }
         } else {
             self.active_session_id = None;
             self.session_view = None;
         }
+        let memory_banner = self.memory.banner();
 
         let context = self.context.clone();
         let prompt = &self.prompt;
@@ -5070,6 +5137,29 @@ impl App {
                 let modal_backdrop = ratatui::widgets::Block::default()
                     .style(ratatui::style::Style::default().bg(theme.background_menu));
                 frame.render_widget(modal_backdrop, area);
+            }
+
+            // Persistent memory-pressure banner. Sits just above the prompt when
+            // one is visible, otherwise on the bottom edge, so it never covers
+            // the prompt or dialogs it does not need to.
+            if let Some(banner) = memory_banner.as_ref() {
+                let width = area.width.saturating_sub(4).max(8);
+                let height = memory_banner_height(&banner.text, width);
+                let x = area.x + (area.width.saturating_sub(width)) / 2;
+                let y = match prompt_anchor {
+                    Some(anchor) if anchor.y >= area.y.saturating_add(height) => {
+                        anchor.y.saturating_sub(height)
+                    }
+                    Some(_) => area.y,
+                    None => area.bottom().saturating_sub(height),
+                };
+                let banner_area = ratatui::layout::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                render_memory_banner(frame, banner_area, &theme, banner.level, &banner.text);
             }
 
             // Anchor the inline slash menu to the prompt it was opened from. When the
@@ -5890,6 +5980,13 @@ fn resolve_tui_base_url() -> String {
 
 fn spawn_server_event_listener(event_tx: Sender<Event>, base_url: String) {
     thread::spawn(move || {
+        // A local server that has answered at least once but then stops
+        // answering for this many consecutive retries (roughly five seconds at
+        // the 400 ms cadence) is treated as lost. This keeps transient blips
+        // from tearing down the TUI while still surfacing a dead backend.
+        const RETRY_DELAY: Duration = Duration::from_millis(400);
+        const LOST_AFTER_FAILURES: u32 = 12;
+
         let client = match reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(2))
             .build()
@@ -5902,6 +5999,8 @@ fn spawn_server_event_listener(event_tx: Sender<Event>, base_url: String) {
         };
 
         let event_url = format!("{}/event", base_url.trim_end_matches('/'));
+        let mut connected_once = false;
+        let mut consecutive_failures: u32 = 0;
         loop {
             match client
                 .get(&event_url)
@@ -5909,25 +6008,37 @@ fn spawn_server_event_listener(event_tx: Sender<Event>, base_url: String) {
                 .send()
             {
                 Ok(response) if response.status().is_success() => {
+                    connected_once = true;
+                    consecutive_failures = 0;
                     consume_server_event_stream(response, &event_tx);
+                    // The stream ended (server closed the socket, likely because
+                    // it died). Count it and let the retry loop decide whether
+                    // this was a blip or a real loss.
+                    consecutive_failures = consecutive_failures.saturating_add(1);
                 }
                 Ok(response) => {
+                    consecutive_failures = consecutive_failures.saturating_add(1);
                     tracing::debug!(
                         url = %event_url,
                         status = %response.status(),
                         "server event stream subscription rejected"
                     );
-                    thread::sleep(Duration::from_millis(400));
                 }
                 Err(err) => {
+                    consecutive_failures = consecutive_failures.saturating_add(1);
                     tracing::debug!(
                         url = %event_url,
                         %err,
                         "server event stream disconnected"
                     );
-                    thread::sleep(Duration::from_millis(400));
                 }
             }
+
+            if connected_once && consecutive_failures >= LOST_AFTER_FAILURES {
+                let _ = event_tx.send(Event::Custom(CustomEvent::ServerLost));
+                break;
+            }
+            thread::sleep(RETRY_DELAY);
         }
     });
 }

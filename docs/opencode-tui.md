@@ -32,6 +32,13 @@ Defined in: `crates/opencode-tui/src/branding.rs`
 - Braille/KnightRider switchable spinner
 - Refined message block layout and status line
 - Syntect code highlighting and path-aware completion
+- Two-level advisory memory-pressure banner (`Warning` / `Critical`) from the
+  `memory` module, with env-configurable thresholds (`OPENCODE_MEMORY_WARNING_MB`,
+  `OPENCODE_MEMORY_CRITICAL_MB`, `OPENCODE_MEMORY_WATCH`)
+- Prompt footer shows the active session id (the token/cost readout lives in
+  the session header and sidebar `Context` section)
+- Server-loss detection: if the local server stops answering, the TUI exits
+  gracefully and the CLI prints `ort --session <id>` for the last active session
 
 ## Display state and toggles
 
@@ -42,8 +49,9 @@ Defined in: `crates/opencode-tui/src/branding.rs`
 - Startup precedence: persisted `kv.json` value > `opencode.json` `tui` default
   > built-in default. See
   `crates/opencode-tui/src/context/app_context.rs` (`new_with_config`).
-- `/thinking` surfaces live reasoning content by default; any block can be
-  manually collapsed to the `▶ Thinking (N lines)` header.
+- Reasoning content is hidden by default; `/thinking` surfaces live reasoning
+  for the session. When reasoning is shown, any block can be manually collapsed
+  to the `▶ Thinking (N lines)` header.
 - Tool calls render through the shared block pipeline (gutter, background,
   padding, word-aware wrapping). Bash/shell uses a distinct terminal block: a
   `$`-prefixed command wrapped to width, output in an inset `│` region, and a

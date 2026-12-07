@@ -179,3 +179,12 @@ Wave 1 deliberately avoids decisions that depend on the V1 task-stage rewrite.
 - `invariants/decision-layer.md`
 - `TP-026` / `TP-029` in `transcript-pulls` (benchmark and economics reference)
 - `STD-089` Jev/Laya umbrella (fine-tuning route)
+
+## Gate (2026-12-06)
+
+All `DECISION-*` implementation is **blocked** until both gates clear:
+
+- `SCOPE-020` - ScopeMux live-usage + owner QA must pass (on pass, all ScopeMux
+  cards move to `done`).
+- `DECISION-019` (DECISION-CONFIRMATION) - owner confirms the decision-layer
+  direction after ScopeMux is proven live; itself blocked by `SCOPE-020`.

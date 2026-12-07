@@ -11,10 +11,6 @@ use super::markdown::MarkdownRenderer;
 use crate::context::{Message, MessagePart};
 use crate::theme::Theme;
 
-/// Bright orange used for the strip beside a queued message so it reads as
-/// pending at a glance regardless of the active theme.
-const QUEUED_STRIP_ORANGE: Color = Color::Rgb(236, 91, 43);
-
 /// Render a user message and return the raw source lines of its code blocks.
 pub fn render_user_message_with_code(
     msg: &Message,
@@ -28,7 +24,7 @@ pub fn render_user_message_with_code(
     let mut code_blocks = Vec::new();
     let border_char = if queued { "┃ " } else { "  " };
     let border_style = if queued {
-        Style::default().fg(QUEUED_STRIP_ORANGE)
+        Style::default().fg(super::message_palette::queued_border_color(theme))
     } else {
         Style::default().fg(user_border_color_for_agent(agent, theme))
     };
@@ -77,19 +73,14 @@ pub fn render_user_message_with_code(
     }
 
     if queued {
-        // Vanilla replaces the timestamp row with a ` QUEUED ` badge whenever
-        // the message is queued, independent of the timestamps setting.
-        let badge_bg = user_border_color_for_agent(agent, theme);
-        let badge_style = Style::default()
-            .bg(badge_bg)
-            .fg(theme.selected_foreground(Some(badge_bg)))
-            .add_modifier(Modifier::BOLD);
+        // Queued prompts show only the acknowledgement footer (no `QUEUED`
+        // badge); the footer is the debug indicator that the prompt was
+        // accepted and will be considered.
         if !lines.is_empty() {
             lines.push(Line::from(vec![
                 Span::styled(border_char, border_style),
-                Span::styled(" QUEUED ", badge_style),
                 Span::styled(
-                    " \u{2713} acknowledged \u{00b7} will be considered",
+                    "\u{2713} acknowledged \u{00b7} will be considered",
                     Style::default().fg(theme.success),
                 ),
             ]));
@@ -138,7 +129,7 @@ pub fn render_user_message_with_code(
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use ratatui::style::{Color, Modifier};
+    use ratatui::style::Color;
 
     use super::render_user_message_with_code;
     use crate::context::{Message, MessageRole, TokenUsage};
@@ -205,7 +196,10 @@ mod tests {
             .and_then(|line| line.spans.first())
             .expect("queued message should have a leading strip span");
         assert_eq!(strip.content.as_ref(), "┃ ");
-        assert_eq!(strip.style.fg, Some(super::QUEUED_STRIP_ORANGE));
+        assert_eq!(
+            strip.style.fg,
+            Some(super::super::message_palette::queued_border_color(&theme))
+        );
 
         for line in &lines {
             assert_eq!(
@@ -227,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_user_message_renders_badge_instead_of_timestamp() {
+    fn queued_user_message_renders_footer_instead_of_timestamp() {
         let theme = Theme::default();
         let message = Message {
             id: "msg-1".to_string(),
@@ -248,14 +242,23 @@ mod tests {
         };
 
         let lines = render_user_message_with_code(&message, &theme, true, None, true, false).0;
-        let badge = lines
+        assert!(
+            !lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .any(|span| span.content.contains("QUEUED")),
+            "the queued row must not render a QUEUED badge"
+        );
+        let footer = lines.last().expect("queued message should render a footer");
+        let text: String = footer
+            .spans
             .iter()
-            .flat_map(|line| line.spans.iter())
-            .find(|span| span.content.contains("QUEUED"))
-            .expect("queued message should render a QUEUED badge");
-        assert_eq!(badge.content.as_ref(), " QUEUED ");
-        assert!(badge.style.add_modifier.contains(Modifier::BOLD));
-        assert!(badge.style.bg.is_some());
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(
+            text.contains("acknowledged") && text.contains("will be considered"),
+            "queued footer must be the acknowledgement indicator: {text:?}"
+        );
 
         let timestamp_rows = lines.iter().filter(|line| {
             line.spans
@@ -265,12 +268,12 @@ mod tests {
         assert_eq!(
             timestamp_rows.count(),
             0,
-            "badge must replace the timestamp row"
+            "footer must replace the timestamp row"
         );
     }
 
     #[test]
-    fn queued_badge_shows_even_without_timestamps() {
+    fn queued_footer_shows_even_without_timestamps() {
         let theme = Theme::default();
         let message = Message {
             id: "msg-1".to_string(),
@@ -291,10 +294,23 @@ mod tests {
         };
 
         let lines = render_user_message_with_code(&message, &theme, false, None, true, false).0;
-        assert!(lines
+        let footer = lines.last().expect("queued message should render a footer");
+        let text: String = footer
+            .spans
             .iter()
-            .flat_map(|line| line.spans.iter())
-            .any(|span| span.content == " QUEUED "));
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(
+            text.contains("acknowledged"),
+            "queued footer must always show: {text:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .any(|span| span.content.contains("QUEUED")),
+            "the queued row must not render a QUEUED badge"
+        );
     }
 
     #[test]

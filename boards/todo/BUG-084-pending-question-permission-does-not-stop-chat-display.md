@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "qa"
+status: "todo"
 created: "2026-12-04"
-updated: "2026-12-04"
+updated: "2026-12-06"
 ---
 
 # Pending question/permission prompt leaves the chat looking like it is still thinking/running
@@ -119,3 +119,105 @@ New QA checks added to the `QA-003` suite; see `docs/qa-self-qa.md`.
   show `waiting for your answer`, no spinner/`running…`).
 - Card stays in `qa` for owner live confirmation; the code and release are
   delivered.
+
+## Recurrence on v0.1.9 - 2026-12-06 (another attempt needed)
+
+Owner report on the installed stable binary:
+
+> version 0.1.9 is installed. when questions are asked or when permissions are
+> requested, chat keeps going instead of stopping. update board item. we need yet
+> another attempt
+
+Verified locally:
+
+- Installed artifact `~/.local/share/ort/bin/current/opencode-modded-rust
+  --version` prints `opencode-modded-rust 0.1.9`.
+- The same binary still shows the non-stopping behavior for both a `question`
+  and a permission ask, so the `v0.1.7` `awaiting_input` fix and its QA pass did
+  not cover the path the owner actually hit.
+
+This report reopens the card. "Keeps going" now has two possible meanings and
+the next attempt must distinguish them before changing code:
+
+- **Display-only recurrence** - the run actually parks but the TUI still renders
+  the turn as active (spinner, `thinking  esc interrupt`, `running…`). This means
+  `BUG-084`'s `awaiting_input` derivation is still missing a real path.
+- **Runtime recurrence** - the run issues another model step, streams more text,
+  or executes another tool while the prompt is pending. That is a `BUG-056`
+  suspend-contract regression and must be handled there, not only in the display
+  layer.
+
+### Candidate gaps to check first
+
+1. **`awaiting_input` only trusts the prompt UI state.** It is derived from
+   `permission_prompt.is_open || question_prompt.is_open`
+   (`crates/opencode-tui/src/app/app.rs:4901`, `:4988`). If either prompt fails
+   to open for the pending ask, the turn is presented as active again even
+   though the server is parked.
+2. **Pending interactions are discovered only by polling the active session.**
+   `sync_pending_interactions` filters permissions to the exact active session
+   (`app.rs:3906-3911`) while questions come from `list_questions(session_id)`
+   (`app.rs:3914`). A permission ask from a child/`task` session is therefore
+   not surfaced, unlike a child question (`BUG-056` option-A aggregation).
+3. **No pending-interaction sync while streaming.** During
+   `SessionStatus::Running` the tick intentionally skips the periodic full
+   session sync (`app.rs:1199-1206`), so prompt discovery relies on
+   `session.updated` events plus the 200 ms stream-sync throttle. A dropped,
+   deferred, or coalesced event can leave the prompt closed and the spinner
+   running.
+4. **The child/subagent runner has a question callback but no permission ask
+   callback.** `prompt_child_subagent` installs
+   `.with_ask_question_callback(...)` (`crates/opencode-server/src/routes.rs:4071`)
+   but only the main runner installs `.with_ask_callback(permission_callback)`
+   (`routes.rs:5188-5189`). With no callback, `ToolContext::ask_permission`
+   returns `Ok(())` (`crates/opencode-tool/src/tool.rs:619-625`), so a subagent
+   permission ask is silently auto-approved and never parks or prompts.
+
+### Diagnostics required for this attempt
+
+- Reproduce on the installed `v0.1.9` artifact and on a `development` build from
+  this checkout; record the binary path and version for each.
+- Record which surface was pending (`question` vs permission), and whether the
+  turn belonged to the main session or a `task` subagent.
+- After the prompt appears, capture whether any new assistant text,
+  `message.part.delta`, tool call, or `session.updated` step arrives. If yes, the
+  runtime is continuing (treat as `BUG-056`); if no, only the display is wrong.
+- Capture the session id, server log, and the sequence of `question.asked` /
+  `permission.request` / `question.replied` / `permission.replied` /
+  `session.updated` events.
+- Check whether `question_prompt.is_open` / `permission_prompt.is_open` were
+  actually set while the run was parked; if not, identify which sync path was
+  missed.
+
+### Required direction for the next attempt
+
+- Make the "awaiting input" state authoritative from the server's pending
+  interactions for the session **and its descendants**, not only from local
+  prompt-open booleans. Bring permissions to the same descendant aggregation the
+  question path already has.
+- Ensure every runner that can ask for permission has a permission ask callback,
+  or explicitly withholds the tool / denies it, so no ask is silently
+  auto-approved.
+- Guarantee pending interaction discovery even while the status is `Running`, or
+  open the prompt directly from a dedicated push event instead of relying on
+  throttled `session.updated` polling.
+- Prove the runtime suspend contract at the same time; if it regressed, fix it
+  under `BUG-056` and link the evidence here.
+
+### QA gate for this attempt
+
+- Live repro on the installed `v0.1.9` and on the fixed build, for both a main
+  session and a subagent, for both question and permission.
+- Extend the `QA-003` pause checks so a subagent permission ask is covered (the
+  existing checks cover main-session questions and permission asks only).
+- Add a regression test that fails while the prompt is pending if the TUI still
+  reports the turn as active, and a runtime test that fails if a second provider
+  step is issued before the ask resolves.
+
+## Related (recurrence)
+
+- `BUG-056` - runtime suspend contract for questions; owns the runtime half if
+  the next attempt shows continued model/tool work.
+- `BUG-057` - interrupt/streaming control surface; adjacent running-state work.
+- `FEAT-043` - question permission integration parity.
+- `QA-003` - self-QA suite that hosts the pause checks.

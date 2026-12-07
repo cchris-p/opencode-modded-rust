@@ -37,6 +37,9 @@ ORT self-QA checks:
   tui-settings-back    Esc from Settings > Provider returns to the previous
                    session (transcript visible), not a blank Home. Regression
                    net for BUG-085.
+  tui-thinking-hidden  Reasoning is hidden on a fresh launch; `/thinking`
+                   reveals it and persists the override. Regression net for
+                   FEAT-089.
 EOF
 }
 
@@ -49,6 +52,7 @@ run() {
     tui-question-pause)   exec "$HERE/ort-qa-tui-pause.sh" question "${@:2}" ;;
     tui-permission-pause) exec "$HERE/ort-qa-tui-pause.sh" permission "${@:2}" ;;
     tui-settings-back)    exec "$HERE/ort-qa-tui-settings-back.sh" "${@:2}" ;;
+    tui-thinking-hidden)  exec "$HERE/ort-qa-tui-thinking.sh" "${@:2}" ;;
     *)
       echo "unknown check: $1" >&2
       list_checks >&2
@@ -68,6 +72,7 @@ case "${1:-}" in
     "$HERE/ort-qa-tui-pause.sh" question
     "$HERE/ort-qa-tui-pause.sh" permission
     "$HERE/ort-qa-tui-settings-back.sh"
+    "$HERE/ort-qa-tui-thinking.sh"
     echo "ort-qa: ALL CHECKS PASSED"
     ;;
   *) run "$@" ;;

@@ -338,3 +338,17 @@ spinner stops, and the unresolved tool call is no longer shown as `running…`.
   this harness; main-session question and permission asks are covered.
 - The display fix and the widened interrupt window are on `development`; they
   reach the installed binary only via the next `development -> main` release.
+
+## Recurrence on v0.1.9 - 2026-12-06
+
+Owner reports that on the installed `0.1.9` binary a `question` **and** a
+permission ask still let the chat keep going instead of stopping. `BUG-084`
+reopens for the display/state half and now records the v0.1.9 reproduction,
+candidate gaps, and the diagnostics needed to tell display-only from runtime
+continuation. If the next attempt shows an actual extra model step or tool call
+while the ask is pending, treat it as a recurrence here and fix the suspend
+contract in the runtime, not only in the TUI.
+
+- Evidence and next-attempt plan:
+  `boards/todo/BUG-084-pending-question-permission-does-not-stop-chat-display.md`
+  (Recurrence on v0.1.9 section).

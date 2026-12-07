@@ -309,3 +309,16 @@ queued message; it does not cover placement.
   explicitly completes it.
 - Next agent: run `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-session --lib` and
   `-p opencode-server --lib`; do not promote to `done` without QA.
+
+## Release (2026-12-06)
+
+- Shipped in **v0.1.9** (release PR #231, merge `aa30164`).
+- Fleet deploy verified at `aa30164` on all active machines (incl. xp-farmer
+  after a transient SSH-unreachable retry).
+- Remaining gate: live QA on the released build — queue a prompt during a
+  tool-calling turn and confirm it is steered in before the turn ends;
+  abort/restart must not leave `will be considered`.
+- Policy (2026-12-06): live/subjective gate on shipped v0.1.9. Per
+  `invariants/qa/README.md` (90-day shipped-unverified auto-close), if no defect
+  is reported by **2027-03-06**, move to `done` (Fixed) with the ship/deploy
+  evidence unless a harness check closes it sooner.

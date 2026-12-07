@@ -383,18 +383,25 @@ impl SessionView {
             let current_model = self.context.current_model.read();
             super::context_usage::context_usage(&messages, &providers, current_model.as_deref())
         };
-        let context_and_cost = usage.map(|usage| {
-            let context_text = super::context_usage::format_context(&usage);
+        let mut readout_parts: Vec<String> = Vec::new();
+        if let Some(usage) = usage {
+            readout_parts.push(super::context_usage::format_context(&usage));
             if total_cost > 0.0 {
-                format!(
-                    "{} · {}",
-                    context_text,
-                    super::context_usage::format_cost(total_cost)
-                )
-            } else {
-                context_text
+                readout_parts.push(super::context_usage::format_cost(total_cost));
             }
-        });
+        }
+        // FUTURE-PROOFING-018: keep the per-turn throughput readout visible in
+        // the session header now that the prompt footer shows the session id.
+        if let Some(tok_s) = super::context_usage::last_tok_per_s(&messages) {
+            if tok_s >= 0.05 {
+                readout_parts.push(format!("{:.1} tok/s", tok_s));
+            }
+        }
+        let context_and_cost = if readout_parts.is_empty() {
+            None
+        } else {
+            Some(readout_parts.join(" · "))
+        };
 
         let content = if is_narrow {
             let mut lines = vec![Line::from(vec![Span::styled(
@@ -842,6 +849,7 @@ impl SessionView {
             .saturating_add(overscan);
 
         let mut lines: Vec<Line<'static>> = Vec::new();
+        let mut line_is_queued: Vec<bool> = Vec::new();
         let mut copy_rows: Vec<CopyRow> = Vec::new();
         let mut line_to_message: Vec<Option<String>> = Vec::new();
         let mut thinking_hits: Vec<ThinkingToggleHit> = Vec::new();
@@ -860,6 +868,7 @@ impl SessionView {
                 let painted =
                     paint_block_lines(card, theme.background_panel, theme.warning, content_width);
                 append_non_message_lines(&mut lines, &mut line_to_message, painted);
+                line_is_queued.resize(lines.len(), false);
                 copy_rows.resize(lines.len(), CopyRow::Normal);
             }
             cursor += revert_height;
@@ -870,6 +879,7 @@ impl SessionView {
                         started = true;
                     }
                     push_spacing_lines(&mut lines, &mut line_to_message, 1);
+                    line_is_queued.resize(lines.len(), false);
                     copy_rows.resize(lines.len(), CopyRow::Normal);
                 }
                 cursor += 1;
@@ -886,6 +896,7 @@ impl SessionView {
                         started = true;
                     }
                     push_spacing_lines(&mut lines, &mut line_to_message, spacing);
+                    line_is_queued.resize(lines.len(), false);
                     copy_rows.resize(lines.len(), CopyRow::Normal);
                 }
                 cursor += spacing;
@@ -913,6 +924,7 @@ impl SessionView {
                 }
                 let body_start = lines.len();
                 let body_len = body.lines.len();
+                let body_is_queued = is_queue_message(msg, idx, ctx.pending_assistant_idx);
                 let body_copy_rows = std::mem::take(&mut body.copy_rows);
                 append_message_lines(
                     &mut lines,
@@ -920,6 +932,7 @@ impl SessionView {
                     &msg.id,
                     std::mem::take(&mut body.lines),
                 );
+                line_is_queued.resize(lines.len(), body_is_queued);
                 copy_rows.resize(lines.len(), CopyRow::Normal);
                 if body_copy_rows.len() == body_len {
                     copy_rows[body_start..body_start + body_len].clone_from_slice(&body_copy_rows);
@@ -943,12 +956,19 @@ impl SessionView {
             .scroll_offset
             .saturating_sub(window_start_line)
             .min(u16::MAX as usize) as u16;
-        let paragraph = Paragraph::new(lines)
-            .block(
-                Block::default()
-                    .borders(Borders::LEFT)
-                    .border_style(Style::default().fg(theme.border)),
-            )
+        // Paint the transcript's left frame as part of each line instead of a
+        // block border. A queued line's frame cell is the orange strip itself,
+        // so it starts at the same column as the prompt input box border.
+        let window_lines = paint_left_frame(lines, &line_is_queued, &theme);
+        // Keep the frame continuous through any empty rows below the content
+        // window, matching the previous block-border behavior.
+        frame.render_widget(
+            Block::default()
+                .borders(Borders::LEFT)
+                .border_style(Style::default().fg(theme.border)),
+            messages_area,
+        );
+        let paragraph = Paragraph::new(window_lines)
             .style(Style::default().bg(theme.background_panel))
             .scroll((window_scroll, 0));
 
@@ -2198,6 +2218,53 @@ fn append_rendered_tool_call(
     append_message_lines(lines, line_to_message, message_id, painted);
 }
 
+/// Prepend the transcript's left frame to every rendered line.
+///
+/// A queued line uses the orange strip as its frame cell and drops the leading
+/// strip glyph that would otherwise sit one column to the right of the frame,
+/// so the strip starts at the same column as the prompt input box border.
+fn paint_left_frame(
+    lines: Vec<Line<'static>>,
+    line_is_queued: &[bool],
+    theme: &crate::theme::Theme,
+) -> Vec<Line<'static>> {
+    let queued_color = message_palette::queued_border_color(theme);
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(idx, mut line)| {
+            let is_queued = line_is_queued.get(idx).copied().unwrap_or(false);
+            let background = line
+                .style
+                .bg
+                .or_else(|| line.spans.first().and_then(|span| span.style.bg))
+                .unwrap_or(theme.background_panel);
+            let mut spans = std::mem::take(&mut line.spans);
+            if is_queued {
+                if let Some(first) = spans.first_mut() {
+                    let content = first.content.to_string();
+                    if let Some(rest) = content.strip_prefix('┃') {
+                        *first = Span::styled(rest.to_string(), first.style);
+                    }
+                }
+            }
+            let (glyph, color) = if is_queued {
+                ("┃", queued_color)
+            } else {
+                ("│", theme.border)
+            };
+            let mut framed = Vec::with_capacity(spans.len() + 1);
+            framed.push(Span::styled(
+                glyph,
+                Style::default().fg(color).bg(background),
+            ));
+            framed.extend(spans);
+            line.spans = framed;
+            line
+        })
+        .collect()
+}
+
 fn paint_block_lines(
     lines: Vec<Line<'static>>,
     background: Color,
@@ -3230,8 +3297,8 @@ mod tests {
             "queue row {queue_two:?} must render below the live turn {build:?}"
         );
         assert!(
-            !row_containing(&terminal, "QUEUED").is_empty(),
-            "pending queue rows must keep the QUEUED badge"
+            !row_containing(&terminal, "will be considered").is_empty(),
+            "pending queue rows must keep the acknowledgement footer"
         );
     }
 
@@ -3291,8 +3358,8 @@ mod tests {
             "queue row {queue_rows:?} must render below the live tool-call turn {build_rows:?}"
         );
         assert!(
-            !row_containing(&terminal, "QUEUED").is_empty(),
-            "a queued message during a tool call must keep the QUEUED badge"
+            !row_containing(&terminal, "will be considered").is_empty(),
+            "a queued message during a tool call must keep the acknowledgement footer"
         );
     }
 
@@ -3346,8 +3413,8 @@ mod tests {
             "queued row {queued_rows:?} must render below the thinking block {thinking_rows:?}"
         );
         assert!(
-            !row_containing(&terminal, "QUEUED").is_empty(),
-            "a queued message below the thinking block must keep the QUEUED badge"
+            !row_containing(&terminal, "will be considered").is_empty(),
+            "a queued message below the thinking block must keep the acknowledgement footer"
         );
     }
 
@@ -3391,8 +3458,64 @@ mod tests {
             "ingested prompt must sit above the assistant turn it started"
         );
         assert!(
-            row_containing(&terminal, "QUEUED").is_empty(),
-            "an ingested prompt must not keep the QUEUED badge"
+            row_containing(&terminal, "will be considered").is_empty(),
+            "an ingested prompt must not keep the queued acknowledgement footer"
+        );
+    }
+
+    #[test]
+    fn queued_strip_aligns_with_the_prompt_input_border_and_uses_build_orange() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        *context.prompt_hidden.write() = false;
+        let session_id = "queued-align".to_string();
+        let mut queued = message("q1", MessageRole::User, "QUEUE-ALIGN-TEXT", true);
+        queued.queued = true;
+        context.session.write().set_messages(
+            &session_id,
+            vec![
+                message("u1", MessageRole::User, "start prompt", true),
+                message("a1", MessageRole::Assistant, "answer", true),
+                queued,
+            ],
+        );
+
+        let mut prompt = Prompt::new(context.clone());
+        prompt.set_input("align prompt".to_string());
+        let mut session = SessionView::new(context.clone(), session_id);
+        let mut terminal = Terminal::new(TestBackend::new(80, 40)).expect("terminal");
+        for _ in 0..2 {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), &prompt);
+                })
+                .expect("draw");
+        }
+
+        let column_of = |needle: &str, glyph: &str| -> u16 {
+            let buffer = terminal.backend().buffer();
+            let y = row_containing(&terminal, needle)[0] as u16;
+            (0..buffer.area.width)
+                .find(|&x| buffer.get(x, y).symbol() == glyph)
+                .expect("glyph in row")
+        };
+
+        let queued_col = column_of("QUEUE-ALIGN-TEXT", "┃");
+        let prompt_col = column_of("align prompt", "┃");
+        assert_eq!(
+            queued_col, prompt_col,
+            "queued strip must align with the prompt input border"
+        );
+
+        let buffer = terminal.backend().buffer();
+        let y = row_containing(&terminal, "QUEUE-ALIGN-TEXT")[0] as u16;
+        let build_orange = context.theme.read().warning;
+        assert_eq!(
+            buffer.get(queued_col, y).fg,
+            build_orange,
+            "queued strip must use the standard build indicator orange"
         );
     }
 

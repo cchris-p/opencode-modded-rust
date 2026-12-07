@@ -1343,24 +1343,16 @@ impl Prompt {
         self.hint_line(theme, width)
     }
 
-    /// Vanilla prompt-footer context readout: `1.2K (56%) · $0.12`.
-    fn usage_text(&self) -> Option<String> {
-        let session_id = match self.context.current_route() {
-            crate::router::Route::Session { session_id } => session_id,
-            _ => return None,
-        };
-        let session_ctx = self.context.session.read();
-        let messages = session_ctx.messages.get(&session_id)?;
-        let providers = self.context.providers.read();
-        let current_model = self.context.current_model.read();
-        let usage =
-            super::context_usage::context_usage(messages, &providers, current_model.as_deref())?;
-        let mut text = super::context_usage::format_context(&usage);
-        let cost = super::context_usage::total_cost(messages);
-        if cost > 0.0 {
-            text.push_str(&format!(" · {}", super::context_usage::format_cost(cost)));
+    /// Active session id shown in the prompt footer's bottom-right corner.
+    ///
+    /// The token/cost readout already appears in the session header and the
+    /// sidebar `Context` section, so the footer uses this space for the id the
+    /// user needs to resume this exact session.
+    fn footer_id_text(&self) -> Option<String> {
+        match self.context.current_route() {
+            crate::router::Route::Session { session_id } => Some(session_id),
+            _ => None,
         }
-        Some(text)
     }
 
     fn current_session_status(&self) -> Option<SessionStatus> {
@@ -1388,7 +1380,7 @@ impl Prompt {
         // A run parked on a question or permission prompt is waiting for the
         // user, not thinking. Never show the interrupt hint in that state.
         if !matches!(&status, SessionStatus::Idle) && self.context.awaiting_input() {
-            return self.with_usage(
+            return self.with_footer_id(
                 Line::from(vec![Span::styled(
                     "waiting for your answer",
                     Style::default().fg(theme.text_muted),
@@ -1441,14 +1433,14 @@ impl Prompt {
                         Style::default().fg(theme.text_muted),
                     ));
                 }
-                self.with_usage(Line::from(spans), theme, width)
+                self.with_footer_id(Line::from(spans), theme, width)
             }
             SessionStatus::Idle => self.hint_line(theme, width),
         }
     }
 
-    fn with_usage(&self, line: Line<'static>, theme: &Theme, width: u16) -> Line<'static> {
-        let Some(right) = self.usage_text() else {
+    fn with_footer_id(&self, line: Line<'static>, theme: &Theme, width: u16) -> Line<'static> {
+        let Some(right) = self.footer_id_text() else {
             return line;
         };
         let left_width: usize = line.spans.iter().map(|span| span.content.width()).sum();
@@ -1525,7 +1517,7 @@ impl Prompt {
             " commands",
             Style::default().fg(theme.text_muted),
         ));
-        self.with_usage(Line::from(spans), theme, width)
+        self.with_footer_id(Line::from(spans), theme, width)
     }
 }
 

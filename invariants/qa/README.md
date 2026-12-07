@@ -36,3 +36,22 @@ evidence-backed.
 - Record the commands, results, and runtime evidence on the board card.
 - A card may move to `done` only with recorded QA evidence or explicit owner
   direction.
+
+## 90-Day Shipped-Unverified Auto-Close (owner policy, 2026-12-06)
+
+- A card whose change is **merged, shipped in a `main` release, and fleet-deployed**
+  may remain in `qa` while its only remaining gate is a live/subjective check
+  (e.g. streaming "feel", or a check that only surfaces through real use).
+- If no defect or regression is reported within **90 days of the ship date**, move
+  the card to `done` with disposition `Fixed` and a closeout note recording the
+  shipped `v<version>`, the deploy/merge commit, and the 90-day date.
+- The 90-day clock starts at the **release ship date** (the `v<version>` release
+  merge/deploy), not the card creation date.
+- This is the owner's explicit direction for this class of card; it refines, and
+  does not override, the general "recorded QA or explicit owner direction" rule.
+- **Prefer deterministic verification first.** If a harness check can verify the
+  behavior (`scripts/qa/`), run it and close on the evidence instead of waiting the
+  90 days. The clock is a backstop for subjective/live-feel gates only.
+- Any defect report inside the window supersedes the auto-close: fix and record it
+  on the same card before closing.
+

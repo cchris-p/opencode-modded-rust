@@ -174,6 +174,57 @@ Compare `ort` against vanilla OpenCode on the same real tasks and record:
 These are harness properties. They do not improve just because the model gets
 better, which is why they are first-class rather than tie-breakers.
 
+### Continuous performance telemetry (`FUTURE-PROOFING-018`)
+
+The one-shot scoreboard (`FUTURE-PROOFING-007`) is complemented by continuous,
+fleet-wide per-turn telemetry emitted by the ORT runtime on every machine. The
+archive half (schema, ingest, rollup, report) is standards card `STD-199`.
+
+**Emission.** Every completed or aborted ORT turn appends one structured sample
+to a local JSONL store, non-blocking, on by default:
+
+- Path: `dirs::data_local_dir()/opencode/perf/samples.jsonl`
+  (`~/.local/share/opencode/perf/samples.jsonl` on Linux,
+  `~/Library/Application Support/opencode/perf/samples.jsonl` on macOS).
+  Override with `OPENCODE_PERF_TELEMETRY_PATH`.
+- Kill switch: `OPENCODE_PERF_TELEMETRY=0` (or `false`/`off`) or config
+  `perfTelemetry.enabled = false`. The env override wins over config.
+- Writes go through a bounded background writer thread; a full queue drops the
+  sample instead of stalling the turn. Samples are consumed by the central
+  session archive via a consistent file snapshot; ORT never writes into the
+  archive directly.
+
+**Sample contract (schema version 1).** One JSON object per line. No prompt or
+response text is ever present.
+
+- Identity/tags: `record_type`, `created_at`, `session_id`, `hostname`,
+  `harness` (`ort`), `build_version`, `build_commit`, `model_id`, `provider_id`,
+  `workspace_repo`, `directory`, `agent_role`, `plan_mode`, `thinking`,
+  `endpoint_kind` (`local` | `hosted`), `target_endpoint_host`.
+- Tokens/cost: `tokens_input`, `tokens_output`, `tokens_reasoning`,
+  `tokens_cache_read`, `tokens_cache_write`, `cost`.
+- Timing: `ttft_ms` (client-measured first token), `decode_ms` (explicit decode
+  window: first token → last token), `decode_tokens`, `decode_tok_s`
+  (`decode_tokens / decode_ms`), `turn_latency_ms`, `step_count`,
+  `step_latency_ms` (per step).
+- Provider health: `error_count`, `retry_count`, `timeout_count`,
+  `quota_402_count`, `finish_reason`, `outcome` (`completed` | `aborted` |
+  `error`).
+- TUI trace (client process, `record_type = "tui"`): `tui_draw_ms`,
+  `tui_sync_ms`, `tui_starvation_events`, `tui_starvation_ms`. The server and
+  the TUI are separate processes, so the client writes its own record for the
+  busy→idle turn window; the archive joins it to the `turn` record by
+  `session_id` + time. Counters are always collected, independent of
+  `OPENCODE_TUI_TRACE`.
+- GPU host (best-effort, local endpoints only, sampled off-thread after the
+  turn): `gpu_vram_used_mb`, `gpu_vram_total_mb`, `gpu_util_pct`,
+  `cold_prefill`.
+
+**TUI readout.** The prompt footer shows an approximate decode tok/s next to
+the context/token usage. The footer value is derived from the last assistant
+step's completion window; the authoritative decode-window rate is the
+`decode_tok_s` field in the emitted sample.
+
 ## Signals that matter more than raw model speed
 
 These signals outrank raw model speed for V1 through V3:

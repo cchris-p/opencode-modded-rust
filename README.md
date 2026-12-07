@@ -344,6 +344,25 @@ backtrace there. Set `OPENCODE_SERVER_LOG` to override the path, or to
 (`Server log:`). Turn progress is persisted incrementally (throttled to ~1s) so
 exiting, stalling, or aborting mid-turn keeps the latest chunk for resume.
 
+### Memory pressure and session recovery
+
+The TUI samples host memory on a bounded interval and shows a persistent,
+non-blocking banner above the prompt with two levels, so there is time to wrap
+up before the host runs out:
+
+- **Warning** while available memory is below `OPENCODE_MEMORY_WARNING_MB`
+  (default `2048`).
+- **Critical** while available memory is below `OPENCODE_MEMORY_CRITICAL_MB`
+  (default `512`), rendered in the error color.
+- `OPENCODE_MEMORY_WATCH=0` disables the monitor. Sampling uses
+  `/proc/meminfo` on Linux and a best-effort `vm_stat` read on macOS; it is
+  silently off on other platforms.
+
+The banner is advisory and never terminates or limits a session. If the local
+server does stop answering (typically the host OOM killer), the TUI exits
+cleanly and prints the exact resume command for the session that was open,
+for example `ort --session <id>`, instead of relying on `--continue`.
+
 ## Documentation
 
 - User guide: `USER_GUIDE.md`
