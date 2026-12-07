@@ -234,7 +234,8 @@ All of the following are **P0 for slice 1** (owner decision 2026-12-07):
 - Kill switch: with `OPENCODE_PERF_TELEMETRY=0`, no sample was written.
 
 ### Remaining (QA)
-- TUI footer readout needs a visual check in a real `ort` session (code path is
+
+- PR: #235 (`feature/FUTURE-PROOFING-018-perf-telemetry` → `development`).- TUI footer readout needs a visual check in a real `ort` session (code path is
   compiled and unit-covered indirectly).
 - Cold vs warm prefill classification is not yet distinguished in samples.
 - Non-interactive `run` chat loop (`run_chat_session`) is a separate code path
