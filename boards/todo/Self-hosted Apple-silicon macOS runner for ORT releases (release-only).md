@@ -6,7 +6,7 @@ type: "chore"
 area: "INFRA"
 spec: "invariants/release-deployment.md"
 status: "todo"
-attention: "Owner hardware-spend gate: purchase a Mac mini M4 (24GB/512GB) to host the release-only self-hosted macOS runner."
+attention: "Owner hardware-spend gate: purchase a Mac mini M4 for the release runner. Apple caps macOS at 2 VMs per Apple-branded host (license + kernel), so a Mac Studio does NOT increase VM count — scale iOS-agent capacity by adding more Macs, not a bigger one."
 created: "2026-12-08"
 updated: "2026-12-08"
 ---
@@ -29,15 +29,51 @@ capacity lottery, builds ship automatically.
 
 ## Decision (owner, 2026-12-08)
 
-- **Hardware: Mac mini M4, 24 GB RAM, 512 GB SSD.** A Mac Studio / M4 Max was considered
-  and rejected as overkill — this workload is compile-only (Rust `--release` + native
-  ScopeMux C/tree-sitter bundle), not GPU/ML. 24 GB/512 GB gives headroom for Cargo caches,
-  multiple concurrent runners across repos, and long-term OS/Xcode updates.
+- **Hardware baseline: Mac mini M4, 24 GB RAM, 512 GB SSD.** For the single release-build
+  workload this is already ample; the workload is compile-only (Rust `--release` + native
+  ScopeMux C/tree-sitter bundle), not GPU/ML. A Studio/M4 Pro does not buy more concurrent
+  macOS instances (Apple caps at 2 VMs per host) — only more RAM/CPU for those two. Scale-out
+  for iOS agents is via more physical Macs (see "Right-sizing").
 - **Runner type: self-hosted, release-only, `main`-only.** Never expose it to PR/fork code
   (self-hosted runners must not execute untrusted code). Protect the runner group so only the
   release workflow can target it.
-- **Scope: shared.** One Mini serves ORT and any other Ametrine repo that needs macOS
+- **Scope: shared.** One Mac host serves ORT and any other Ametrine repo that needs macOS
   artifacts; repos select it with a `self-hosted, macOS, arm64` label.
+
+### Right-sizing (verified 2026-12-08): the 2-VM cap changes the calculus
+
+**Verified fact:** the "2 macOS VMs max" is **not** a memory limit — it is an Apple **license
++ kernel cap that applies to every Apple-silicon Mac, Studio included.** macOS SLA §2B(iii)
+allows two macOS guests per Apple-branded host, and XNU enforces it (`hv_apple_isa_vm_quota`;
+a third returns `VZError.virtualMachineLimitExceeded`). Even a Mac Studio M1 Ultra / 128 GB is
+capped at 2 macOS guests. Sources: `eclecticlight.co` VM-limit articles; Apple macOS Tahoe 26
+SLA §2B(iii); `khronokernel.com/macos/2023/08/08/AS-VM.html`.
+
+Consequence — **a Mac Studio does NOT give 4+ concurrent macOS VMs, so the "4+ VMs justifies
+the Studio" rationale is invalid.** A bigger Apple-silicon Mac only gives the *same 2 VMs* more
+RAM/CPU.
+
+Roles and how to scale:
+
+- **Deploy runner:** one background macOS instance builds/publishes `darwin-aarch64` artifacts.
+  A base **Mac mini M4 (24 GB / 512 GB)** is more than enough; the workload is compile-only.
+- **Agent iOS-product capacity** (Xcode, iOS Simulator, TestFlight) needs macOS on Apple
+  hardware — unavoidable, and iOS itself cannot be virtualized (the Simulator runs on the host).
+- **Scaling rule:** capacity on a single Apple-branded host is hard-capped at **2 macOS
+  instances** (host + up to 2 VMs, i.e. 1–2 concurrent macOS per Mac). **Scale out by adding
+  more physical Macs (e.g. more Mac minis), not by buying one big Mac Studio.** This is how
+  legitimate macOS CI providers work: one macOS per bare-metal Mac.
+- **When a Mac Studio / M4 Pro *is* still worth it:** only if the *two* VMs need large RAM/CPU
+  each (e.g. heavy Xcode build + simulator on both simultaneously) — it buys per-VM headroom,
+  not VM count. If the plan is "1 deploy runner + N iOS-agent instances with N > 1 host's
+  share," the answer is multiple Macs.
+- **License scope note:** macOS VM use is limited to software development / testing / personal
+  non-commercial use, and explicitly excludes "service bureau, time-sharing, terminal-sharing,
+  relay services." Ametrine's own-repo dev/CI is software-development use; do not repurpose
+  these Macs as a shared/time-sharing service for third parties.
+
+Record the actual concurrency calculation (deploy runner + how many iOS-agent macOS instances
+needed, and therefore how many physical Macs) on this card before placing any order.
 
 ## Why not a macOS VM on R730-2
 
@@ -51,8 +87,9 @@ Rejected, two independent blockers:
 
 ## Implementation outline
 
-1. **Acquire** Mac mini M4 (24 GB / 512 GB); enroll it as a registered machine; attach to
-   the LAN (and Tailscale) with a stable hostname.
+1. **Right-size, then acquire** the Mac host (Mac mini M4 baseline; M4 Pro or Mac Studio if the
+   concurrency calculation justifies it — see "Right-sizing" above); enroll it as a registered
+   machine; attach to the LAN (and Tailscale) with a stable hostname.
 2. **Host setup:** current macOS, Xcode Command Line Tools, Rust toolchain, `cmake`,
    Python 3.11 (scopemux-core CMake range). Disable sleep; enable auto-login/launchd service.
 3. **Runner registration:** install the GitHub Actions runner as a launchd service under a
@@ -90,5 +127,6 @@ Rejected, two independent blockers:
 
 ## Human Gate
 
-Hardware purchase (Mac mini M4, 24 GB / 512 GB) is owner spend — do not order or provision
+Hardware purchase (Apple-silicon Mac host — Mac mini M4 baseline, possibly M4 Pro or Mac
+Studio depending on the concurrency calculation) is owner spend — do not order or provision
 without explicit owner approval.
