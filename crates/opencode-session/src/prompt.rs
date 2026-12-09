@@ -1690,6 +1690,11 @@ impl SessionPrompt {
             // tool_calls keyed by id: (name, input_json_fragments)
             let mut tool_calls: HashMap<String, (String, String)> = HashMap::new();
             let mut finish_reason: Option<String> = None;
+            // Whether this step observed a terminal stream event (a
+            // `finish_reason` on `FinishStep`, `Finish`, or `[DONE]`). A stream
+            // that ends without one is a truncated reply, not a clean stop
+            // (vanilla parity; see the post-loop check below).
+            let mut saw_terminal_finish = false;
             let mut prompt_tokens: u64 = 0;
             let mut completion_tokens: u64 = 0;
             let mut cache_read_tokens: u64 = 0;
@@ -1799,6 +1804,40 @@ impl SessionPrompt {
                         usage,
                         ..
                     }) => {
+                        // Vanilla parity: a provider that reports an
+                        // interruption as the finish reason (DeepSeek's
+                        // `network_error` / `insufficient_system_resource`, a
+                        // generic `error`) did not complete the reply. Fail the
+                        // turn loudly instead of finalizing the partial output
+                        // as a completed stop (session/llm/ai-sdk.ts maps
+                        // `network_error` to a ProviderResponseStreamError).
+                        if let Some(reason) = fr.as_deref() {
+                            if Self::finish_reason_is_stream_interruption(reason) {
+                                let progress =
+                                    Self::stream_progress(session.messages.get(assistant_index));
+                                let error = Self::describe_interrupted_stream(
+                                    &provider_id,
+                                    &model_id,
+                                    Some(reason),
+                                    progress,
+                                );
+                                tracing::error!(
+                                    session = %session_id,
+                                    provider = %provider_id,
+                                    model = %model_id,
+                                    finish_reason = reason,
+                                    reasoning_chars = progress.0,
+                                    text_chars = progress.1,
+                                    tool_calls = progress.2,
+                                    "Provider stream ended with an interruption finish reason"
+                                );
+                                turn_perf.mark_error(error.clone());
+                                return Err(anyhow::anyhow!(error));
+                            }
+                        }
+                        if fr.is_some() {
+                            saw_terminal_finish = true;
+                        }
                         finish_reason = fr;
                         prompt_tokens = usage.prompt_tokens;
                         completion_tokens = usage.completion_tokens;
@@ -1817,7 +1856,10 @@ impl SessionPrompt {
                         cache_read_tokens = crt;
                         cache_miss_tokens = cmt;
                     }
-                    Ok(StreamEvent::Done | StreamEvent::Finish) => break,
+                    Ok(StreamEvent::Done | StreamEvent::Finish) => {
+                        saw_terminal_finish = true;
+                        break;
+                    }
                     Ok(StreamEvent::Start) => {}
                     Ok(StreamEvent::Error(msg)) => {
                         tracing::error!("Stream error for session {}: {}", session_id, msg);
@@ -1834,6 +1876,31 @@ impl SessionPrompt {
                         return Err(anyhow::anyhow!("{}", e));
                     }
                 }
+            }
+
+            // Vanilla parity: a stream that closes without ever producing a
+            // terminal finish event (no `finish_reason`, no `Finish`, no
+            // `[DONE]`) is a truncated reply. Vanilla fails such an aggregate
+            // with "Provider stream ended without a terminal finish event"
+            // (llm/route/client.ts) and its streaming processor surfaces the
+            // error; ORT previously fell through and marked the partial output
+            // as a completed turn, so the user saw the model "just stop" with
+            // no error (EPIC-001 body-close-without-finish gap).
+            if !token.is_cancelled() && !saw_terminal_finish {
+                let progress = Self::stream_progress(session.messages.get(assistant_index));
+                let error =
+                    Self::describe_interrupted_stream(&provider_id, &model_id, None, progress);
+                tracing::error!(
+                    session = %session_id,
+                    provider = %provider_id,
+                    model = %model_id,
+                    reasoning_chars = progress.0,
+                    text_chars = progress.1,
+                    tool_calls = progress.2,
+                    "Provider stream ended without a terminal finish event"
+                );
+                turn_perf.mark_error(error.clone());
+                return Err(anyhow::anyhow!(error));
             }
 
             // Finalize the placeholder assistant message with tool calls and usage.
@@ -3127,6 +3194,58 @@ impl SessionPrompt {
     fn provider_error_is_overflow(error: &ProviderError) -> bool {
         matches!(error, ProviderError::ContextOverflow(_))
             || ProviderError::is_overflow(&error.to_string())
+    }
+
+    /// Whether a provider finish reason signals an interrupted/aborted stream
+    /// rather than a completed reply. Mirrors the interruption cases vanilla
+    /// turns into a `ProviderResponseStreamError` (`network_error`) plus the
+    /// DeepSeek overload marker, which also means the response is incomplete.
+    fn finish_reason_is_stream_interruption(reason: &str) -> bool {
+        matches!(
+            reason,
+            "network_error" | "insufficient_system_resource" | "server_error" | "error"
+        )
+    }
+
+    /// Count the visible progress of a partially-built assistant message so an
+    /// interrupted-stream error can explain exactly how much output was cut off.
+    fn stream_progress(message: Option<&SessionMessage>) -> (usize, usize, usize) {
+        let mut reasoning_chars = 0usize;
+        let mut text_chars = 0usize;
+        let mut tool_calls = 0usize;
+        if let Some(message) = message {
+            for part in &message.parts {
+                match &part.part_type {
+                    PartType::Reasoning { text } => reasoning_chars += text.chars().count(),
+                    PartType::Text { text, .. } => text_chars += text.chars().count(),
+                    PartType::ToolCall { .. } => tool_calls += 1,
+                    _ => {}
+                }
+            }
+        }
+        (reasoning_chars, text_chars, tool_calls)
+    }
+
+    /// Build a descriptive, provider-tagged error for an interrupted stream so
+    /// the failure is actionable (which provider/model, how much output arrived,
+    /// what ended it) instead of a generic "Provider error".
+    fn describe_interrupted_stream(
+        provider_id: &str,
+        model_id: &str,
+        finish_reason: Option<&str>,
+        (reasoning_chars, text_chars, tool_calls): (usize, usize, usize),
+    ) -> String {
+        let received = format!(
+            "{reasoning_chars} reasoning char(s), {text_chars} text char(s), {tool_calls} tool call(s)"
+        );
+        match finish_reason {
+            Some(reason) => format!(
+                "Provider stream interrupted by finish_reason \"{reason}\" from {provider_id}/{model_id} after {received}; the provider aborted a response that was not complete. Re-issue the prompt to retry."
+            ),
+            None => format!(
+                "Provider stream ended without a terminal finish event from {provider_id}/{model_id} after {received}: the connection closed without a finish_reason or [DONE] marker, so the reply is truncated. Re-issue the prompt to retry."
+            ),
+        }
     }
 
     fn should_compact(messages: &[SessionMessage], limits: &ModelLimits) -> bool {
