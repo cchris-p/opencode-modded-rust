@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "doing"
+status: "qa"
 created: "2026-12-09"
 updated: "2026-12-09"
 ---
@@ -113,3 +113,28 @@ silently succeeding. Noted as a possible follow-up.
 ## Disposition
 
 Fixed (pending QA on `development`).
+
+## Delivery - 2026-12-09
+
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/240
+- Merge commit: `8c3c0dd` (into `development`).
+- CI: fmt, clippy, check, test, native (ubuntu-22.04) all passed on PR #240.
+- Local: `cargo test -p opencode-session` and `cargo test -p opencode-server --lib`
+  passed before merge.
+
+## QA gate (development)
+
+Verify on a `development` build (`ort-build` then `ort`) against the default
+`deepseek/deepseek-flash`:
+
+- A normal reasoning/text turn still completes and records `finish_reason`.
+- When a turn is interrupted server-side (connection drop / `network_error` /
+  `insufficient_system_resource`), the transcript shows a visible
+  `Provider error: Provider stream ... after N reasoning char(s), ...` message
+  instead of an empty turn that silently stops.
+- The partial reasoning/text streamed before the interruption is preserved.
+- A user `Esc`-interrupt still reports `aborted` (not this error path).
+
+Move to `done` (Fixed) once the live QA gate is confirmed, or per the 90-day
+shipped-unverified policy in `invariants/qa/README.md`.
+
