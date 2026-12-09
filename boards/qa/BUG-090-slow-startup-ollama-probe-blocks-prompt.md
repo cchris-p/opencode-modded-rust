@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "doing"
+status: "qa"
 created: "2026-12-09"
 updated: "2026-12-09"
 ---
@@ -126,4 +126,6 @@ freshly built debug binary:
 - Root cause measured locally (see Reproduction): baseline ~3 s vs ~9 s with the
   unreachable endpoint; the delta is the two 3 s probe requests, and the TUI
   parent + `serve` child each paid it.
-- Fix reference / PR / release: recorded below once delivered.
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/238
+- Branch: `fix/BUG-090-startup-ollama-probe`
+- Merge / release: recorded below once delivered to `development` and `main`.
