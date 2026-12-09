@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "todo"
+status: "qa"
 created: "2026-12-04"
 ---
 
@@ -76,3 +76,47 @@ old.
 
 - Filed 2026-12-04. Manual cleanup of the three existing orphans is separate from the code
   fix; never kill the live TUI's server on port 3189.
+
+## Dev Notes (2026-12-07)
+
+PR: https://github.com/cchris-p/opencode-modded-rust/pull/232
+
+Root cause confirmed: `close-current-session.sh` signals only the TUI PID (default SIGTERM),
+which bypasses `LocalTuiServer::Drop`, so the `serve` child is reparented to init and survives.
+A SIGKILL/crash of the TUI has the same effect.
+
+Implemented in `crates/opencode-cli/src/server_lifecycle.rs` plus wiring in `main.rs`:
+
+1. **Parent-liveness watchdog.** `spawn_detached_tui_server` now passes
+   `OPENCODE_TUI_PARENT_PID=<tui pid>` to the child. `serve` starts a watchdog thread that
+   checks `getppid()` every 2s and terminates itself (`SIGTERM`) once it is reparented, so a
+   signal-killed or crashed TUI can no longer leave a server behind. Direct `serve`/`web`/`acp`
+   launches never set the env var and are unaffected.
+2. **Detach handoff.** `/detach` sends `SIGUSR1`; the child clears a `DETACH_REQUESTED` flag so
+   the watchdog stops following the parent. Explicitly detached servers still outlive the TUI.
+   The normal `Drop` kill still handles clean exits and panics.
+3. **Startup sweep.** `prepare_local_tui_server` calls `reap_orphaned_servers` before choosing a
+   port. It walks `/proc`, matches `serve` processes of `opencode-modded-rust`/`scopemux-code`
+   (any install path/revision) whose `cwd` is this workspace and whose owner is gone
+   (`PPID <= 1` or dead), and terminates them. The `attach` path skips the sweep.
+4. **`debug servers [--clean]`** lists product server processes with `pid/ppid/orphaned/cwd` and
+   optionally reaps orphans for the current workspace.
+
+The sweep is Linux-only (`/proc`); the in-process watchdog prevents new orphans on other
+platforms. Detach is preserved, so the only case a fresh-TUI startup sweep also reaps is a
+stale detached server in the same workspace when the user starts a brand-new TUI instead of
+reattaching.
+
+Verification performed in a worktree build (`--no-default-features`, `SCOPEMUX_SKIP_NATIVE_BUILD=1`):
+
+- `cargo check -p opencode-cli`, `cargo test -p opencode-cli server_lifecycle::tests` (11 pass),
+  `cargo fmt --all --check`, and `cargo clippy -p opencode-cli` (no new warnings) are clean.
+- Live watchdog test: launched `serve` with `OPENCODE_TUI_PARENT_PID` under a short-lived shell;
+  after the shell exited the process was reparented to PID 1 and reaped by the watchdog within
+  ~6s.
+- Live detach test: after `SIGUSR1` then killing the parent shell, the server survived as
+  intended.
+- Sweep test: a no-env `serve` orphan (`ppid=1`) in a temp workspace was reaped by
+  `debug servers --clean`; read-only listing in the real checkout now flags the pre-existing
+  3187 orphan as `orphaned=true` while leaving the live-parent 3189 server and `ollama serve`
+  alone.
