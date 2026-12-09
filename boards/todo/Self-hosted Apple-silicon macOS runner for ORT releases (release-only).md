@@ -8,7 +8,7 @@ spec: "invariants/release-deployment.md"
 status: "todo"
 attention: "Owner hardware-spend gate: purchase a Mac mini M4 for the release runner. Apple caps macOS at 2 VMs per Apple-branded host (license + kernel), so a Mac Studio does NOT increase VM count — scale iOS-agent capacity by adding more Macs, not a bigger one."
 created: "2026-12-08"
-updated: "2026-12-08"
+updated: "2026-12-09"
 ---
 
 # Self-hosted Apple-silicon macOS runner (release-only) for ORT and Ametrine repos
@@ -74,6 +74,37 @@ Roles and how to scale:
 
 Record the actual concurrency calculation (deploy runner + how many iOS-agent macOS instances
 needed, and therefore how many physical Macs) on this card before placing any order.
+
+## Hardware comparison — Mac mini vs Mac Studio (decision deferred, 2026-12-09)
+
+Prices are Apple US starting configs, checked 2026-12-09 (MacRumors buyer's guide, apple.com
+specs). Decision is **deferred** until the iOS-agent concurrency need is known; this is the
+reference table to decide from later, based on compute resources.
+
+| Model | CPU (P+E) | GPU | Unified memory | Mem BW | Storage (base) | US base | Compute fit for our tasks |
+|---|---|---|---|---|---|---|---|
+| **Mac mini M4** | 10 (4P+6E) | 10-core | 16 / 24 / 32 GB | 120 GB/s | 256 GB | **$599** | Deploy runner is compile-bound and small → ample. Best value. Recommended config **24 GB / 512 GB**. |
+| **Mac mini M4 Pro** | 12 (8P+4E) or 14 (10P+4E) | 16 or 20-core | 24 / 48 / 64 GB | 273 GB/s | 512 GB | **$1,399** | ~1.4–1.6× CPU cores + 2× bandwidth: noticeably faster compile and more RAM to feed both of a host's 2 macOS VMs. |
+| **Mac Studio M4 Max** | 14 (10P+4E) or 16 (12P+4E) | 32 or 40-core | 36 / 48 / 64 / 128 GB | 410 / 546 GB/s | 512 GB | **$1,999** | GPU-heavy (irrelevant to us); CPU/RAM step only matters if both VMs run heavy Xcode/simulator builds simultaneously. |
+| **Mac Studio M3 Ultra** | 28 (20P+8E) or 32 (24P+8E) | 60 or 80-core | 96 / 256 / 512 GB | 819 GB/s | 1 TB | **$3,999** | Massive CPU/RAM/GPU. Only justified for a single huge on-host job (big LLM, heavy render), **not** for more concurrent macOS VMs (Apple 2-VM cap still applies). |
+
+### How the compute maps to our workloads
+
+- **ORT release build** (Rust `--release` + native ScopeMux C/tree-sitter + package/upload) is
+  **CPU/compile-bound** and a small workspace — any of these is enough; the jump to M4 Pro/Studio
+  buys wall-clock, not capability. GPU/Neural Engine are irrelevant here.
+- **macOS agent instances (iOS/Xcode/simulator)** are also CPU+RAM bound; memory only needs to
+  cover the host plus **at most 2 macOS VMs** (hard cap, all models). A bigger Mac gives the same
+  2 VMs more CPU/RAM — it does not add VMs.
+- **Decision therefore reduces to:** (a) how much per-Mac compile concurrency/RAM we want for the
+  deploy runner + up to 2 agent VMs, and (b) **how many Macs** total. More simultaneous iOS agents
+  = more Minis, not a Studio.
+
+### Deferred-decision note
+
+Do **not** order now. When the iOS-agent concurrency target is set (how many concurrent macOS
+instances needed), pick the smallest host that covers peak per-Mac load, and multiply Macs for
+count. Baseline recommendation stands at **Mac mini M4 (24 GB / 512 GB)** per Mac.
 
 ## Why not a macOS VM on R730-2
 
