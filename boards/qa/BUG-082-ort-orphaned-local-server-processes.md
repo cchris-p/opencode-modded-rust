@@ -120,3 +120,8 @@ Verification performed in a worktree build (`--no-default-features`, `SCOPEMUX_S
   `debug servers --clean`; read-only listing in the real checkout now flags the pre-existing
   3187 orphan as `orphaned=true` while leaving the live-parent 3189 server and `ollama serve`
   alone.
+
+### Merge (2026-12-09)
+
+Merged to `development` (merge commit `88a741b`) after CI green (fmt, check, clippy, test,
+native). Card moved to `qa`; owner to verify on `development`.
