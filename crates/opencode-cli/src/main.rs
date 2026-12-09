@@ -738,19 +738,30 @@ async fn main() -> anyhow::Result<()> {
         _ => None,
     };
     let ollama = resolve_ollama_startup(cli_model.as_deref());
-    let probes_ollama = matches!(
+    // Resolve the endpoint (above) so provider bootstrap and the spawned server
+    // share one answer, but never block launch on the diagnostic reachability
+    // probe. When a configured endpoint is unreachable the probe waits out its
+    // request timeouts, which used to delay the TUI prompt box by seconds to
+    // minutes (BUG-090). The long-running non-interactive commands probe in the
+    // background; the interactive `Tui` path skips it here because its spawned
+    // `serve` child runs the same probe and logs the diagnostic to the durable
+    // server log.
+    let probes_ollama_in_background = matches!(
         &cli.command,
-        Some(Commands::Tui { .. })
-            | Some(Commands::Run { .. })
+        Some(Commands::Run { .. })
             | Some(Commands::Serve { .. })
             | Some(Commands::Web { .. })
             | Some(Commands::Acp { .. })
     );
-    if probes_ollama && ollama.explicitly_configured() {
-        if let Err(reason) = opencode_provider::ollama::probe(&ollama, Duration::from_secs(3)).await
-        {
-            eprintln!("{}", ollama.connection_failure_message(&reason));
-        }
+    if probes_ollama_in_background && ollama.explicitly_configured() {
+        let ollama_probe = ollama.clone();
+        tokio::spawn(async move {
+            if let Err(reason) =
+                opencode_provider::ollama::probe(&ollama_probe, Duration::from_secs(3)).await
+            {
+                eprintln!("{}", ollama_probe.connection_failure_message(&reason));
+            }
+        });
     }
 
     match cli.command {
