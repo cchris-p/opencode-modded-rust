@@ -172,7 +172,10 @@ impl ServerState {
         let auth_store = auth_manager.list().await;
 
         let bootstrap_config = load_provider_bootstrap_config();
-        opencode_provider::ensure_models_dev_cache().await;
+        // Do not block startup on a network fetch of the models.dev catalog
+        // (BUG-090). Build the registry from the existing on-disk cache (or the
+        // bundled fallback) so the listener can bind immediately; the refresh
+        // task performs an immediate background refresh right after startup.
         *state.providers.write().unwrap() =
             create_registry_from_bootstrap_config(&bootstrap_config, &auth_store);
         let db = Database::new().await?;
@@ -580,10 +583,16 @@ fn cors_layer() -> CorsLayer {
 /// without a restart. Failures are logged and never stop the server.
 fn spawn_models_dev_refresh(state: Arc<ServerState>) {
     tokio::spawn(async move {
+        // Refresh once immediately after startup so a stale on-disk catalog is
+        // brought up to date without delaying the listener bind (BUG-090).
+        // `refresh_providers` refetches only when the cache is older than the
+        // TTL and rebuilds the runtime registry from the result.
+        if let Err(error) = state.refresh_providers().await {
+            tracing::warn!(%error, "startup models.dev catalog refresh failed");
+        }
         let mut interval = tokio::time::interval(MODELS_DEV_REFRESH_INTERVAL);
-        // `interval` completes immediately on the first tick; skip it so startup
-        // work stays in `new_with_storage_for_url` and the first scheduled
-        // refresh happens after one full interval.
+        // `interval` completes immediately on the first tick; consume it so the
+        // next scheduled refresh happens after one full interval.
         interval.tick().await;
         loop {
             interval.tick().await;
