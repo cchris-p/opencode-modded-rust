@@ -5,11 +5,16 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: "wiki/decision-layer.md"
-status: "qa"
+status: "hold"
 created: "2026-11-29"
 ---
 
 # Board-aware ORT integration: bd tool and card-aware session claims
+
+> **Parked 2026-12-10 (owner):** §1 (in-product `boards` tool) is delivered and was in
+> QA. §2 (claim + card session-context banner) and §3 (lifecycle hook) are **on hold**:
+> the card still needs a **refinement pass** that reviews OpenCode session data to decide
+> where the boards workflow is most efficiently surfaced. Do not start §2 until refined.
 
 ## Summary
 
