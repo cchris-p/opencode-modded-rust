@@ -5,8 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "todo"
+status: "qa"
 created: "2026-12-10"
+updated: "2026-12-10"
 ---
 
 # Persistent storage rewrites all session history on every persistence point
@@ -105,3 +106,37 @@ Consequences:
   (message tombstones must still be honored by the diff).
 - The fix must preserve the stale-writer guard (a writer with older
   `updated_at` must not overwrite newer durable state) and explicit deletions.
+
+
+## Dev Notes
+
+- Fix: PR https://github.com/cchris-p/opencode-modded-rust/pull/243
+  (merge `f695fec`; commit `d5cdffa`).
+- `MessageRepository::sync_for_session` (storage) diffs the stored
+  `(id, role, created_at, data)` rows in one transaction: unchanged rows are
+  kept, changed/new rows are upserted, rows absent from memory are deleted.
+  `ServerState::sync_sessions_to_storage` now calls it instead of
+  `replace_for_session`.
+- Persistence behavior preserved: stale-writer guard, additive session saves,
+  tombstones/explicit deletion, and cross-server concurrent-state tests all
+  still pass.
+- Tests: `cargo test -p opencode-storage --lib` 6 passed; `cargo test -p
+  opencode-server --lib` 87 passed (including concurrent/stale cases);
+  `cargo fmt --check` and clippy pass (pre-existing warnings only); CI on PR
+  #243 all green (check, clippy, fmt, test, native).
+- Residual: the global scan still reads every session and its message rows on
+  each persistence point (no write amplification, but O(history) reads). A
+  follow-up can skip unchanged sessions with a revision/digest cache if read
+  load becomes material.
+
+## One-time reclaim result (matrillobase1, 2026-12-10)
+
+Ran `PRAGMA wal_checkpoint(TRUNCATE)` against the stale DB with no live
+holders:
+
+- Result: `(busy=0, log=0, checkpointed=0)` after **662.8 s (~11 min)**.
+- `opencode.db-wal` went from **299,142,372,672 bytes (279 GiB)** to absent.
+- Root filesystem: **90% used / 97 GB free → 61% used / 376 GB free**.
+- `PRAGMA quick_check` = `ok`; DB still has 43 sessions / 5,240 messages, so the
+  checkpoint preserved the uncheckpointed committed data.
+- The main DB grew from 15.8 MB to 17 MB; `-shm` was removed on close.

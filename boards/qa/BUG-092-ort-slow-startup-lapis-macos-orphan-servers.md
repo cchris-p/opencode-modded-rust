@@ -178,8 +178,9 @@ The WAL is valid (72.6 M frames) but stale with no holders. Root cause:
 persistence point; split to **BUG-093**. Added `wal_autocheckpoint=1000` and
 `journal_size_limit=64 MiB` here so a WAL that grows while a reader holds a
 snapshot truncates after checkpoint instead of staying at its high-water mark.
-The existing 279 GB file was checkpointed/truncated on matrillobase1 (see
-BUG-093 Dev Notes for the result).
+The existing 279 GB file was checkpointed/truncated on matrillobase1:
+279 GiB → 0, filesystem 90% → 61% used, `quick_check=ok` (see BUG-093 Dev
+Notes).
 
 ## Fix delivered
 
