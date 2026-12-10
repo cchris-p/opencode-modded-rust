@@ -1,0 +1,5 @@
+data: {"id":"chatcmpl-7","object":"chat.completion.chunk","created":7,"model":"deepseek-flash","choices":[{"index":0,"delta":{"reasoning_content":"thinking"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-7","object":"chat.completion.chunk","created":7,"model":"deepseek-flash","choices":[{"index":0,"delta":{},"finish_reason":"network_error"}]}
+
+data: [DONE]

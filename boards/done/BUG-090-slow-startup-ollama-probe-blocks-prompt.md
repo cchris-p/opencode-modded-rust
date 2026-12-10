@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "qa"
+status: "done"
 created: "2026-12-09"
 updated: "2026-12-09"
 ---
@@ -128,4 +128,18 @@ freshly built debug binary:
   parent + `serve` child each paid it.
 - PR: https://github.com/cchris-p/opencode-modded-rust/pull/238
 - Branch: `fix/BUG-090-startup-ollama-probe`
-- Merge / release: recorded below once delivered to `development` and `main`.
+- Merge into `development`: `95fb512` (fix commit `de28636`)
+- Release PR: https://github.com/cchris-p/opencode-modded-rust/pull/239
+- Release: `v0.1.11`, `main` merge `6c1c829`; all CI checks green (check,
+  clippy, fmt, test, native).
+- Fleet deploy: `standards-deploy-ort-poll` deployed `v0.1.11`
+  (`6c1c829`) to every active registered machine and verified each
+  (jasper, webapps, matrillobase1, matrillosub1, matrillosub2, j8rsxy, xp-farmer,
+  panda-express). Report:
+  `~/.local/share/ort/deploy-reports/standards-deploy-ort-20261209T041148Z.tsv`.
+
+## Disposition
+
+`Fixed` — 2026-12-09. Startup no longer blocks on the remote Ollama probe or a
+models.dev catalog fetch; the first prompt is no longer delayed by an
+unreachable configured endpoint.

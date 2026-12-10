@@ -23,6 +23,10 @@ const NO_FINISH_NO_DONE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../opencode-provider/tests/fixtures/deepseek/no_finish_no_done.sse"
 ));
+const NETWORK_ERROR: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../opencode-provider/tests/fixtures/deepseek/network_error.sse"
+));
 
 fn deepseek_model() -> ModelInfo {
     ModelInfo {
@@ -74,7 +78,7 @@ impl Provider for FixtureProvider {
     }
 }
 
-async fn run_fixture(body: &'static str) -> (bool, Session) {
+async fn run_fixture(body: &'static str) -> (Result<(), String>, Session) {
     let prompt = SessionPrompt::default();
     let mut session = Session::new("proj", ".");
     let provider = Arc::new(FixtureProvider {
@@ -115,7 +119,7 @@ async fn run_fixture(body: &'static str) -> (bool, Session) {
     .await
     .expect("the prompt loop must terminate instead of hanging");
 
-    (result.is_ok(), session)
+    (result.map_err(|error| error.to_string()), session)
 }
 
 fn last_assistant_text(session: &Session) -> String {
@@ -130,9 +134,12 @@ fn last_assistant_text(session: &Session) -> String {
 
 #[tokio::test]
 async fn reasoning_text_stop_fixture_completes_with_terminal_record() {
-    let (ok, session) = run_fixture(REASONING_TEXT_STOP).await;
+    let (result, session) = run_fixture(REASONING_TEXT_STOP).await;
 
-    assert!(ok, "a clean DeepSeek stop response must complete the turn");
+    assert!(
+        result.is_ok(),
+        "a clean DeepSeek stop response must complete the turn: {result:?}"
+    );
     assert_eq!(last_assistant_text(&session), "Hello world");
 
     let assistant = session
@@ -152,28 +159,38 @@ async fn reasoning_text_stop_fixture_completes_with_terminal_record() {
 }
 
 #[tokio::test]
-async fn body_close_without_finish_still_terminates() {
-    let (ok, session) = run_fixture(NO_FINISH_NO_DONE).await;
+async fn body_close_without_finish_surfaces_a_descriptive_error() {
+    let (result, session) = run_fixture(NO_FINISH_NO_DONE).await;
 
-    // The stream closes with no finish_reason and no [DONE]. The run must not
-    // hang; it currently finalizes the partial message as complete.
+    // The stream closes with no finish_reason and no [DONE]. Vanilla parity:
+    // the run must fail loudly with a descriptive error instead of finalizing
+    // the partial message as a completed turn (EPIC-001 body-close gap).
+    let error = result.expect_err("a body-close must surface an error, not a silent stop");
     assert!(
-        ok,
-        "a body that closes early must terminate the run, not hang it"
+        error.contains("without a terminal finish event"),
+        "error should name the truncation, got: {error}"
     );
-    assert_eq!(last_assistant_text(&session), "partial answer");
-
-    // Documented gap (EPIC-001): a body that closes before a terminal event is
-    // finalized without a durable finish reason, so a truncated reply is
-    // indistinguishable from a completed one at the record level.
-    let assistant = session
-        .messages
-        .iter()
-        .rev()
-        .find(|message| matches!(message.role, MessageRole::Assistant))
-        .expect("an assistant message should be present");
     assert!(
-        assistant.metadata.get("finish_reason").is_none(),
-        "behavior changed: a body-close now records a finish reason; update EPIC-001"
+        error.contains("deepseek/deepseek-flash"),
+        "error should name the provider/model, got: {error}"
+    );
+    // The partial output streamed before the close is preserved for inspection.
+    assert_eq!(last_assistant_text(&session), "partial answer");
+}
+
+#[tokio::test]
+async fn network_error_finish_reason_surfaces_a_descriptive_error() {
+    let (result, _session) = run_fixture(NETWORK_ERROR).await;
+
+    // Vanilla maps a `network_error` finish reason to a ProviderResponseStreamError
+    // (session/llm/ai-sdk.ts); ORT must not finalize it as a clean stop.
+    let error = result.expect_err("network_error must surface an error, not a clean stop");
+    assert!(
+        error.contains("network_error"),
+        "error should name the interrupting finish reason, got: {error}"
+    );
+    assert!(
+        error.contains("deepseek/deepseek-flash"),
+        "error should name the provider/model, got: {error}"
     );
 }

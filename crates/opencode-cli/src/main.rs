@@ -33,6 +33,8 @@ use opencode_types::{
 };
 use opencode_util::update::{self as ort_update, CheckOutcome, UpdateConfig};
 
+mod server_lifecycle;
+
 #[derive(Parser)]
 #[command(name = "opencode-modded-rust")]
 #[command(version)]
@@ -546,6 +548,11 @@ enum DebugCommands {
     Ollama {
         #[arg(long, default_value_t = false)]
         probe: bool,
+    },
+    #[command(about = "List local TUI server processes and optionally reap orphans")]
+    Servers {
+        #[arg(long, default_value_t = false)]
+        clean: bool,
     },
 }
 
@@ -1176,6 +1183,9 @@ struct LocalTuiServer {
 impl LocalTuiServer {
     fn detach(&mut self) {
         self.terminate_on_drop = false;
+        // BUG-082: tell the server's parent-liveness watchdog to stop following
+        // this TUI before we exit, so an explicit /detach keeps it alive.
+        server_lifecycle::request_detach(self.child.id());
     }
 
     /// Terminate the local server now (kill + reap) if it is still running.
@@ -1212,6 +1222,11 @@ async fn prepare_local_tui_server(
     cors: Vec<String>,
 ) -> anyhow::Result<LocalTuiServer> {
     let cwd = std::env::current_dir()?;
+    // BUG-082: reap stale servers for this workspace left by previously
+    // signal-killed or crashed TUIs before picking a port or spawning a new one.
+    for pid in server_lifecycle::reap_orphaned_servers(&cwd) {
+        eprintln!("Reaped orphaned TUI server pid {}", pid);
+    }
     let bind_host = if mdns && hostname == "127.0.0.1" {
         "0.0.0.0".to_string()
     } else {
@@ -1358,6 +1373,12 @@ fn spawn_detached_tui_server(
         .arg(port.to_string())
         .arg("--hostname")
         .arg(hostname)
+        // BUG-082: declare this TUI process as the server's owner so the child
+        // can terminate itself if we die without running the Drop path.
+        .env(
+            server_lifecycle::PARENT_PID_ENV,
+            std::process::id().to_string(),
+        )
         .stdin(Stdio::null());
 
     // BUG-045: route the server's stdout/stderr to a durable log instead of
@@ -2530,6 +2551,10 @@ async fn run_server_command(
     std::env::set_current_dir(&cwd)
         .map_err(|e| anyhow::anyhow!("Failed to change directory to {}: {}", cwd.display(), e))?;
     let workspace = std::env::current_dir()?;
+
+    // BUG-082: if a TUI spawned this server, tie its lifetime to that TUI so a
+    // killed/crashed TUI cannot leave us running as an orphan.
+    server_lifecycle::install_parent_liveness_watchdog();
 
     if std::env::var("OPENCODE_SERVER_PASSWORD").is_err() {
         eprintln!("Warning: OPENCODE_SERVER_PASSWORD is not set; server is unsecured.");
@@ -5629,6 +5654,36 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| "<disabled>".to_string())
             );
+        }
+        DebugCommands::Servers { clean } => {
+            let cwd = std::env::current_dir()?;
+            let workspace = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+            let current_exe = std::env::current_exe().unwrap_or_default();
+            let servers = server_lifecycle::serve_processes();
+            if servers.is_empty() {
+                println!("No opencode-modded-rust server processes found.");
+            }
+            for process in &servers {
+                let orphaned =
+                    server_lifecycle::is_orphaned_serve(process, &workspace, &current_exe);
+                println!(
+                    "pid={} ppid={} orphaned={} cwd={} args={}",
+                    process.pid,
+                    process.ppid,
+                    orphaned,
+                    process.cwd.display(),
+                    process.args.join(" ")
+                );
+            }
+            if clean {
+                let reaped = server_lifecycle::reap_orphaned_servers(&workspace);
+                if reaped.is_empty() {
+                    println!("No orphaned servers to reap for this workspace.");
+                } else {
+                    let pids: Vec<String> = reaped.iter().map(|pid| pid.to_string()).collect();
+                    println!("Reaped orphaned servers: {}", pids.join(", "));
+                }
+            }
         }
         DebugCommands::Config => {
             let cwd = std::env::current_dir()?;
