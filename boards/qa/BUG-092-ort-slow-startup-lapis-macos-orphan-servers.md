@@ -266,3 +266,19 @@ path is validated by step 2–3 on lapis.
   WAL remained absent (0 B) before and after; DB 17.6 MB unchanged. This is the
   exact launch path that used to crash.
 - Held per owner: release cut, fleet deploy, and lapis QA/TUI first-prompt timing.
+
+## Release + deploy progress (2026-12-10, agent-1 / matrillobase1)
+
+- Release PR **#244** (`development -> main`) merged to `main` at `796211c` under
+  owner prod-deploy authorization; version bumped `0.1.12 -> 0.1.13`.
+- Release workflow run `48631949768` (and auto-retries): **Linux build succeeds**,
+  every **macOS `macos-15` job is cancelled** ("not acquired by Runner of type
+  hosted"), so `publish` is skipped and **no `v0.1.13` release exists yet**. This is
+  the same hosted-macOS shortage as `H-027`/`INFRA-018`. `release-retry.yml`
+  (INFRA-017) is auto-retrying (attempt 3/6 in flight).
+- Fleet control plane (`standards-deploy-ort-poll`, mb1) healthy and idle at
+  `v0.1.12 7ed64e3`, not paused; it will deploy `v0.1.13` within ~5 min of publish.
+- **Fleet still runs v0.1.12** until the macOS asset builds and `publish` succeeds;
+  the BUG-092/BUG-093 fixes are not yet on any machine.
+- Remaining: hosted macOS to succeed (auto-retry) or an owner decision on
+  `INFRA-018` hardware / the decouple-publish invariant amendment. Then `lapis` QA.
