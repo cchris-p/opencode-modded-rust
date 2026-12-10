@@ -251,3 +251,18 @@ path is validated by step 2–3 on lapis.
      owner-gated), let `standards-deploy-ort-poll` deploy, then run the QA steps in
      the section above on lapis.
   3. **No session purge needed** for this defect; see BUG-093.
+
+## mb1 verification — fixed build runs clean (2026-12-10, agent-1)
+
+- Built from `development` (`25ad404`, includes #242/#243) via `ort-build`
+  (`cargo build -p opencode-cli`, prebuilt native bundle): success in ~55 s.
+  New binary `target/debug/opencode-modded-rust`; on the dev host `ort` launches
+  this checkout build, so it now supersedes the installed v0.1.12.
+- Reaped the stale 5-day orphan: `debug servers` flagged `pid=3337362
+  orphaned=true` (old `88e05` binary, port 3187, no clients); `debug servers
+  --clean` reaped it. The non-ORT `ollama serve` was correctly left untouched.
+- Server smoke against the real ORT DB (`OPENCODE_DATA_DIR=…/opencode-ort`):
+  `/health` ok in **4.84 s** (cold debug-build start), **no `pool timed out`**;
+  WAL remained absent (0 B) before and after; DB 17.6 MB unchanged. This is the
+  exact launch path that used to crash.
+- Held per owner: release cut, fleet deploy, and lapis QA/TUI first-prompt timing.

@@ -153,3 +153,7 @@ holders:
 - **Session purge is not required to fix this defect.** The checkpoint preserved
   all committed data and #243 prevents regrowth; a purge/prune script is optional
   hygiene only, not part of the remediation.
+- mb1 fixed-build verification (agent-1): server opened the ORT DB with WAL =
+  0 B before and after startup/shutdown and no regrowth on open; DB stayed
+  17.6 MB. Heavy multi-message turn timing on the fixed build is folded into
+  fleet QA.
