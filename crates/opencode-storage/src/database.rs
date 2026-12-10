@@ -85,6 +85,14 @@ impl Database {
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .busy_timeout(CONCURRENT_WRITER_BUSY_TIMEOUT)
+            // BUG-092: keep the WAL bounded. SQLite's default autocheckpoint
+            // threshold is fine, but its default journal_size_limit is
+            // unlimited, so a WAL that grew while a reader held a snapshot
+            // stays at its high-water mark forever (a 279 GB `-wal` was found
+            // on matrillobase1). Truncating back to 64 MiB after a checkpoint
+            // keeps recovery and disk use bounded.
+            .pragma("wal_autocheckpoint", "1000")
+            .pragma("journal_size_limit", "67108864")
     }
 
     pub async fn in_memory() -> Result<Self, DatabaseError> {
@@ -235,6 +243,18 @@ mod tests {
             busy_timeout,
             CONCURRENT_WRITER_BUSY_TIMEOUT.as_millis() as i64
         );
+
+        let (journal_size_limit,): (i64,) = sqlx::query_as("PRAGMA journal_size_limit")
+            .fetch_one(db.pool())
+            .await
+            .expect("read journal_size_limit");
+        assert_eq!(journal_size_limit, 64 * 1024 * 1024);
+
+        let (wal_autocheckpoint,): (i64,) = sqlx::query_as("PRAGMA wal_autocheckpoint")
+            .fetch_one(db.pool())
+            .await
+            .expect("read wal_autocheckpoint");
+        assert_eq!(wal_autocheckpoint, 1000);
 
         drop(db);
         remove_db_files(&path);
