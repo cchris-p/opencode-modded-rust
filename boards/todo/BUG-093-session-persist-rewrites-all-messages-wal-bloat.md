@@ -1,0 +1,107 @@
+---
+id: "BUG-093"
+title: "Session persistence rewrites every message of every session, driving the 279 GB ORT WAL and DB contention"
+priority: "P1"
+type: "bug"
+area: "BUG"
+spec: "invariants/runtime-lifecycle.md"
+status: "todo"
+created: "2026-12-10"
+---
+
+# Persistent storage rewrites all session history on every persistence point
+
+## Intake
+
+- Source: agent-discovered while root-causing BUG-092 on `lapis` / `matrillobase1`.
+- Severity: `P1` — unbounded disk use (279 GB WAL, 90% full root filesystem),
+  write amplification, SQLite write-lock contention, and slower open/recovery.
+- Product: `opencode-modded-rust` (ORT).
+- Split out of BUG-092 per that card's "separate defect unless shown to share a
+  cause"; it is a distinct storage bug, though it worsens the same DB/startup
+  symptoms.
+
+## Root cause
+
+`ServerState::sync_sessions_to_storage` (`crates/opencode-server/src/server.rs:223`):
+
+1. `session_repo.list(None, 100_000)` loads **every session** in the database
+   (plus a per-session task query).
+2. For every session whose stored `updated_at` is not strictly newer, it calls
+   `message_repo.replace_for_session(...)` (`crates/opencode-storage/src/repository.rs:823`),
+   which **deletes every message in that session and re-inserts all of them**.
+
+The skip condition is `stored_updated > in_memory_updated`; equal timestamps
+(the normal no-change case) are **not** skipped, so each pass rewrites every
+message of every session, not just the one that changed. `time.updated` is
+touched on every part update, and the streaming path calls
+`persist_sessions_if_enabled` at most once per second
+(`STREAM_PERSIST_INTERVAL`, `routes.rs:3360`), so an active turn rewrites the
+entire history of every session roughly once per second.
+
+Consequences:
+
+- WAL write volume is O(total message bytes) per persistence point, per second.
+- Long-lived readers (other ORT servers on the shared DB) can hold WAL
+  snapshots, so checkpoints cannot advance past them; the WAL grows without
+  bound until the reader goes away, and SQLite does not shrink the file unless
+  `journal_size_limit` is set (added in BUG-092).
+- A pool of five connections can be exhausted while these large
+  delete+reinsert transactions run; the orphan server log on `matrillobase1`
+  shows `pool timed out while waiting for an open connection`.
+
+## Evidence (matrillobase1, 2026-12-10)
+
+- `~/.local/share/opencode-ort/opencode.db-wal` = **299,142,372,672 bytes**
+  (278.6 GiB), valid SQLite WAL: magic `0x377f0682`, page size 4096,
+  checkpoint sequence 177, **~72.6 M frames**. The main DB is 15.8 MB.
+- No process held the DB or WAL at measurement time; the WAL was stale since
+  2026-12-07 08:35 while the `-shm` was still mapped.
+- Root filesystem: 983 GB, 839 GB used, 103 GB free (**90%**).
+- `lapis` (smaller): 59 sessions / 7,325 messages / 30 MB message data; server
+  `/health` 0.46–0.62 s. So DB **size** is not the startup blocker there; the
+  write amplification is the storage risk.
+- A one-time `PRAGMA wal_checkpoint(TRUNCATE)` was run on the stale matrillobase1
+  DB to reclaim the file; see Dev Notes for the result.
+
+## Proposed fix
+
+1. Replace `replace_for_session` in `sync_sessions_to_storage` with a
+   transactional **message-level diff**:
+   - compare `(role, created_at, data)` per message id;
+   - upsert only changed/new messages;
+   - delete only messages that disappeared from the session.
+   This makes one streaming persist write O(changed message) instead of
+   O(session history).
+2. Skip sessions that have not changed. A monotonic in-memory revision (bumped
+   in `Session::touch`) or a cached per-session digest is preferable to relying
+   on millisecond `updated_at`, which can collide within a streaming burst and
+   is why the current `>` test cannot simply become `>=`.
+3. Consider throttling the full-database scan itself: only the session(s)
+   touched by the request need persisting; the current global snapshot pass can
+   be reserved for shutdown/periodic reconciliation.
+4. Keep the BUG-092 pragmas (`wal_autocheckpoint=1000`,
+   `journal_size_limit=64 MiB`); optionally add a periodic `PASSIVE` checkpoint
+   so a WAL blocked by a transient reader truncates once the reader clears.
+5. Do not bulk-delete a large WAL: checkpoint it so uncheckpointed committed
+   messages are preserved. `sqlite3 db "PRAGMA wal_checkpoint(TRUNCATE)"` (or
+   the Python `sqlite3` equivalent) with no live holders is the safe reclaim.
+
+## Done when
+
+- One full turn over a large session does not rewrite unchanged messages; the
+  WAL stays bounded (roughly the changed-message size, well under 64 MiB) even
+  while another server holds a read snapshot.
+- A regression test covers: unchanged message not rewritten, changed message
+  updated, new message inserted, removed message deleted, other sessions
+  untouched.
+- `cargo fmt --check`, `cargo clippy`, and the storage/server tests pass.
+- The 279 GB WAL is reclaimed from a verified checkpoint (record size before and
+  after).
+
+## Notes
+
+- Related: BUG-092 (startup/reap), BUG-027 (streaming refetch storm), BUG-051
+  (message tombstones must still be honored by the diff).
+- The fix must preserve the stale-writer guard (a writer with older
+  `updated_at` must not overwrite newer durable state) and explicit deletions.
