@@ -140,3 +140,16 @@ holders:
 - `PRAGMA quick_check` = `ok`; DB still has 43 sessions / 5,240 messages, so the
   checkpoint preserved the uncheckpointed committed data.
 - The main DB grew from 15.8 MB to 17 MB; `-shm` was removed on close.
+
+## mb1 post-reclaim verification + remaining gate (2026-12-10, agent-1)
+
+- Verified healthy after reclaim: `opencode.db` = 17,633,280 B (17.6 MB),
+  `opencode.db-wal` **absent**, `PRAGMA quick_check` = `ok`, `journal_mode=wal`,
+  43 sessions / 5,240 messages intact.
+- The #243 diff fix is merged to `development` (merge `f695fec`, commit `d5cdffa`)
+  but is **not in any deployed build**: mb1 `ort` is still v0.1.12 / `7ed64e`.
+  Until a build containing #243 runs, `sync_sessions_to_storage` still rewrites
+  all messages, so heavy use can regrow the WAL.
+- **Session purge is not required to fix this defect.** The checkpoint preserved
+  all committed data and #243 prevents regrowth; a purge/prune script is optional
+  hygiene only, not part of the remediation.

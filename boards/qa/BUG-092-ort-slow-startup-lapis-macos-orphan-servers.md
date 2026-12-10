@@ -225,3 +225,29 @@ Notes).
 Residual gate: the non-Linux collector is compiled and its helpers are tested on
 Linux, and the mac commands were measured directly, but the full macOS binary
 path is validated by step 2–3 on lapis.
+
+## Remaining gate (2026-12-10, agent-1 / matrillobase1)
+
+- The fix is merged to `development` (#242 `238c08e`, #243 `f695fec`) but **no
+  release has been cut and no machine runs it**: every installed binary predates
+  the merges. mb1 `ort` is still v0.1.12 / `7ed64e`, which lacks the bounded
+  bootstrap (#242), the portable reap/`--clean --all` (#242), and the message-diff
+  persistence (#243). So the lapis ~1-min bootstrap and the BUG-093 write
+  amplification are still live in shipped builds even though `development` is
+  fixed.
+- mb1 storage verified healthy after the one-time WAL reclaim: `opencode.db`
+  17.6 MB, `opencode.db-wal` **absent**, `quick_check=ok`, `journal_mode=wal`,
+  43 sessions / 5,240 messages preserved. With a small WAL, v0.1.12 no longer hits
+  the connect-time `pool timed out` crash on mb1.
+- Residual risk until a fixed build runs: v0.1.12 still has BUG-093 write
+  amplification, so heavy use can regrow the WAL. Mitigation below.
+- Next:
+  1. **mb1 immediate relief (dev host, allowed):** `ort-build` from `development`
+     (has #242/#243), launch `ort`, confirm single-digit first prompt and that the
+     WAL stays small during a normal turn; reap the stale 5-day orphan
+     (`serve --port 3187`, old `88e05` binary, PPID=1, no clients) via the new
+     `debug servers --clean --all`.
+  2. **Fleet permanent fix:** cut v0.1.13 from `development` (dev→main release PR,
+     owner-gated), let `standards-deploy-ort-poll` deploy, then run the QA steps in
+     the section above on lapis.
+  3. **No session purge needed** for this defect; see BUG-093.
