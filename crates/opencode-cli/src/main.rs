@@ -553,6 +553,10 @@ enum DebugCommands {
     Servers {
         #[arg(long, default_value_t = false)]
         clean: bool,
+        /// Reap orphans for every workspace, not just the current directory.
+        /// Intentionally detached servers in other projects are also reaped.
+        #[arg(long, default_value_t = false, requires = "clean")]
+        all: bool,
     },
 }
 
@@ -5655,7 +5659,7 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                     .unwrap_or_else(|| "<disabled>".to_string())
             );
         }
-        DebugCommands::Servers { clean } => {
+        DebugCommands::Servers { clean, all } => {
             let cwd = std::env::current_dir()?;
             let workspace = std::fs::canonicalize(&cwd).unwrap_or(cwd);
             let current_exe = std::env::current_exe().unwrap_or_default();
@@ -5676,9 +5680,17 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                 );
             }
             if clean {
-                let reaped = server_lifecycle::reap_orphaned_servers(&workspace);
+                let reaped = if all {
+                    server_lifecycle::reap_all_orphaned_servers()
+                } else {
+                    server_lifecycle::reap_orphaned_servers(&workspace)
+                };
                 if reaped.is_empty() {
-                    println!("No orphaned servers to reap for this workspace.");
+                    if all {
+                        println!("No orphaned servers to reap.");
+                    } else {
+                        println!("No orphaned servers to reap for this workspace.");
+                    }
                 } else {
                     let pids: Vec<String> = reaped.iter().map(|pid| pid.to_string()).collect();
                     println!("Reaped orphaned servers: {}", pids.join(", "));

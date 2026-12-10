@@ -9,6 +9,11 @@ use tokio::sync::RwLock;
 /// not be bound by the default 30s request timeout used for regular API calls.
 const AUTH_FLOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(360);
 
+/// Timeout for auxiliary status/list requests (providers, agents, skills,
+/// sessions, LSP, MCP). These are surfaced in dialogs and refreshed in the
+/// background; a slow one must never make the TUI look frozen (BUG-092).
+const AUX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub id: String,
@@ -413,6 +418,9 @@ pub struct RevertResponse {
 
 pub struct ApiClient {
     client: Client,
+    /// Short-timeout client for auxiliary status/list endpoints. Session
+    /// payloads, prompts, and other user actions stay on `client`.
+    aux_client: Client,
     base_url: String,
     workspace_identity: String,
     pub current_session: Arc<RwLock<Option<SessionInfo>>>,
@@ -424,9 +432,15 @@ impl ApiClient {
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .expect("Failed to create HTTP client");
+        let aux_client = Client::builder()
+            .connect_timeout(AUX_TIMEOUT)
+            .timeout(AUX_TIMEOUT)
+            .build()
+            .expect("Failed to create auxiliary HTTP client");
 
         Self {
             client,
+            aux_client,
             base_url,
             workspace_identity,
             current_session: Arc::new(RwLock::new(None)),
@@ -518,9 +532,9 @@ impl ApiClient {
         }
 
         let request = if params.is_empty() {
-            self.client.get(&url)
+            self.aux_client.get(&url)
         } else {
-            self.client.get(&url).query(&params)
+            self.aux_client.get(&url).query(&params)
         };
         let response = request.send()?;
 
@@ -536,7 +550,7 @@ impl ApiClient {
 
     pub fn get_session_status(&self) -> anyhow::Result<HashMap<String, SessionStatusInfo>> {
         let url = format!("{}/session/status", self.base_url);
-        let response = self.client.get(&url).send()?;
+        let response = self.aux_client.get(&url).send()?;
         if !response.status().is_success() {
             let status = response.status();
             let text = response.text().unwrap_or_default();
@@ -669,7 +683,7 @@ impl ApiClient {
     pub fn get_config_providers(&self) -> anyhow::Result<ProviderListResponse> {
         let url = format!("{}/config/providers", self.base_url);
 
-        let response = self.client.get(&url).send()?;
+        let response = self.aux_client.get(&url).send()?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -717,7 +731,7 @@ impl ApiClient {
         &self,
     ) -> anyhow::Result<HashMap<String, Vec<ProviderAuthMethodInfo>>> {
         let url = format!("{}/provider/auth", self.base_url);
-        let response = self.client.get(&url).send()?;
+        let response = self.aux_client.get(&url).send()?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -858,7 +872,7 @@ impl ApiClient {
     pub fn list_agents(&self) -> anyhow::Result<Vec<AgentInfo>> {
         let url = format!("{}/agent", self.base_url);
 
-        let response = self.client.get(&url).send()?;
+        let response = self.aux_client.get(&url).send()?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -872,7 +886,7 @@ impl ApiClient {
 
     pub fn list_skills(&self) -> anyhow::Result<Vec<SkillSummary>> {
         let url = format!("{}/skill", self.base_url);
-        let response = self.client.get(&url).send()?;
+        let response = self.aux_client.get(&url).send()?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -993,7 +1007,7 @@ impl ApiClient {
     pub fn get_mcp_status(&self) -> anyhow::Result<Vec<McpStatusInfo>> {
         let url = format!("{}/mcp", self.base_url);
 
-        let response = self.client.get(&url).send()?;
+        let response = self.aux_client.get(&url).send()?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -1095,7 +1109,7 @@ impl ApiClient {
 
     pub fn get_lsp_servers(&self) -> anyhow::Result<Vec<LspServerStatusInfo>> {
         let url = format!("{}/lsp", self.base_url);
-        let response = self.client.get(&url).send()?;
+        let response = self.aux_client.get(&url).send()?;
         if !response.status().is_success() {
             let status = response.status();
             let text = response.text().unwrap_or_default();
@@ -1107,7 +1121,7 @@ impl ApiClient {
 
     pub fn get_formatters(&self) -> anyhow::Result<Vec<String>> {
         let url = format!("{}/formatter", self.base_url);
-        let response = self.client.get(&url).send()?;
+        let response = self.aux_client.get(&url).send()?;
         if !response.status().is_success() {
             let status = response.status();
             let text = response.text().unwrap_or_default();
