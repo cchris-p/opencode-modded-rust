@@ -48,6 +48,11 @@ use opencode_util::update::{
 const TICK_RATE_MS: u64 = 16;
 const MAX_EVENTS_PER_FRAME: usize = 256;
 
+/// BUG-092: total budget for the synchronous startup refresh below. Each call
+/// already has a short auxiliary timeout; this additionally stops the sequence
+/// from stacking several slow-but-successful calls before the first prompt.
+const BOOTSTRAP_REFRESH_BUDGET: Duration = Duration::from_secs(4);
+
 /// Minimum spacing between full-session refetches driven by streaming
 /// `session.updated` events. While reasoning streams, the server emits those at
 /// up to ~20/s; refetching the whole (growing) session on each event blocks the
@@ -343,13 +348,50 @@ impl App {
             event_caused_change: true,
         };
 
-        app.refresh_model_dialog();
-        app.refresh_agent_dialog();
-        let _ = app.refresh_skill_list_dialog();
-        app.refresh_session_list_dialog();
+        // BUG-092: these calls hit auxiliary server endpoints synchronously
+        // before the first draw. A slow endpoint (a starting MCP/LSP server, a
+        // contended DB) must never gate the first prompt, so the whole
+        // sequence shares a small budget. Anything skipped here is refreshed by
+        // the periodic tick handler within a few seconds.
+        let bootstrap_started = Instant::now();
+        let mut bootstrap_skipped = false;
+        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
+            app.refresh_model_dialog();
+        } else {
+            bootstrap_skipped = true;
+        }
+        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
+            app.refresh_agent_dialog();
+        } else {
+            bootstrap_skipped = true;
+        }
+        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
+            let _ = app.refresh_skill_list_dialog();
+        } else {
+            bootstrap_skipped = true;
+        }
+        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
+            app.refresh_session_list_dialog();
+        } else {
+            bootstrap_skipped = true;
+        }
         app.refresh_theme_list_dialog();
-        let _ = app.refresh_lsp_status();
-        let _ = app.refresh_mcp_dialog();
+        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
+            let _ = app.refresh_lsp_status();
+        } else {
+            bootstrap_skipped = true;
+        }
+        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
+            let _ = app.refresh_mcp_dialog();
+        } else {
+            bootstrap_skipped = true;
+        }
+        if bootstrap_skipped {
+            trace::line(format_args!(
+                "BOOTSTRAP refresh budget exhausted after {:.0}ms; deferred to tick refresh",
+                bootstrap_started.elapsed().as_secs_f64() * 1000.0
+            ));
+        }
 
         if let Some(session_id) = initial_session_id {
             let sync_result = app.sync_session_from_server(&session_id);

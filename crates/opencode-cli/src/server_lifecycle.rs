@@ -14,7 +14,9 @@
 //! 2. [`request_detach`] lets an explicit `/detach` tell that watchdog to stop
 //!    enforcing parent liveness, so a deliberately detached server survives.
 //! 3. [`reap_orphaned_servers`] is a best-effort startup sweep that terminates
-//!    pre-existing orphaned servers for the current workspace (Linux only).
+//!    pre-existing orphaned servers for the current workspace. It enumerates
+//!    processes with `/proc` on Linux and with `ps`/`lsof` on other Unix hosts
+//!    (macOS has no procfs), so the sweep works on both.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -107,6 +109,27 @@ pub fn reap_orphaned_servers(workspace: &Path) -> Vec<u32> {
     let mut reaped = Vec::new();
     for process in collect_serve_processes() {
         if is_orphaned_serve(&process, &workspace, &current_exe) {
+            terminate_process(process.pid);
+            reaped.push(process.pid);
+        }
+    }
+    reaped
+}
+
+/// Reap orphaned `serve` processes of this binary in **any** workspace.
+///
+/// This is the explicit `debug servers --clean --all` path. The automatic
+/// startup sweep is workspace-scoped so an intentionally detached server in
+/// another project is not killed by an unrelated launch; `--all` is the
+/// deliberate way to clear a machine-wide backlog of stale servers.
+pub fn reap_all_orphaned_servers() -> Vec<u32> {
+    let current_exe = std::env::current_exe().unwrap_or_default();
+    let mut reaped = Vec::new();
+    for process in collect_serve_processes() {
+        if !is_serve_invocation(&process.args) || !same_exe(&process.exe, &current_exe) {
+            continue;
+        }
+        if is_orphaned(&process) {
             terminate_process(process.pid);
             reaped.push(process.pid);
         }
@@ -242,9 +265,115 @@ fn collect_serve_processes() -> Vec<ServeProcess> {
 
 #[cfg(not(target_os = "linux"))]
 fn collect_serve_processes() -> Vec<ServeProcess> {
-    // No procfs equivalent is walked here; the in-process watchdog prevents new
-    // orphans on other platforms.
-    Vec::new()
+    // macOS has no procfs. Enumerate `serve` commands with `ps`, then resolve
+    // their working directory with a single `lsof` call so the caller can still
+    // scope reaping to the current workspace.
+    let mut processes = collect_serve_processes_ps();
+    enrich_cwds_with_lsof(&mut processes);
+    processes
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+fn collect_serve_processes_ps() -> Vec<ServeProcess> {
+    let output = std::process::Command::new("ps")
+        // `-ww` disables the terminal-width truncation BSD `ps` otherwise
+        // applies to the command column.
+        .args(["-ww", "-Ao", "pid=,ppid=,command="])
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    parse_ps_serve_output(&String::from_utf8_lossy(&output.stdout), std::process::id())
+}
+
+/// Resolve each process's cwd with one `lsof` call. When `lsof` is unavailable
+/// (or cannot map a pid) the cwd stays empty, so the process is never reaped.
+#[cfg(unix)]
+#[allow(dead_code)]
+fn enrich_cwds_with_lsof(processes: &mut [ServeProcess]) {
+    if processes.is_empty() {
+        return;
+    }
+    let pids: Vec<String> = processes.iter().map(|p| p.pid.to_string()).collect();
+    let output = std::process::Command::new("lsof")
+        .args(["-nP", "-a", "-d", "cwd", "-p", &pids.join(","), "-Fn"])
+        .output();
+    let Ok(output) = output else {
+        return;
+    };
+    let cwds = parse_lsof_cwd_output(&String::from_utf8_lossy(&output.stdout));
+    for process in processes {
+        if let Some(cwd) = cwds.get(&process.pid) {
+            process.cwd = cwd.clone();
+        }
+    }
+}
+
+/// Parse `ps -Ao pid=,ppid=,command=` output into `serve` processes.
+///
+/// Kept platform-independent so it can be unit tested on Linux CI even though
+/// only the non-Linux collector calls it.
+#[allow(dead_code)]
+fn parse_ps_serve_output(text: &str, self_pid: u32) -> Vec<ServeProcess> {
+    let mut processes = Vec::new();
+    for line in text.lines() {
+        let Some((pid, ppid, command)) = split_ps_line(line) else {
+            continue;
+        };
+        if pid == self_pid {
+            continue;
+        }
+        let args: Vec<String> = command.split_whitespace().map(str::to_string).collect();
+        if !is_serve_invocation(&args) {
+            continue;
+        }
+        let Some(exe) = args.first() else {
+            continue;
+        };
+        processes.push(ServeProcess {
+            pid,
+            ppid,
+            exe: PathBuf::from(exe),
+            // Filled in by the caller from `lsof`; an empty cwd never matches a
+            // workspace, so an unmapped process is not reaped.
+            cwd: PathBuf::new(),
+            args,
+        });
+    }
+    processes
+}
+
+#[allow(dead_code)]
+fn split_ps_line(line: &str) -> Option<(u32, u32, &str)> {
+    let line = line.trim_start();
+    let pid_end = line.find(char::is_whitespace)?;
+    let pid = line[..pid_end].parse::<u32>().ok()?;
+    let rest = line[pid_end..].trim_start();
+    let ppid_end = rest.find(char::is_whitespace)?;
+    let ppid = rest[..ppid_end].parse::<u32>().ok()?;
+    let command = rest[ppid_end..].trim_start();
+    if command.is_empty() {
+        return None;
+    }
+    Some((pid, ppid, command))
+}
+
+/// Parse `lsof -a -d cwd -p <pids> -Fn` output into `pid -> cwd`.
+#[allow(dead_code)]
+fn parse_lsof_cwd_output(text: &str) -> std::collections::HashMap<u32, PathBuf> {
+    let mut cwds = std::collections::HashMap::new();
+    let mut current_pid: Option<u32> = None;
+    for line in text.lines() {
+        if let Some(raw_pid) = line.strip_prefix('p') {
+            current_pid = raw_pid.trim().parse::<u32>().ok();
+        } else if let Some(path) = line.strip_prefix('n') {
+            if let Some(pid) = current_pid {
+                cwds.insert(pid, PathBuf::from(path));
+            }
+        }
+    }
+    cwds
 }
 
 #[cfg(unix)]
@@ -452,5 +581,60 @@ mod tests {
             &["opencode-modded-rust", "serve"],
         );
         assert!(is_orphaned(&candidate));
+    }
+
+    #[test]
+    fn ps_output_keeps_only_serve_invocations() {
+        let text = "\
+  100     1 /Users/u/.local/share/ort/bin/x/opencode-modded-rust serve --port 3187 --hostname 127.0.0.1
+  200 100 /Users/u/.local/share/ort/bin/x/opencode-modded-rust tui --port 3187
+  300     1 /usr/bin/other serve
+";
+        let processes = parse_ps_serve_output(text, 999);
+        assert_eq!(processes.len(), 2);
+        assert_eq!(processes[0].pid, 100);
+        assert_eq!(processes[0].ppid, 1);
+        assert_eq!(processes[0].args[1], "serve");
+        assert_eq!(processes[1].pid, 300);
+    }
+
+    #[test]
+    fn ps_output_skips_self() {
+        let text = "  42     1 /bin/opencode-modded-rust serve\n";
+        assert!(parse_ps_serve_output(text, 42).is_empty());
+    }
+
+    #[test]
+    fn ps_line_parses_pid_ppid_and_command() {
+        assert_eq!(
+            split_ps_line("  123    45 /bin/opencode-modded-rust serve --port 3187"),
+            Some((123, 45, "/bin/opencode-modded-rust serve --port 3187"))
+        );
+        assert_eq!(split_ps_line("not a ps line"), None);
+    }
+
+    #[test]
+    fn lsof_output_maps_cwd_per_pid() {
+        let text = "\
+p100
+fcwd
+n/Users/u/project
+p300
+fcwd
+n/Users/u/other
+";
+        let cwds = parse_lsof_cwd_output(text);
+        assert_eq!(cwds.get(&100), Some(&PathBuf::from("/Users/u/project")));
+        assert_eq!(cwds.get(&300), Some(&PathBuf::from("/Users/u/other")));
+    }
+
+    /// Exercise the non-procfs collector's external commands on the host. The
+    /// test runner is not a `serve` process, so it must be excluded.
+    #[cfg(unix)]
+    #[test]
+    fn ps_collector_runs_and_skips_self() {
+        let mut processes = collect_serve_processes_ps();
+        enrich_cwds_with_lsof(&mut processes);
+        assert!(!processes.iter().any(|p| p.pid == std::process::id()));
     }
 }

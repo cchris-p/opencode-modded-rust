@@ -869,6 +869,97 @@ impl MessageRepository {
 
         Ok(())
     }
+
+    /// Persist a session's message history with a minimal diff (BUG-093).
+    ///
+    /// `replace_for_session` deletes and re-inserts every message, turning every
+    /// persistence point into O(session history) of WAL writes. This variant
+    /// keeps rows for unchanged messages, upserts changed/new ones, and deletes
+    /// ids that are no longer present, all in one transaction.
+    pub async fn sync_for_session(
+        &self,
+        session_id: &str,
+        messages: &[SessionMessage],
+    ) -> Result<(), DatabaseError> {
+        #[derive(FromRow)]
+        struct ExistingRow {
+            id: String,
+            role: String,
+            created_at: i64,
+            data: Option<String>,
+        }
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+
+        let rows = sqlx::query_as::<_, ExistingRow>(
+            r#"SELECT id, role, created_at, data
+               FROM messages WHERE session_id = ?"#,
+        )
+        .bind(session_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+        let mut existing: HashMap<String, ExistingRow> =
+            rows.into_iter().map(|row| (row.id.clone(), row)).collect();
+
+        for message in messages {
+            let data_json = serialize_message_data(message)?;
+            let role_str = match message.role {
+                MessageRole::User => "user",
+                MessageRole::Assistant => "assistant",
+                MessageRole::System => "system",
+                MessageRole::Tool => "tool",
+            };
+            let created_at = message.created_at.timestamp_millis();
+
+            if let Some(old) = existing.remove(&message.id) {
+                if old.role.as_str() == role_str
+                    && old.created_at == created_at
+                    && old.data.as_deref() == Some(data_json.as_str())
+                {
+                    continue;
+                }
+            }
+
+            sqlx::query(
+                r#"
+                INSERT INTO messages (id, session_id, role, created_at, data)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    session_id = excluded.session_id,
+                    role = excluded.role,
+                    created_at = excluded.created_at,
+                    data = excluded.data
+                "#,
+            )
+            .bind(&message.id)
+            .bind(&message.session_id)
+            .bind(role_str)
+            .bind(created_at)
+            .bind(&data_json)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+        }
+
+        for id in existing.keys() {
+            sqlx::query("DELETE FROM messages WHERE id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1328,6 +1419,81 @@ mod tests {
             .expect("list ses_2 should succeed");
         assert_eq!(ses_2.len(), 1);
         assert_eq!(ses_2[0].id, "msg_other");
+    }
+
+    #[tokio::test]
+    async fn sync_for_session_updates_only_changed_messages() {
+        let db = Database::in_memory()
+            .await
+            .expect("in-memory db should initialize");
+        let pool = db.pool().clone();
+        let session_repo = SessionRepository::new(pool.clone());
+        session_repo
+            .create(&session("ses_sync"))
+            .await
+            .expect("create session");
+        session_repo
+            .create(&session("ses_other"))
+            .await
+            .expect("create other session");
+        let repo = MessageRepository::new(pool);
+
+        repo.create(&message("ses_sync", "msg_1", "one"))
+            .await
+            .expect("create one");
+        repo.create(&message("ses_sync", "msg_2", "two"))
+            .await
+            .expect("create two");
+        repo.create(&message("ses_other", "msg_other", "other"))
+            .await
+            .expect("create other");
+
+        // Keep msg_2 unchanged, update msg_1, add msg_3, and drop nothing yet.
+        repo.sync_for_session(
+            "ses_sync",
+            &[
+                message("ses_sync", "msg_1", "one updated"),
+                message("ses_sync", "msg_2", "two"),
+                message("ses_sync", "msg_3", "three"),
+            ],
+        )
+        .await
+        .expect("sync should succeed");
+
+        let mut listed = repo
+            .list_for_session("ses_sync")
+            .await
+            .expect("list sync session");
+        listed.sort_by(|a, b| a.id.cmp(&b.id));
+        let ids: Vec<&str> = listed.iter().map(|message| message.id.as_str()).collect();
+        assert_eq!(ids, vec!["msg_1", "msg_2", "msg_3"]);
+        assert_eq!(listed[0].get_text(), "one updated");
+        assert_eq!(listed[1].get_text(), "two");
+
+        // Dropping msg_3 removes it without touching the other session.
+        repo.sync_for_session(
+            "ses_sync",
+            &[
+                message("ses_sync", "msg_1", "one updated"),
+                message("ses_sync", "msg_2", "two"),
+            ],
+        )
+        .await
+        .expect("second sync should succeed");
+
+        let listed = repo
+            .list_for_session("ses_sync")
+            .await
+            .expect("list sync session again");
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|message| message.id != "msg_3"));
+
+        let other = repo
+            .list_for_session("ses_other")
+            .await
+            .expect("list other session");
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].id, "msg_other");
     }
 
     #[tokio::test]
