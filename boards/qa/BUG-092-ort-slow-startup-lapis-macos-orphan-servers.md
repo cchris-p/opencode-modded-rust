@@ -5,8 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "todo"
+status: "qa"
 created: "2026-12-10"
+updated: "2026-12-10"
 ---
 
 # ORT startup is slow again on lapis (~1 min); orphaned servers accumulate on macOS
@@ -124,3 +125,102 @@ launcher resolves `~/.local/share/ort/bin/current/...`.
 - Overlaps: BUG-082 (orphan servers), BUG-090 (previous startup fix / Ollama
   probe), FEAT-090/091 (`MemoryMonitor`), feat/FUTURE-PROOFING-018 (per-turn
   telemetry).
+
+
+## Investigation (2026-12-10) — root causes confirmed
+
+### 1. The ~1 min startup was real: the first draw was gated by auxiliary endpoints
+
+`App::new` made seven synchronous HTTP calls (providers, agents, skills, session
+list/status, LSP, MCP) before the first draw. Each used the default 30 s client
+timeout, so a slow endpoint stalled the TUI before the prompt existed.
+
+Reproduced deterministically against a stub server that answers every auxiliary
+endpoint immediately but delays `GET /mcp` by 20 s:
+
+- **Before the fix:** `tui.log` showed `loop=0 draws=0` for 20 s; the first
+  `App::run` iteration was at **~21 s**. Two such slow calls are enough to
+  produce the owner's ~1 min report.
+- **After the fix:** first `App::run` iteration at **3.059 s** with the same
+  20 s-delayed `/mcp` (2 s auxiliary timeout, 4 s total bootstrap budget).
+
+This also explains why the server was fast (`/health` 0.46–0.62 s on lapis, 59
+sessions / 7,325 messages) while the client looked slow: the server was fine,
+the client's serial bootstrap was not.
+
+### 2. macOS never reaped because the collector was a Linux-only stub
+
+`collect_serve_processes()` on non-Linux returned `Vec::new()`, so both the
+startup sweep and `debug servers --clean` were no-ops on macOS. Added a portable
+collector: `ps -ww -Ao pid=,ppid=,command=` for candidates plus one
+`lsof -a -d cwd -p <pids> -Fn` for cwds, then the existing orphan/workspace
+checks. Parsers and the external-command path are unit tested. The launch sweep
+stays workspace-scoped; `debug servers --clean --all` explicitly clears a
+machine-wide backlog (including old deliberately-detached servers).
+
+The parent-liveness watchdog itself is healthy on macOS: a `serve` started with
+`OPENCODE_TUI_PARENT_PID=<pid>` exited within 2 s of the declared parent being
+killed. The 31 orphans on lapis predate the watchdog (2–10 days to months), so
+they are historical, not newly produced.
+
+### 3. The macOS launcher never probed ports
+
+`_opencode_rust_free_port` used `ss`, which does not exist on Darwin, so every
+macOS launch returned **3187** regardless of listeners. Each launch then walked
+up from 3187, which is why the orphan ports are contiguous. Fixed in the
+standards repo (`a2697b2`) with an `lsof` fallback; unrelated launch debug
+echoes (including `OPENCODE_CONFIG_CONTENT`) were removed upstream (`ed3c5fa`).
+
+### 4. The 279 GB WAL is a separate storage defect
+
+The WAL is valid (72.6 M frames) but stale with no holders. Root cause:
+`sync_sessions_to_storage` rewrites every message of every session on every
+persistence point; split to **BUG-093**. Added `wal_autocheckpoint=1000` and
+`journal_size_limit=64 MiB` here so a WAL that grows while a reader holds a
+snapshot truncates after checkpoint instead of staying at its high-water mark.
+The existing 279 GB file was checkpointed/truncated on matrillobase1 (see
+BUG-093 Dev Notes for the result).
+
+## Fix delivered
+
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/242
+- Branch: `fix/BUG-092-macos-reap-bounded-startup`
+- Merge into `development`: `238c08e` (commit `fbf5b5c`)
+- Files:
+  - `crates/opencode-cli/src/server_lifecycle.rs` — non-procfs collector,
+    `reap_all_orphaned_servers`, parser tests.
+  - `crates/opencode-cli/src/main.rs` — `debug servers --clean --all`.
+  - `crates/opencode-tui/src/api.rs` — 2 s `aux_client` for list/status calls.
+  - `crates/opencode-tui/src/app/app.rs` — 4 s bootstrap refresh budget.
+  - `crates/opencode-storage/src/database.rs` — WAL pragmas + test.
+- Standards: `opencode-config` `_opencode_rust_free_port` `lsof` fallback
+  (`a2697b2`).
+
+## Verification
+
+- Stub-server gate test, before/after: ~21 s → **3.06 s** (see above).
+- `cargo test -p opencode-cli server_lifecycle` — 16 passed.
+- `cargo test -p opencode-storage --lib` — 5 passed.
+- `cargo fmt --check` — pass; clippy on touched crates — pass (pre-existing
+  warnings only).
+- CI on PR #242: check, clippy, fmt, test, native all green.
+- macOS watchdog on lapis: dies within 2 s after parent kill.
+- macOS `ps`/`lsof` collector commands measured on lapis: `ps` 66 ms, `lsof`
+  with 33 pids 21 ms, so the sweep is cheap.
+
+## QA (on lapis after the stable deploy)
+
+1. Deploy/install the merged build on lapis.
+2. Run `opencode-modded-rust debug servers --all` (list) and
+   `opencode-modded-rust debug servers --clean --all` to clear the historical
+   backlog; confirm the count drops to zero.
+3. Launch `ort` normally several times; confirm the first prompt appears in
+   single-digit seconds even with a slow MCP/LSP endpoint, and that no new
+   `serve` orphan (PPID=1) is left after quitting/killing a TUI.
+4. Check `~/Library/Application Support/opencode/traces/tui.log` for the
+   `BOOTSTRAP refresh budget exhausted` marker only when an endpoint is
+   genuinely slow, not on every launch.
+
+Residual gate: the non-Linux collector is compiled and its helpers are tested on
+Linux, and the mac commands were measured directly, but the full macOS binary
+path is validated by step 2–3 on lapis.
