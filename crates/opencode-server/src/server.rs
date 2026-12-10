@@ -262,7 +262,7 @@ impl ServerState {
             }
 
             message_repo
-                .replace_for_session(&stored_session.id, &stored_messages)
+                .sync_for_session(&stored_session.id, &stored_messages)
                 .await?;
         }
 
