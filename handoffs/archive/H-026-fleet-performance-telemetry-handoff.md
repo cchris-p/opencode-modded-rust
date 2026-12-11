@@ -1,7 +1,7 @@
 ---
 id: "H-026"
 title: "Fleet-wide performance telemetry (ORT emitter + archive ingest) - Handoff"
-status: "in-progress"
+status: "complete"
 created: "2026-12-07"
 updated: "2026-12-11"
 owner: ""
@@ -41,7 +41,7 @@ implementation runbook.
 - [x] The two implementations agree on one documented sample contract (Phase A1).
 - [x] No prompt/response text in any performance sample.
 - [x] No commits to `main` in either repo.
-- [ ] Fleet `standards-sync --apply-all` pass ships/indexes real samples and the
+- [x] Fleet `standards-sync --apply-all` pass ships/indexes real samples and the
       archive-adjacent rollup report is generated on the archive host.
 
 ## Covered items and current state
@@ -193,21 +193,24 @@ vanilla telemetry, hot-path blocking.
 
 ## Completion
 
-Progress (2026-12-11): both halves implemented and merged.
+Complete (2026-12-11).
 
 - `FUTURE-PROOFING-018` (this repo): PR #235, `done` after owner QA (TUI tok/s
   footer confirmed working).
-- `STD-199` (`~/standards`): PR #39 (`dad1c5d`), `qa`. Adds ORT perf-sink
-  collection (delta only), standalone `perf_samples`/`perf_ingest`/
-  `perf_rollups` tables, `perf query`/`perf rollup`, and a `standards-sync`
-  rollup step. Tests: 156 pass (9 new).
-
-Remaining to archive this handoff:
-
-1. Run one fleet `standards-sync --apply-all` so each ORT machine ships its perf
-   delta and the archive host runs `index` + `perf rollup`.
-2. Reconcile counts (`perf query --system <host>`) against the ORT source buffer
-   and confirm `<archive-root>/perf-rollup.md` is populated.
-3. Move `STD-199` `qa -> done` with that evidence; then archive `H-026`.
-
-Do not archive until the fleet pass reconciles real samples.
+- `STD-199` (`~/standards`): PR #39 (`dad1c5d`) + hardening `979077a`, `done`.
+  Adds ORT perf-sink delta collection, standalone `perf_samples`/
+  `perf_ingest`/`perf_rollups` tables, `perf query`/`perf rollup`, and a
+  `standards-sync` rollup step. Tests: 157 pass (10 new).
+- End-to-end fleet QA: deployed the updated `session-archive` to CaveHouse (no
+  git there; backup `session-archive.bak-20261211T095848Z`); the fleet pass
+  shipped perf snapshots and the archive `ort.db` now holds
+  `perf_samples=12` (matrillobase1 7, webapps 5), `perf_ingest=3`, and
+  `perf_rollups=11`; `perf-rollup.md` was written at the archive root with real
+  rows.
+- Per-machine follow-ups (fixed on the next clean sync, not blockers to this
+  handoff): `j8rsxy`/`xp-farmer` had dirty `~/standards` checkouts and ran the
+  old CLI (no perf); `jasper` archive SSH failed (exit 255); `panda-express`
+  unreachable.
+- Process note: update the CaveHouse copy manually after archive code merges and
+  never run two `standards-sync --apply-all` passes at once
+  (`~/standards/docs/session-archive-orchestration.md`).
