@@ -79,8 +79,11 @@ selected style.
 
 - PR: https://github.com/cchris-p/opencode-modded-rust/pull/247
 - Branch: `fix/BUG-094-model-selection-highlight-scroll`.
-- Card is in `qa` for owner visual confirmation of the highlight and scrolling;
-  move to `done` only after that pass.
+- **Merged into `development`** as merge commit `fed557c` (all five checks green:
+  check, clippy, fmt, test, native).
+- Card is in `qa` for owner visual confirmation of the highlight and scrolling on
+  the merged `development` build; move to `done` only after that pass. A
+  `development -> main` release is a separate owner decision.
 
 ## Verification
 
