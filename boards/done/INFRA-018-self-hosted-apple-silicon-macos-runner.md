@@ -5,7 +5,7 @@ priority: "P1"
 type: "chore"
 area: "INFRA"
 spec: "invariants/release-deployment.md"
-status: "qa"
+status: "done"
 created: "2026-12-08"
 updated: "2026-12-11"
 ---
@@ -200,3 +200,12 @@ Mac mini purchase, so the hardware-spend `attention` marker is removed. Moved to
 Hardware purchase (Apple-silicon Mac host — Mac mini M4 baseline, possibly M4 Pro or Mac
 Studio depending on the concurrency calculation) is owner spend — do not order or provision
 without explicit owner approval.
+
+## QA / Close (2026-12-11)
+
+Owner QA passed. `v0.1.13` published through the new workflow and deployed to every
+active machine (all `ok / verified`); the self-hosted `oizg-mac-1` fallback is registered
+and proven to build the `darwin-aarch64` asset. The hosted-capacity lottery no longer
+blocks a release. Moved to `done`.
+
+Disposition: Fixed.

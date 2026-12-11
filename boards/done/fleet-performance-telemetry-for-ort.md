@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "FUTURE-PROOFING"
 spec: "wiki/harness-substrate.md"
-status: "qa"
+status: "done"
 created: "2026-12-07"
 ---
 
@@ -242,3 +242,12 @@ All of the following are **P0 for slice 1** (owner decision 2026-12-07):
   and is not instrumented in slice 1; the interactive server/SessionPrompt path
   is the daily driver and is instrumented.
 - Phase B (`STD-199` archive ingest) is tracked separately.
+
+### QA / Close (2026-12-11)
+
+Owner QA passed: the TUI tok/s footer readout works in a real `ort` session (confirmed
+by the owner). Emitter half (`FUTURE-PROOFING-018`) is complete and merged (PR #235).
+Phase B continues under `STD-199` (`~/standards`) and does not reopen this card.
+Moved to `done`.
+
+Disposition: Fixed.
