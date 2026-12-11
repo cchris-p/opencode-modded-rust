@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "doing"
+status: "qa"
 created: "2026-12-11"
 ---
 
@@ -109,3 +109,6 @@ This is the **repetition-guard shim**. The empty-arguments root cause is
 - `cargo test -p opencode-agent` — 22 passed.
 - New tests: guard trips at 3 identical calls with a visible terminal; distinct inputs do not trip; `build.max_steps == 200`.
 - `cargo fmt --all` — clean.
+### PR
+
+- PR #252 merged into `development`; awaiting QA on the merged build.
