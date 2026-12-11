@@ -331,6 +331,13 @@ the user aborts it. Optional opt-in backstops remain available:
 Neither `OPENCODE_RUN_TIMEOUT_MS` nor `OPENCODE_STREAM_BUDGET_MS` is set by
 default, so long agentic runs are allowed to finish just like vanilla.
 
+One intentional parity deviation bounds a runaway turn without a wall-clock
+budget: the `build` agent has a `max_steps` ceiling of **200** (vanilla leaves
+it unbounded). It is a pathological backstop, not a normal bound — a normal turn
+finishes far below it. The live repetition guard is the primary protection: it
+ends the turn when the model repeats the same `(tool, input)` call three times
+in a row, while still allowing repeated tools with different inputs.
+
 Aborting a run (`Esc`) cancels it even when it is parked on an await that does
 not observe the prompt token, so the session returns to idle instead of wedging.
 

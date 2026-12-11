@@ -17,10 +17,6 @@ use crate::{MessageError, MessageInfo, MessageUsage, MessageWithParts, Part};
 
 pub const OUTPUT_TOKEN_MAX: u64 = 8192;
 
-/// Doom loop detection threshold: if the last N tool calls are identical,
-/// trigger a permission ask.
-const DOOM_LOOP_THRESHOLD: usize = 3;
-
 #[derive(Debug, Clone)]
 pub struct LlmAgent {
     pub name: String,
@@ -100,15 +96,6 @@ pub enum ProcessResult {
     Continue,
 }
 
-/// Additional processor-side signals to be consumed by callers (e.g. permission flow).
-#[derive(Debug, Clone, PartialEq)]
-pub enum ProcessorEvent {
-    DoomLoopDetected {
-        tool_name: String,
-        input: serde_json::Value,
-    },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolExecutionErrorKind {
     PermissionDenied,
@@ -149,8 +136,12 @@ struct TextState {
     _metadata: Option<serde_json::Value>,
 }
 
-/// Full stream processor with state management, retry, doom-loop detection,
-/// and abort handling — matching the TS `SessionProcessor.create()`.
+/// Full stream processor with state management, retry, and abort handling —
+/// matching the TS `SessionProcessor.create()`.
+///
+/// Repetition/doom-loop protection lives in the live prompt loop
+/// (`crate::prompt`), not here; `StreamProcessor` is not constructed by the
+/// server prompt loop, so it must not imply a guard that never runs.
 pub struct StreamProcessor {
     /// Map of reasoning block id -> state.
     reasoning_map: HashMap<String, ReasoningState>,
@@ -178,23 +169,12 @@ pub struct StreamProcessor {
     finish_reason: Option<String>,
     /// Error from the stream, if any.
     error: Option<MessageError>,
-    /// All completed tool parts for doom-loop detection.
-    completed_tool_parts: Vec<CompletedToolRecord>,
     /// Patches computed from snapshot diffs between step-start and step-finish.
     pending_patches: Vec<SnapshotPatch>,
-    /// Non-terminal processor events for the caller.
-    pending_events: Vec<ProcessorEvent>,
     /// Compaction policy engine (uses model-specific limits).
     compaction_engine: CompactionEngine,
     /// Resolved model limits for the active stream.
     model_limits: Option<ModelLimits>,
-}
-
-/// Minimal record for doom-loop detection.
-#[derive(Debug, Clone)]
-struct CompletedToolRecord {
-    tool_name: String,
-    input: serde_json::Value,
 }
 
 pub struct LlmProcessor;
@@ -216,9 +196,7 @@ impl StreamProcessor {
             tokens: None,
             finish_reason: None,
             error: None,
-            completed_tool_parts: Vec::new(),
             pending_patches: Vec::new(),
-            pending_events: Vec::new(),
             compaction_engine: CompactionEngine::new(CompactionConfig::default()),
             model_limits: None,
         }
@@ -249,44 +227,9 @@ impl StreamProcessor {
         std::mem::take(&mut self.pending_patches)
     }
 
-    /// Drain processor-side events (e.g. doom-loop detection).
-    pub fn take_events(&mut self) -> Vec<ProcessorEvent> {
-        std::mem::take(&mut self.pending_events)
-    }
-
     /// Look up a tool part by its call ID.
     pub fn part_from_tool_call(&self, tool_call_id: &str) -> Option<&ToolCallState> {
         self.tool_calls.get(tool_call_id)
-    }
-
-    fn record_tool_call_for_doom_loop(&mut self, tool_name: String, input: serde_json::Value) {
-        self.completed_tool_parts.push(CompletedToolRecord {
-            tool_name: tool_name.clone(),
-            input: input.clone(),
-        });
-
-        if self.completed_tool_parts.len() < DOOM_LOOP_THRESHOLD {
-            return;
-        }
-
-        let recent =
-            &self.completed_tool_parts[self.completed_tool_parts.len() - DOOM_LOOP_THRESHOLD..];
-        let all_same = recent.iter().all(|r| {
-            r.tool_name == tool_name
-                && serde_json::to_string(&r.input).ok() == serde_json::to_string(&input).ok()
-        });
-
-        if all_same {
-            tracing::warn!(
-                session_id = %self.session_id,
-                tool = %tool_name,
-                "Doom loop detected: last {} tool calls are identical",
-                DOOM_LOOP_THRESHOLD
-            );
-            self.pending_events
-                .push(ProcessorEvent::DoomLoopDetected { tool_name, input });
-            self.blocked = true;
-        }
     }
 
     fn should_block_for_tool_error(kind: Option<StreamToolErrorKind>, error: &str) -> bool {
@@ -516,7 +459,6 @@ impl StreamProcessor {
                             time: RunningTime { start: now },
                         };
                     }
-                    self.record_tool_call_for_doom_loop(name, input);
                 }
 
                 // ============================================================
@@ -1823,23 +1765,6 @@ mod tests {
         let normalized = usage_from_stream(&usage, Some(&metadata), "anthropic");
         assert_eq!(normalized.cache_write_tokens, 500);
         assert_eq!(normalized.cache_read_tokens, 300);
-    }
-
-    #[test]
-    fn test_doom_loop_emits_event_instead_of_only_blocking() {
-        let mut processor = StreamProcessor::new("session-1".into(), "assistant-1".into());
-        let input = serde_json::json!({"path": "src/main.rs"});
-
-        for _ in 0..DOOM_LOOP_THRESHOLD {
-            processor.record_tool_call_for_doom_loop("read".to_string(), input.clone());
-        }
-
-        let events = processor.take_events();
-        assert!(events.iter().any(|e| matches!(
-            e,
-            ProcessorEvent::DoomLoopDetected { tool_name, .. } if tool_name == "read"
-        )));
-        assert!(processor.blocked);
     }
 
     #[test]
