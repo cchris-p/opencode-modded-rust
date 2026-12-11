@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/skills/runtime.md"
-status: "doing"
+status: "qa"
 created: "2026-12-11"
 ---
 
@@ -117,3 +117,6 @@ tool-reliability work. The repetition guard that would have stopped the loop is
 - `cargo test -p opencode-tool` — 87 passed.
 - `cargo test -p opencode-provider` — all passed.
 - `cargo fmt --all` — clean.
+### PR
+
+- PR #251 merged into `development`; awaiting QA on the merged build.
