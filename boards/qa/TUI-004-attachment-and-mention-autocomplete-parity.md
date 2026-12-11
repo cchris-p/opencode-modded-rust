@@ -172,6 +172,9 @@ metadata looked like typed prompt text and the instruction file body was shown.
 
 - PR #255 (https://github.com/cchris-p/opencode-modded-rust/pull/255) —
   `feature/TUI-004-attachment-autocomplete-parity` → `development`.
-- Remaining gate: manual `ort-build` + `ort` visual QA, then merge on owner
-  direction.
+- Merged into `development` as `39e0fde` (owner-directed "merge/clean").
+- Remote and local feature branches deleted; temporary worktree removed; main
+  checkout fast-forwarded to the merge commit.
+- Remaining gate: post-merge visual `ort-build` + `ort` smoke on `development`
+  (agent-driven `TestBackend`/unit QA already passed on the branch).
 
