@@ -5,6 +5,15 @@ name: Release
 # machine-readable manifest. The rolling `native-artifacts` tag remains the
 # development preview channel.
 #
+# INFRA-018: the macOS release leg builds on GitHub-hosted `macos-15` by default.
+# Hosted macOS capacity is repeatedly starved (the job is cancelled for
+# "runner of type hosted not acquired"), which fails `publish` and blocks the
+# whole fleet deploy. When the hosted leg does not succeed, the build falls back
+# to the dedicated self-hosted Apple-silicon runner `[self-hosted, macOS, ARM64,
+# oizg]`. Hosted stays the default; the self-hosted runner is only the fallback.
+# `publish` runs with `always()` and proceeds as long as either macOS leg
+# produced the darwin-aarch64 asset (it re-verifies every required asset).
+#
 # Deployment is INFRA-012 and is triggered separately after this succeeds.
 
 on:
@@ -29,24 +38,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  build_linux:
+    name: build (ubuntu-22.04)
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
-    strategy:
-      # INFRA-016: a cancelled macOS job must not cancel the Linux build, so the
-      # failure stays diagnosable and the retry re-runs a real attempt.
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            deps: |
-              sudo apt-get update
-              sudo apt-get install -y cmake
-          - os: macos-15
-            deps: |
-              brew install cmake python@3.11
-              echo "$(brew --prefix python@3.11)/bin" >> "$GITHUB_PATH"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -56,12 +51,14 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-release-${{ matrix.os }}-${{ hashFiles('**/Cargo.lock') }}
+          key: cargo-release-ubuntu-22.04-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            cargo-release-${{ matrix.os }}-
+            cargo-release-ubuntu-22.04-
 
       - name: Install native build dependencies
-        run: ${{ matrix.deps }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake
 
       - name: Fetch pinned scopemux-core
         env:
@@ -118,13 +115,190 @@ jobs:
       - name: Upload release staging artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.os }}
+          name: release-ubuntu-22.04
+          path: native-dist/*
+          if-no-files-found: error
+
+  # Default macOS build on GitHub-hosted capacity. INFRA-018: this stays the
+  # default; the self-hosted fallback below only runs when this leg fails or is
+  # cancelled for capacity.
+  build_macos:
+    name: build (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-release-macos-15-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            cargo-release-macos-15-
+
+      - name: Install native build dependencies
+        run: |
+          brew install cmake python@3.11
+          echo "$(brew --prefix python@3.11)/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch pinned scopemux-core
+        env:
+          SCOPEMUX_CORE_REPO: https://github.com/cchris-p/scopemux-core.git
+        run: bash scripts/fetch-scopemux-core.sh
+
+      - name: Build and stage the native bundle
+        run: |
+          set -euo pipefail
+          bash scripts/package-native-artifacts.sh --no-fetch --out native-dist
+          stage="$(find native-dist -maxdepth 1 -type d -name 'opencode-native-*' | head -n 1)"
+          test -n "$stage"
+          echo "SCOPEMUX_PREBUILT_DIR=$PWD/$stage" >> "$GITHUB_ENV"
+
+      - name: Build CLI (release) against the prebuilt bundle
+        run: cargo build --release -p opencode-cli
+
+      # INFRA-008: the published binary must carry its own query set.
+      - name: Portable query smoke
+        run: |
+          set -euo pipefail
+          clean_home="$(mktemp -d)"
+          clean_cwd="$(mktemp -d)"
+          binary="$GITHUB_WORKSPACE/target/release/opencode-modded-rust"
+          resolved="$( cd "$clean_cwd" && \
+            HOME="$clean_home" XDG_CACHE_HOME="$clean_home/cache" \
+            "$binary" debug scopemux-queries )"
+          test -d "$resolved"
+          test -f "$resolved/rust/docstrings.scm"
+          basename "$resolved" > native-dist/queries-key.txt
+          if strings "$binary" \
+              | grep -E '(/target/(debug|release)/build/[^[:space:]]*/out/queries|\.cache/opencode-modded-rust/native/[^[:space:]]*/queries)'; then
+            echo "release binary embeds a build-machine query path" >&2
+            exit 1
+          fi
+
+      - name: Package CLI asset
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"   # linux | darwin
+          arch="$(uname -m)"
+          case "$arch" in x86_64|amd64) arch=x86_64 ;; arm64|aarch64) arch=aarch64 ;; esac
+          pkg="opencode-modded-rust-${os}-${arch}"
+          mkdir -p bin-dist
+          cp target/release/opencode-modded-rust bin-dist/
+          tar -C bin-dist -czf "native-dist/${pkg}.tar.gz" opencode-modded-rust
+          if command -v shasum >/dev/null 2>&1; then
+            ( cd native-dist && shasum -a 256 "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256" )
+          else
+            ( cd native-dist && sha256sum "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256" )
+          fi
+          printf '%s\n' "${GITHUB_SHA}" > "native-dist/${pkg}.tar.gz.rev"
+
+      - name: Upload release staging artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-15
+          path: native-dist/*
+          if-no-files-found: error
+
+  # INFRA-018 fallback: a dedicated self-hosted Apple-silicon runner (OIZG) that
+  # only runs when the hosted `build (macos-15)` leg did not succeed. Keep the
+  # steps below in sync with `build_macos`; only `runs-on`, the artifact name, and the
+  # cache key intentionally differ.
+  build_macos_fallback:
+    name: build (macos-oizg fallback)
+    needs: build_macos
+    if: ${{ always() && needs.build_macos.result != 'success' }}
+    runs-on: [self-hosted, macOS, ARM64, oizg]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-release-macos-oizg-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            cargo-release-macos-oizg-
+
+      - name: Install native build dependencies
+        run: |
+          brew install cmake python@3.11
+          echo "$(brew --prefix python@3.11)/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch pinned scopemux-core
+        env:
+          SCOPEMUX_CORE_REPO: https://github.com/cchris-p/scopemux-core.git
+        run: bash scripts/fetch-scopemux-core.sh
+
+      - name: Build and stage the native bundle
+        run: |
+          set -euo pipefail
+          bash scripts/package-native-artifacts.sh --no-fetch --out native-dist
+          stage="$(find native-dist -maxdepth 1 -type d -name 'opencode-native-*' | head -n 1)"
+          test -n "$stage"
+          echo "SCOPEMUX_PREBUILT_DIR=$PWD/$stage" >> "$GITHUB_ENV"
+
+      - name: Build CLI (release) against the prebuilt bundle
+        run: cargo build --release -p opencode-cli
+
+      # INFRA-008: the published binary must carry its own query set.
+      - name: Portable query smoke
+        run: |
+          set -euo pipefail
+          clean_home="$(mktemp -d)"
+          clean_cwd="$(mktemp -d)"
+          binary="$GITHUB_WORKSPACE/target/release/opencode-modded-rust"
+          resolved="$( cd "$clean_cwd" && \
+            HOME="$clean_home" XDG_CACHE_HOME="$clean_home/cache" \
+            "$binary" debug scopemux-queries )"
+          test -d "$resolved"
+          test -f "$resolved/rust/docstrings.scm"
+          basename "$resolved" > native-dist/queries-key.txt
+          if strings "$binary" \
+              | grep -E '(/target/(debug|release)/build/[^[:space:]]*/out/queries|\.cache/opencode-modded-rust/native/[^[:space:]]*/queries)'; then
+            echo "release binary embeds a build-machine query path" >&2
+            exit 1
+          fi
+
+      - name: Package CLI asset
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"   # linux | darwin
+          arch="$(uname -m)"
+          case "$arch" in x86_64|amd64) arch=x86_64 ;; arm64|aarch64) arch=aarch64 ;; esac
+          pkg="opencode-modded-rust-${os}-${arch}"
+          mkdir -p bin-dist
+          cp target/release/opencode-modded-rust bin-dist/
+          tar -C bin-dist -czf "native-dist/${pkg}.tar.gz" opencode-modded-rust
+          if command -v shasum >/dev/null 2>&1; then
+            ( cd native-dist && shasum -a 256 "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256" )
+          else
+            ( cd native-dist && sha256sum "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256" )
+          fi
+          printf '%s\n' "${GITHUB_SHA}" > "native-dist/${pkg}.tar.gz.rev"
+
+      - name: Upload release staging artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-oizg
           path: native-dist/*
           if-no-files-found: error
 
   publish:
     name: publish
-    needs: build
+    needs: [build_linux, build_macos, build_macos_fallback]
+    # INFRA-018: run even when a macOS leg failed/was cancelled, but only if the
+    # Linux leg succeeded and at least one macOS leg produced the asset.
+    if: >-
+      always() &&
+      needs.build_linux.result == 'success' &&
+      (needs.build_macos.result == 'success' || needs.build_macos_fallback.result == 'success')
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:

@@ -28,26 +28,42 @@ manual interim step and record it on the release.
    checksums, `.rev` sidecars, manifest, and release notes.
 6. Confirm the release manifest and all assets are present before deployment starts.
 
-Fallback (workflow unavailable, for example no hosted macOS runner): build with
+### macOS build: hosted default, self-hosted fallback (`INFRA-018`)
+
+The macOS leg builds on GitHub-hosted `macos-15` by default. Because hosted macOS capacity
+is intermittently starved (the job is cancelled for "runner of type hosted not acquired"),
+`release.yml` adds a fallback:
+
+- `build_macos` runs on `macos-15` (the default).
+- `build_macos_fallback` runs on the dedicated self-hosted Apple-silicon runner
+  `[self-hosted, macOS, ARM64, oizg]` only when `build_macos` did not succeed (failed or
+  cancelled).
+- `publish` runs with `always()` and proceeds when the Linux leg succeeded and either macOS
+  leg produced `opencode-modded-rust-darwin-aarch64.tar.gz`; it re-verifies every required
+  asset and checksum before publishing.
+
+The self-hosted runner is **release-only**: it is registered at repository scope and only
+the `Release` workflow on `main` targets it. It must never run pull-request or fork code.
+
+Manual recovery fallback (workflow unavailable entirely): build with
 `scripts/package-native-artifacts.sh` and `scripts/publish-cli-artifact.sh`, then verify the
 uploaded assets and record the commit SHA, scopemux pin, and query-set key on the card.
 Tree-identical commits may reuse assets from an earlier successful build, but you must
 rewrite the `.rev` sidecar to the release commit and re-verify every checksum. Hosted macOS
-availability required this recovery for `v0.1.0`, `v0.1.3`, `v0.1.4`, and `v0.1.5`; the
-automatic retry below removes that manual step for future releases.
+availability required this recovery for `v0.1.0`, `v0.1.3`, `v0.1.4`, and `v0.1.5`.
 
 ### Automatic retry (`INFRA-017`)
 
 `release-retry.yml` listens for a completed `Release` run on `main` and, when the run ended
-`failure` or `cancelled`, retries it after a 10-minute delay so hosted macOS capacity can
-recover.
+`failure` or `cancelled`, retries it after a 15-minute delay so hosted macOS capacity can
+recover. It remains belt-and-braces now that the `INFRA-018` self-hosted fallback exists.
 
 - It uses its own `GITHUB_TOKEN` with `permissions: actions: write`, so no personal token
   scope is needed for the automatic path.
-- It is bounded: retries stop once the run reaches attempt 3, then the failure is left
+- It is bounded: retries stop once the run reaches attempt 6, then the failure is left
   visible for a human.
 - It skips runs that already published (the `publish` job succeeded), so it cannot republish.
-- `release.yml` builds with `fail-fast: false`, so a cancelled macOS job no longer cancels
+- `release.yml` runs its build jobs independently, so a cancelled macOS job does not cancel
   the Linux job, and `publish` is idempotent: an existing release for the same commit is
   verified and completed rather than re-created.
 
