@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "qa"
+status: "done"
 created: "2026-12-11"
 updated: "2026-12-11"
 ---
@@ -110,3 +110,8 @@ Run on the released build (`opencode --version` -> `0.1.14`):
 
 Mark the card `done` once the owner confirms scroll + highlight on the released build, with a
 screenshot of the scrolled selection attached.
+
+## Owner QA — 2026-12-11 (v0.1.14)
+
+- Owner visual pass on `0.1.14`: the selection highlight and scrolling are confirmed much improved
+  ("much more improved ... I consider it a pass"). Closing as `done`.

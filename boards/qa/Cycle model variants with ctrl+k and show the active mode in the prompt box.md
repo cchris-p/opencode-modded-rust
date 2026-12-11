@@ -127,9 +127,10 @@ Run on the released build (`opencode --version` -> `0.1.14`), default model
 `opencode-go/deepseek-v4.1-flash`:
 
 1. Focus the prompt; confirm the status/hint line shows `ctrl+k variants`.
-2. Press `ctrl+k` repeatedly and watch the prompt info row: `build` -> `build · low` ->
-   `build · medium` -> `build · high` -> `build` (cycles back to none). Capture a screenshot of at
-   least one non-default variant label.
+2. Press `ctrl+k` repeatedly and watch the prompt info row cycle through the model's variants and
+   back to none. Note the offered set: for `opencode-go/deepseek-v4.1-flash` ORT currently shows
+   `low/medium/high`, while vanilla shows `low/high/max` (see the QA finding below). Capture a
+   screenshot of a non-default variant label.
 3. Send a prompt while a variant is active; confirm the request carries the suffixed model
    (`<model>/<variant>`), then cycle back to no variant.
 4. Press `ctrl+v` with clipboard text: paste still works (variant cycling no longer collides).
@@ -137,3 +138,20 @@ Run on the released build (`opencode --version` -> `0.1.14`), default model
 6. Open the command palette and help; confirm the `Cycle model variant` shortcut shows `ctrl+k`.
 
 Mark the card `done` once all pass, with the variant screenshot/label evidence attached.
+
+## QA finding — 2026-12-11 (v0.1.14)
+
+Owner QA: the indicator/cycling UX is right, but the effort set and delivery are **not yet parity**
+for the default `opencode-go/deepseek-v4.1-flash`:
+
+- **Wrong set:** the server's `synthetic_variant_names` (`routes.rs`) returns DeepSeek's
+  `low/high/max` only when the provider id is `deepseek`; provider `opencode-go` falls through to
+  `low/medium/high`. Vanilla offers `low/high/max` (matching the DeepSeek endpoint).
+- **Effort not sent on this route:** `opencode-go` resolves to the OpenAI-compatible provider, whose
+  `openai_reasoning_effort` only emits `reasoning_effort` for `o1/o3/o4/gpt-5/codex` ids, so a
+  `deepseek*` model gets no effort param. Only the `max_tokens` budget changes
+  (`max_tokens_for_variant`). The effort selection is therefore cosmetic on this model; DeepSeek
+  direct does send/validate it.
+- **Fix direction:** derive variants from the model/provider policy (opencode-go + deepseek ->
+  `low/high/max`; prefer the runtime model's variants) and emit `reasoning_effort` for DeepSeek on
+  the OpenAI-compatible path, with tests. Follow-up fix + release (e.g. `v0.1.15`).
