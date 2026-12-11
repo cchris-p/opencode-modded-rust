@@ -7,7 +7,7 @@ area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
 status: "qa"
 created: "2026-12-10"
-updated: "2026-12-10"
+updated: "2026-12-11"
 ---
 
 # ORT startup is slow again on lapis (~1 min); orphaned servers accumulate on macOS
@@ -282,3 +282,19 @@ path is validated by step 2–3 on lapis.
   the BUG-092/BUG-093 fixes are not yet on any machine.
 - Remaining: hosted macOS to succeed (auto-retry) or an owner decision on
   `INFRA-018` hardware / the decouple-publish invariant amendment. Then `lapis` QA.
+
+## v0.1.13 released + deployed fleet-wide (2026-12-11, agent-1 / matrillobase1)
+
+- Release PR **#246** (`development -> main`) merged; Release run `48718725470` on `main`
+  **succeeded** and **`v0.1.13` is published** with `opencode-modded-rust-darwin-aarch64.tar.gz`
+  + Linux assets, manifest, and notes.
+- The hosted-macOS blocker is closed by **`INFRA-018`**: `release.yml` now falls back to the
+  self-hosted `oizg-mac-1` runner (`[self-hosted, macOS, ARM64, oizg]`) when the hosted
+  macOS leg fails; OIZG was separately proven to build the full macOS asset. This run hosted
+  macOS had capacity, so the fallback stayed idle.
+- `standards-deploy-ort-poll` deployed `v0.1.13` (`72ba5cf`). Report
+  `standards-deploy-ort-20261211T052503Z.tsv`: **jasper, webapps, matrillobase1,
+  matrillosub1, matrillosub2, j8rsxy, xp-farmer, panda-express — all `ok / verified`**;
+  `disabled`/`pending` machines skipped.
+- Remaining for this card: on-device `lapis`/macOS first-prompt timing QA against v0.1.13
+  (steps above). The release/publish blocker itself is resolved.

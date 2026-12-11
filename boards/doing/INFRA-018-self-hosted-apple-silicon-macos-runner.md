@@ -177,6 +177,25 @@ marker is left for the owner to clear/restate.
 - **Security:** the runner is only selectable by the `Release` workflow on `main`; it is
   never attached to a public repo or exposed to untrusted fork PRs.
 
+### Verification (2026-12-11)
+
+- **OIZG build capability proven:** a throwaway `workflow_dispatch` probe (temporary branch,
+  never merged) forced the full macOS release build onto the runner. `build (macos-15)`
+  ran on `runner_name: oizg-mac-1` and **succeeded** end-to-end (native bundle + Rust
+  release build + portable query smoke + packaging). The runner can produce the
+  `darwin-aarch64` asset.
+- **Fallback wiring validated:** on a `development` dry-run the hosted leg succeeded and
+  `build_macos_fallback` correctly stayed **skipped**.
+- **First release through the new workflow:** PR **#246** (`development -> main`) →
+  Release run `48718725470` on `main` **succeeded**; `v0.1.13` published with
+  `opencode-modded-rust-darwin-aarch64.tar.gz` + Linux assets (hosted macOS had capacity
+  this run, so the fallback stayed idle — the capacity lottery is now no longer a blocker).
+- **Fleet:** `standards-deploy-ort-poll` deployed `v0.1.13` (`72ba5cf`) to every active
+  machine; report `standards-deploy-ort-20261211T052503Z.tsv` shows all `ok / verified`.
+
+Ready for `qa` once the owner clears/restates the hardware-spend `attention` gate above
+(no Mac mini was purchased; OIZG-REM-034 was used per owner direction).
+
 ## Human Gate
 
 Hardware purchase (Apple-silicon Mac host — Mac mini M4 baseline, possibly M4 Pro or Mac
