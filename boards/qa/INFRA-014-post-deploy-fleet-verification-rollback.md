@@ -133,3 +133,10 @@ confirm every active machine passes.
 - No per-machine TSV was produced this cycle because the update ran through the in-product
   `/update` path rather than `standards-deploy-ort`; the automated trigger is still
   `INFRA-012`'s owner-gated remainder.
+
+## v0.1.14 verification (2026-12-11)
+
+- `standards-deploy-ort` verified every active machine at `d67c27d` (`v0.1.14`): jasper, webapps,
+  matrillobase1, matrillosub1, matrillosub2, j8rsxy, xp-farmer, panda-express all `ok`.
+- Inactive machines skipped as designed: webappssub1/sub2 (`disabled`), moldavite (`pending`).
+- Report: `~/.local/share/ort/deploy-reports/standards-deploy-ort-20261211T211503Z.tsv`.

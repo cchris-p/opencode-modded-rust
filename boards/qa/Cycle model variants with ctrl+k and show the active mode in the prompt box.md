@@ -120,3 +120,20 @@ for this product.
 - Remaining gate: owner QA on the merged `development` build (`ctrl+k` cycles
   `opencode-go/deepseek-v4.1-flash` variants and the prompt shows
   `build · <variant>`).
+
+## QA Steps — v0.1.14 (2026-12-11)
+
+Run on the released build (`opencode --version` -> `0.1.14`), default model
+`opencode-go/deepseek-v4.1-flash`:
+
+1. Focus the prompt; confirm the status/hint line shows `ctrl+k variants`.
+2. Press `ctrl+k` repeatedly and watch the prompt info row: `build` -> `build · low` ->
+   `build · medium` -> `build · high` -> `build` (cycles back to none). Capture a screenshot of at
+   least one non-default variant label.
+3. Send a prompt while a variant is active; confirm the request carries the suffixed model
+   (`<model>/<variant>`), then cycle back to no variant.
+4. Press `ctrl+v` with clipboard text: paste still works (variant cycling no longer collides).
+5. Switch to a model with no variants; confirm `ctrl+k` is inert and the hint is absent.
+6. Open the command palette and help; confirm the `Cycle model variant` shortcut shows `ctrl+k`.
+
+Mark the card `done` once all pass, with the variant screenshot/label evidence attached.

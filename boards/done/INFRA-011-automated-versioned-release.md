@@ -5,7 +5,7 @@ priority: "P1"
 type: "chore"
 area: "INFRA"
 spec: "README.md"
-status: "qa"
+status: "done"
 created: "2026-11-05"
 updated: "2026-12-11"
 ---
@@ -227,3 +227,10 @@ Release: https://github.com/cchris-p/opencode-modded-rust/releases/tag/v0.1.5
   j8rsxy, xp-farmer, panda-express. Skipped inactive webappssub1/sub2 (`disabled`) and moldavite
   (`pending`). Report: `~/.local/share/ort/deploy-reports/standards-deploy-ort-20261211T211503Z.tsv`.
 - Jasper now reports `opencode-modded-rust 0.1.14`.
+
+## Done — 2026-12-11
+
+The automated release path is proven end-to-end across `v0.1.0`–`v0.1.14`, including the
+`INFRA-017` retry workflow and the `INFRA-018` self-hosted macOS fallback. The `v0.1.14` cut
+(release PR #249, merge `d67c27d`, published, fleet-deployed and verified) is the latest
+confirmation. Closing as `done`; any per-release regressions are tracked separately.

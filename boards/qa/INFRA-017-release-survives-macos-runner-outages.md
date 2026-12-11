@@ -97,3 +97,12 @@ file is on `main`).
   `origin` pruned.
 - Card stays in `qa`: the retry workflow only fires once it is on `main`, so proof is the next
   real release. Manual asset recovery remains the documented last resort until then.
+
+## v0.1.14 evidence (2026-12-11)
+
+- `Release` run `48872920288` on `main` `d67c27d`: `build (ubuntu-22.04)` succeeded; hosted
+  `build (macos-15)` was cancelled for capacity and the `INFRA-018` self-hosted
+  `build (macos-oizg fallback)` succeeded; `publish` succeeded.
+- The run's overall conclusion is `failure` only because of the cancelled hosted leg; `release-retry`
+  correctly **skipped** because the tag was already published — confirming the already-published
+  guard on a real `main` release.
