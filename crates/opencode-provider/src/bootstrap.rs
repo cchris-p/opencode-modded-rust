@@ -1547,7 +1547,28 @@ pub fn from_models_dev_model(provider: &ModelsProviderInfo, model: &ModelInfo) -
     let cost = model.cost.as_ref();
     let over_200k = cost.and_then(|c| c.context_over_200k.as_ref());
 
-    let mut variants = crate::transform::variants(model);
+    // models.dev leaves the model-level `provider.npm` unset for some gateways
+    // (for example `opencode-go`). Fall back to the provider npm so the DeepSeek
+    // effort policy (low/high/max) still applies.
+    let mut variant_model = model.clone();
+    if variant_model.id.to_ascii_lowercase().contains("deepseek") {
+        let provider_npm = provider.npm.clone();
+        match variant_model.provider.as_mut() {
+            Some(model_provider) => {
+                if model_provider.npm.is_none() {
+                    model_provider.npm = provider_npm;
+                }
+            }
+            None if provider_npm.is_some() => {
+                variant_model.provider = Some(ModelProvider {
+                    npm: provider_npm,
+                    api: provider.api.clone(),
+                });
+            }
+            None => {}
+        }
+    }
+    let mut variants = crate::transform::variants(&variant_model);
     if let Some(explicit_variants) = &model.variants {
         for (variant_name, options) in explicit_variants {
             variants.insert(variant_name.clone(), options.clone());
@@ -4084,5 +4105,23 @@ mod tests {
             .expect("variants should include generated and explicit values");
         assert!(variants.contains_key("custom"));
         assert!(variants.contains_key("low"));
+    }
+
+    #[test]
+    fn deepseek_gateway_uses_provider_npm_for_effort_variants() {
+        let mut model = model_info("deepseek-v4.1-flash");
+        model.provider = Some(ModelProvider {
+            npm: None,
+            api: Some("https://opencode.ai/inference/go/openai/v1".to_string()),
+        });
+        let mut provider = provider_info("opencode-go", model.clone());
+        provider.npm = Some("@ai-sdk/openai-compatible".to_string());
+
+        let runtime_model = from_models_dev_model(&provider, &model);
+        let variants = runtime_model.variants.expect("deepseek variants");
+        let mut names: Vec<&str> = variants.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, vec!["high", "low", "max"]);
+        assert_eq!(variants["max"]["reasoningEffort"], serde_json::json!("max"));
     }
 }
