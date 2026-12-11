@@ -7,7 +7,7 @@ area: "INFRA"
 spec: "README.md"
 status: "qa"
 created: "2026-11-05"
-updated: "2026-11-08"
+updated: "2026-12-11"
 ---
 
 # Automate A Complete Versioned Release On Every Main Merge
@@ -206,3 +206,24 @@ Release: https://github.com/cchris-p/opencode-modded-rust/releases/tag/v0.1.5
   built-in `GITHUB_TOKEN` with `actions: write`), `release.yml` uses `fail-fast: false`, and
   `publish` is idempotent so a retry can finish a partially created release.
 - The manual asset recovery path remains documented as the last-resort fallback.
+
+## Update — 2026-12-11 (v0.1.14)
+
+- Release PR #249 (`development -> main`) titled `Release v0.1.14`; version bumped
+  `0.1.13 -> 0.1.14` in commit `1609553` (`Cargo.toml` + 18 workspace entries in `Cargo.lock`).
+- Required CI (fmt, check, clippy, test, native (ubuntu-22.04), release-source) passed. The PR was
+  `BEHIND main` under strict checks, so its branch was updated from `main` (head `2d87e11`) before
+  merge; merge commit `d67c27d2a55c9adea0587f6a5facf40fe7e24e49`.
+- `Release` run `48872920288`: `build (ubuntu-22.04)` succeeded; hosted `build (macos-15)` was
+  cancelled for capacity, so the INFRA-018 self-hosted `build (macos-oizg fallback)` ran and
+  succeeded; `publish` succeeded. The run's overall conclusion is `failure` only because the hosted
+  macOS leg was cancelled — the release published and `release-retry` correctly skipped an
+  already-published tag.
+- Published immutable `v0.1.14` (release-manifest `version 0.1.14`, `commit d67c27d`, linux-x86_64 +
+  darwin-aarch64 CLI, native bundles, checksums, `.rev d67c27d`). `releases/latest` now resolves to
+  `v0.1.14`.
+- INFRA-012 deploy: `standards-deploy-ort-poll` on `matrillobase1` deployed `v0.1.14` canary-first and
+  verified all active machines `ok` — jasper, webapps, matrillobase1, matrillosub1, matrillosub2,
+  j8rsxy, xp-farmer, panda-express. Skipped inactive webappssub1/sub2 (`disabled`) and moldavite
+  (`pending`). Report: `~/.local/share/ort/deploy-reports/standards-deploy-ort-20261211T211503Z.tsv`.
+- Jasper now reports `opencode-modded-rust 0.1.14`.
