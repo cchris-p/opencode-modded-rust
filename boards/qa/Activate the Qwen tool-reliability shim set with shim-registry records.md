@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "FUTURE-PROOFING"
 spec: "wiki/harness-substrate.md"
-status: "doing"
+status: "qa"
 created: "2026-12-11"
 ---
 
@@ -86,3 +86,6 @@ the functionality now, with config/profile storage as a separate effort.
 - Manual/fixture: a Qwen-class session logs the shim firing; a non-Qwen session
   does not gate.
 - `cargo test` for the touched crates; `cargo fmt --all -- --check` clean.
+### PR
+
+- PR #256 merged into `development`; awaiting QA on the merged build.
