@@ -6005,9 +6005,11 @@ fn synthetic_variant_names(provider_id: &str, model: &ModelsDevInfo) -> Vec<Stri
     let model_id = model.id.to_ascii_lowercase();
 
     // The direct DeepSeek API advertises effort `low`/`high`/`max` (default
-    // `high`) on both current models. DeepSeek models routed through a different
-    // provider keep that provider's policy.
-    if provider == "deepseek" {
+    // `high`) on both current models. The OpenCode gateways forward those
+    // DeepSeek models, so they keep the DeepSeek policy; DeepSeek models routed
+    // through any other provider keep that provider's policy.
+    if provider == "deepseek" || (provider.starts_with("opencode") && model_id.contains("deepseek"))
+    {
         return vec!["low".to_string(), "high".to_string(), "max".to_string()];
     }
 
@@ -10480,6 +10482,21 @@ mod variant_listing_tests {
     fn deepseek_models_via_other_providers_keep_their_policy() {
         assert_eq!(
             synthetic_variant_names("openrouter", &reasoning_model("deepseek/deepseek-v4-pro")),
+            vec!["low", "medium", "high"]
+        );
+    }
+
+    #[test]
+    fn opencode_gateways_keep_deepseek_efforts() {
+        for provider in ["opencode", "opencode-go"] {
+            assert_eq!(
+                synthetic_variant_names(provider, &reasoning_model("deepseek-v4.1-flash")),
+                vec!["low", "high", "max"]
+            );
+        }
+        // Non-DeepSeek models on the gateway keep the generic set.
+        assert_eq!(
+            synthetic_variant_names("opencode-go", &reasoning_model("gpt-5.5")),
             vec!["low", "medium", "high"]
         );
     }
