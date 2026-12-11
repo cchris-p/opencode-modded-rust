@@ -5,8 +5,7 @@ priority: "P1"
 type: "chore"
 area: "INFRA"
 spec: "invariants/release-deployment.md"
-status: "doing"
-attention: "Owner hardware-spend gate: purchase a Mac mini M4 for the release runner. Apple caps macOS at 2 VMs per Apple-branded host (license + kernel), so a Mac Studio does NOT increase VM count — scale iOS-agent capacity by adding more Macs, not a bigger one. NOTE 2026-12-11: provisioning is proceeding on existing OIZG-REM-034 hardware per owner direction (no purchase); owner to clear or restate this gate."
+status: "qa"
 created: "2026-12-08"
 updated: "2026-12-11"
 ---
@@ -193,8 +192,8 @@ marker is left for the owner to clear/restate.
 - **Fleet:** `standards-deploy-ort-poll` deployed `v0.1.13` (`72ba5cf`) to every active
   machine; report `standards-deploy-ort-20261211T052503Z.tsv` shows all `ok / verified`.
 
-Ready for `qa` once the owner clears/restates the hardware-spend `attention` gate above
-(no Mac mini was purchased; OIZG-REM-034 was used per owner direction).
+Owner gate cleared (2026-12-11): the owner approved using **OIZG-REM-034** in place of a
+Mac mini purchase, so the hardware-spend `attention` marker is removed. Moved to `qa`.
 
 ## Human Gate
 
