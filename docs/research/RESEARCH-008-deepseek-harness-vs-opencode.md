@@ -411,16 +411,18 @@ Passes 1–4 of `handoffs/H-017-deepseek-api-efficiency-handoff.md` landed on
 3. **Cache-safe prefix and counters.** The stable agent/model prompt leads; the
    environment/date/skills block is a separate dynamic system message, so a
    dynamic change does not rewrite the leading prefix. Cache hit/miss counters are
-   parsed from both transports and persisted on assistant usage. Repeated turns
+   parsed from the active transport's usage fields and persisted on assistant usage. Repeated turns
    with an unchanged prefix keep identical leading bytes (tested).
-4. **Anthropic transport.** Implemented opt-in at
+4. **Anthropic transport (removed).** This was implemented opt-in at
    `https://api.deepseek.com/anthropic/v1/messages` with the `in-history` system
    shape, tool blocks, thinking passback (empty signature accepted), and streaming.
-   Fixed-workload comparison (≈2.9k-token stable prefix, 6 runs, warm): both
-   transports returned 2,896 total input tokens with 2,688 cache reads (92.8% hit
-   rate); output 12.3 vs 15.2 tokens; p50 854 vs 1,008 ms; p95 1,484 vs 1,433 ms.
-   No measurable win, so `/chat/completions` stays the default and the transport
-   remains opt-in. This is a recorded null result, not a promotion.
+   It was removed on 2026-12-11 under `REFACTOR-002`; the code and switches are
+   gone, and `/chat/completions` is the only DeepSeek transport. The
+   fixed-workload comparison below is historical: both transports returned 2,896
+   total input tokens with 2,688 cache reads (92.8% hit rate); output 12.3 vs 15.2
+   tokens; p50 854 vs 1,008 ms; p95 1,484 vs 1,433 ms. No measurable win, so
+   `/chat/completions` stayed the default and the transport remained opt-in until
+   it was removed.
 
 ## 7. Residual open questions (not blockers)
 
@@ -429,7 +431,7 @@ Passes 1–4 of `handoffs/H-017-deepseek-api-efficiency-handoff.md` landed on
    measurably, so the control ships.
 2. Does the Anthropic transport measurably improve cache hit rate and latency over
    `/chat/completions`? **Answered:** no. Cache hit rate was identical and latency
-   was within noise; kept opt-in.
+   was within noise; it was kept opt-in, then removed under `REFACTOR-002`.
 3. Can cache-safe system updates be expressed on `/chat/completions` without
    switching transports? **Answered:** yes. A byte-stable leading system message
    plus a separate dynamic system message preserves the cached prefix on both

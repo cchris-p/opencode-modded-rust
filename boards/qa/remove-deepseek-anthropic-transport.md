@@ -5,7 +5,7 @@ priority: "P3"
 type: "refactor"
 area: "REFACTOR"
 spec: "invariants/providers.md"
-status: "todo"
+status: "qa"
 created: "2026-12-11"
 ---
 
@@ -71,4 +71,36 @@ variable, its tests, and its invariant line is dead capability.
 
 - Owner request: 2026-12-11 — "card it for removal later."
 - Related: `RESEARCH-008`, `H-017`, `FEAT-093`.
-- The transport is currently opt-in only; no default behavior depends on it.
+- The transport was opt-in only; no default behavior depended on it.
+
+## Dev Notes
+
+- Removed `crates/opencode-provider/src/deepseek_anthropic.rs`; dropped the
+  `deepseek_anthropic` module and the `DeepSeekAnthropicProvider` import/branch.
+- `deepseek` now always constructs `DeepSeekProvider`;
+  `deepseek_transport_is_anthropic`, the `transport` provider-option lookup, and
+  `DEEPSEEK_TRANSPORT` are gone.
+- Removed `deepseek_transport_option_selects_anthropic`; updated
+  `invariants/providers.md` to state DeepSeek has exactly one
+  `/chat/completions` transport.
+- Marked the historical transport sections in `RESEARCH-008`, the
+  `RESEARCH-008` QA card, and archived `H-017` as superseded; no live-capability
+  wording remains.
+
+### Verification (2026-12-11)
+
+- `cargo fmt --all -- --check` — pass.
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo check --workspace` — pass (only
+  pre-existing `opencode-cli` dead-code warnings).
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo clippy --workspace --all-targets` — pass
+  (only pre-existing warnings).
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-provider --lib` — 162
+  passed.
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-session --lib -- --skip
+  test_find_up_walks_parents --skip test_find_up_stops_at_stop_dir` — 194 passed.
+- `test_find_up_walks_parents` and `test_find_up_stops_at_stop_dir` fail
+  identically on the main `development` checkout; pre-existing macOS temp-path
+  tests, unrelated to this change.
+- `rg` confirms no code reference to `DEEPSEEK_TRANSPORT`, `deepseek_anthropic`,
+  or `DeepSeekAnthropicProvider`; setting the env var cannot select a removed
+  path.

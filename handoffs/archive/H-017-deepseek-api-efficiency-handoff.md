@@ -13,6 +13,10 @@ items: ["RESEARCH-008"]
 
 # DeepSeek API Efficiency Improvements For `ort` - Handoff
 
+> **Superseded (2026-12-11, `REFACTOR-002`)**: the opt-in DeepSeek
+> Anthropic-Messages transport described in Pass 4 was removed. The rest of this
+> handoff is historical.
+
 ## Included Board Items
 
 | Item | Title | Role |
