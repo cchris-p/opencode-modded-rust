@@ -87,7 +87,7 @@ impl HelpDialog {
                     .add_modifier(Modifier::BOLD),
             )),
             Line::from("  Ctrl+M  Model list"),
-            Line::from("  Ctrl+V  Cycle model variant"),
+            Line::from("  Ctrl+K  Cycle model variant"),
             Line::from("  Use /agents to open full agent list"),
             Line::from("  Ctrl+S  Toggle sidebar"),
             Line::from("  Use command palette for session/theme/status/MCP dialogs"),

@@ -4676,6 +4676,12 @@ impl App {
         let resolved_provider = provider.or_else(|| provider_from_model(&model_key));
         self.context
             .set_model_selection(model_key.clone(), resolved_provider);
+        self.context.set_model_variants(
+            self.model_variants
+                .get(&model_key)
+                .cloned()
+                .unwrap_or_default(),
+        );
         if let Some(variant) = explicit_variant {
             self.model_variant_selection
                 .insert(model_key.clone(), Some(variant.clone()));
@@ -4693,10 +4699,17 @@ impl App {
     fn sync_current_model_variant(&mut self) {
         let Some(model_ref) = self.context.current_model.read().clone() else {
             self.context.set_model_variant(None);
+            self.context.set_model_variants(Vec::new());
             return;
         };
         let (model_key, explicit_variant) =
             parse_model_ref_selection(&model_ref, &self.available_models, &self.model_variants);
+        self.context.set_model_variants(
+            self.model_variants
+                .get(&model_key)
+                .cloned()
+                .unwrap_or_default(),
+        );
         if let Some(explicit) = explicit_variant {
             self.model_variant_selection
                 .insert(model_key.clone(), Some(explicit.clone()));

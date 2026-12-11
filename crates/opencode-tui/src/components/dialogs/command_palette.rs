@@ -194,7 +194,7 @@ impl CommandPalette {
             Command {
                 action: CommandAction::CycleVariant,
                 title: "Cycle model variant".to_string(),
-                keybind: Some("ctrl+v".to_string()),
+                keybind: Some("ctrl+k".to_string()),
                 category: "Session".to_string(),
             },
             Command {
