@@ -8,7 +8,7 @@ spec: "wiki/harness-substrate.md"
 predecessors: "TUI-003, FEAT-049"
 created: "2026-12-11"
 updated: "2026-12-11"
-status: "doing"
+status: "qa"
 ---
 
 # Attachment and @-mention autocomplete parity (popup + attachment chip)
@@ -158,5 +158,8 @@ metadata looked like typed prompt text and the instruction file body was shown.
 
 ## PR Link
 
-- pending
+- PR #255 (https://github.com/cchris-p/opencode-modded-rust/pull/255) —
+  `feature/TUI-004-attachment-autocomplete-parity` → `development`.
+- Remaining gate: manual `ort-build` + `ort` visual QA, then merge on owner
+  direction.
 
