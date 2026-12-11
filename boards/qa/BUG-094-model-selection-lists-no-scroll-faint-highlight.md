@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "doing"
+status: "qa"
 created: "2026-12-11"
 updated: "2026-12-11"
 ---
@@ -74,6 +74,13 @@ selected style.
   - The Notes panel shows the currently highlighted `provider / model`.
 - `crates/opencode-tui/src/components/dialogs/model_select.rs`: the `Ctrl+M`
   model dialog uses the same high-contrast selection style and `▸` marker.
+
+## Merge / Closeout
+
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/247
+- Branch: `fix/BUG-094-model-selection-highlight-scroll`.
+- Card is in `qa` for owner visual confirmation of the highlight and scrolling;
+  move to `done` only after that pass.
 
 ## Verification
 
