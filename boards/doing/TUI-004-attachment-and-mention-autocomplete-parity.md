@@ -140,6 +140,22 @@ warning + bold, and the transcript renders a `file` part badge from the
 server-side resolution (`session_message.rs::mime_badge`). The popup now inserts
 `@path ` so the token is created the same way as a typed mention.
 
+## Attachment-message display (owner report 2026-12-11)
+
+Attaching a file also injects synthetic parts into the user message
+(`opencode-session` `add_file_url_part`): a `Called the Read tool with the
+following input: ...` header, the file body, and a `<system-reminder>` block with
+the applicable `AGENTS.md`. The transcript painted all of them white, so the
+metadata looked like typed prompt text and the instruction file body was shown.
+
+- `render_user_message_with_code` (`components/session_message.rs`) now:
+  - renders the read-tool header line with `theme.text_muted`;
+  - collapses an instruction `<system-reminder>` to a muted
+    `[instructions] <path>` line and drops the instruction body.
+- This is display-only; the model still receives the full body in context.
+- Follow-up (not in scope): deduplicate instruction injection across messages in
+  the prompt loop (currently once per message, not per session).
+
 ## PR Link
 
 - pending

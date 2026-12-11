@@ -40,6 +40,39 @@ pub fn render_user_message_with_code(
         for part in &msg.parts {
             match part {
                 MessagePart::Text { text } => {
+                    // Attached-file messages carry synthetic parts: a
+                    // "Called the Read tool..." header, the file body, and a
+                    // `<system-reminder>` instruction block (AGENTS.md). Only
+                    // the body is real content; render the header muted and
+                    // collapse the instruction block to a muted summary so it
+                    // is not mistaken for text the user typed.
+                    if let Some(paths) = instruction_reminder_paths(text) {
+                        for path in paths {
+                            lines.push(Line::from(vec![
+                                Span::styled(border_char, border_style),
+                                Span::styled(
+                                    format!("[instructions] {path}"),
+                                    Style::default().fg(theme.text_muted),
+                                ),
+                            ]));
+                        }
+                        continue;
+                    }
+                    if text
+                        .trim_start()
+                        .starts_with("Called the Read tool with the following input:")
+                    {
+                        for line_text in text.lines() {
+                            lines.push(Line::from(vec![
+                                Span::styled(border_char, border_style),
+                                Span::styled(
+                                    line_text.to_string(),
+                                    Style::default().fg(theme.text_muted),
+                                ),
+                            ]));
+                        }
+                        continue;
+                    }
                     let md_renderer = MarkdownRenderer::new(theme.clone());
                     let rendered = md_renderer.render_markdown(text);
                     code_blocks.extend(rendered.code_blocks);
@@ -132,7 +165,7 @@ mod tests {
     use ratatui::style::Color;
 
     use super::render_user_message_with_code;
-    use crate::context::{Message, MessageRole, TokenUsage};
+    use crate::context::{Message, MessagePart, MessageRole, TokenUsage};
     use crate::theme::Theme;
 
     #[test]
@@ -386,6 +419,125 @@ mod tests {
             !text.contains(':'),
             "acknowledgement footer replaces the timestamp row: {text:?}"
         );
+    }
+
+    #[test]
+    fn attached_file_metadata_is_muted_and_instruction_block_is_collapsed() {
+        let theme = Theme::default();
+        let message = Message {
+            id: "msg-1".to_string(),
+            role: MessageRole::User,
+            content: "look at @ui-ux-items.md".to_string(),
+            created_at: Utc::now(),
+            agent: None,
+            model: None,
+            mode: None,
+            finish: None,
+            error: None,
+            completed_at: None,
+            cost: 0.0,
+            tokens: TokenUsage::default(),
+            queued: false,
+            acknowledged: false,
+            parts: vec![
+                MessagePart::Text {
+                    text: "look at @ui-ux-items.md".to_string(),
+                },
+                MessagePart::Text {
+                    text: "Called the Read tool with the following input: \
+                           {\"filePath\":\"/x/ui-ux-items.md\"}"
+                        .to_string(),
+                },
+                MessagePart::Text {
+                    text: "You should see 21 decks".to_string(),
+                },
+                MessagePart::Text {
+                    text: "<system-reminder>\nInstructions from: /x/AGENTS.md\n\
+                           SECRET INSTRUCTION BODY\n</system-reminder>"
+                        .to_string(),
+                },
+                MessagePart::File {
+                    path: "ui-ux-items.md".to_string(),
+                    mime: "text/markdown".to_string(),
+                },
+            ],
+        };
+
+        let lines = render_user_message_with_code(&message, &theme, false, None, false, false).0;
+        let all = lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.content.as_ref())
+            .collect::<Vec<_>>()
+            .join("|");
+
+        assert!(
+            all.contains("[instructions] /x/AGENTS.md"),
+            "instruction path must be summarized: {all}"
+        );
+        assert!(
+            !all.contains("SECRET INSTRUCTION BODY"),
+            "instruction body must be hidden: {all}"
+        );
+
+        let header = lines
+            .iter()
+            .find(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.content.contains("Called the Read tool"))
+            })
+            .expect("metadata header line");
+        let header_span = header
+            .spans
+            .iter()
+            .find(|span| span.content.contains("Called the Read tool"))
+            .expect("metadata header span");
+        assert_eq!(
+            header_span.style.fg,
+            Some(theme.text_muted),
+            "read-tool metadata must be muted"
+        );
+
+        let body = lines
+            .iter()
+            .find(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.content.contains("21 decks"))
+            })
+            .expect("file body line");
+        let body_span = body
+            .spans
+            .iter()
+            .find(|span| span.content.contains("21 decks"))
+            .expect("file body span");
+        assert_eq!(
+            body_span.style.fg,
+            Some(theme.text),
+            "attached file body keeps normal text color"
+        );
+    }
+}
+
+/// If `text` is a `<system-reminder>` block that carries instruction files
+/// (e.g. `AGENTS.md`), return the referenced paths. The transcript shows only a
+/// muted summary of these; the model still receives the full block in context.
+fn instruction_reminder_paths(text: &str) -> Option<Vec<String>> {
+    let trimmed = text.trim();
+    if !(trimmed.starts_with("<system-reminder>") && trimmed.ends_with("</system-reminder>")) {
+        return None;
+    }
+    let paths: Vec<String> = trimmed
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("Instructions from: "))
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty())
+        .collect();
+    if paths.is_empty() {
+        None
+    } else {
+        Some(paths)
     }
 }
 
