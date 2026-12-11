@@ -155,3 +155,14 @@ for the default `opencode-go/deepseek-v4.1-flash`:
 - **Fix direction:** derive variants from the model/provider policy (opencode-go + deepseek ->
   `low/high/max`; prefer the runtime model's variants) and emit `reasoning_effort` for DeepSeek on
   the OpenAI-compatible path, with tests. Follow-up fix + release (e.g. `v0.1.15`).
+
+### Fix landed — 2026-12-11 (PR #250, `5f41b63`)
+
+- `synthetic_variant_names` now applies DeepSeek `low/high/max` to the OpenCode gateways
+  (`opencode`, `opencode-go`); other providers keep their own policy.
+- `openai_reasoning_effort` passes DeepSeek efforts through (`low`/`high`/`max`; `medium` dropped) on
+  the OpenAI-compatible path, so the selection actually reaches the provider.
+- `from_models_dev_model` falls back to the provider npm for DeepSeek models so runtime variants
+  agree with the server list (`transform::variants`).
+- Tests added for all three. Held on `development` for the next release (owner is queuing more
+  fixes). Re-run the QA steps above on the next released build (e.g. `v0.1.15`) and close when green.
