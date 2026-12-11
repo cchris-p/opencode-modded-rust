@@ -5,10 +5,10 @@ priority: "P1"
 type: "chore"
 area: "INFRA"
 spec: "invariants/release-deployment.md"
-status: "todo"
-attention: "Owner hardware-spend gate: purchase a Mac mini M4 for the release runner. Apple caps macOS at 2 VMs per Apple-branded host (license + kernel), so a Mac Studio does NOT increase VM count — scale iOS-agent capacity by adding more Macs, not a bigger one."
+status: "doing"
+attention: "Owner hardware-spend gate: purchase a Mac mini M4 for the release runner. Apple caps macOS at 2 VMs per Apple-branded host (license + kernel), so a Mac Studio does NOT increase VM count — scale iOS-agent capacity by adding more Macs, not a bigger one. NOTE 2026-12-11: provisioning is proceeding on existing OIZG-REM-034 hardware per owner direction (no purchase); owner to clear or restate this gate."
 created: "2026-12-08"
-updated: "2026-12-09"
+updated: "2026-12-11"
 ---
 
 # Self-hosted Apple-silicon macOS runner (release-only) for ORT and Ametrine repos
@@ -155,6 +155,27 @@ Rejected, two independent blockers:
 - The Mac mini survives reboot and reconnects its runner automatically; release builds succeed
   unattended.
 - Documented in `docs/release-deployment.md` and `invariants/release-deployment.md`.
+
+## Implementation Progress (2026-12-11)
+
+Using existing hardware **OIZG-REM-034** (Apple Silicon Mac) per owner direction instead of
+purchasing a Mac mini M4. This resolves the *hardware* half of the gate; the purchase gate
+marker is left for the owner to clear/restate.
+
+- **Runner provisioned (repo-scoped):** `oizg-mac-1` registered to
+  `cchris-p/opencode-modded-rust`; `gh api .../actions/runners` reports
+  `status: online`, labels `[self-hosted, macOS, ARM64, oizg]`. Runs as a user service
+  (LaunchAgent via `svc.sh`), not a system LaunchDaemon; no sudo used for the service.
+- **Workflow wired (`release.yml`):** hosted `macos-15` remains the default macOS leg
+  (`build_macos`); `build_macos_fallback` runs on `[self-hosted, macOS, ARM64, oizg]` only
+  when `build_macos` did not succeed; `publish` runs with `always()` and proceeds when the
+  Linux leg succeeded and either macOS leg produced the `darwin-aarch64` asset. Linux was
+  split into its own `build_linux` job so macOS job state never gates the Linux build.
+- **Docs/invariant:** `docs/release-deployment.md` and `invariants/release-deployment.md`
+  updated to record the hosted-default / self-hosted-fallback model and the release-only
+  (never PR/fork code) constraint.
+- **Security:** the runner is only selectable by the `Release` workflow on `main`; it is
+  never attached to a public repo or exposed to untrusted fork PRs.
 
 ## Human Gate
 

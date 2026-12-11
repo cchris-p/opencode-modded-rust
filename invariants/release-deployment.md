@@ -28,28 +28,34 @@ these rules is tracked by `INFRA-009` through `INFRA-015`.
    the native provider bundle, CLI binaries for Linux and macOS, checksums, `.rev` sidecars,
    a machine-readable manifest (commit, scopemux pin, query-set key, asset names,
    checksums), and release notes. It is never overwritten in place.
-4. **Only `main` releases deploy to the fleet.** `development` and preview builds refresh
+4. **The macOS release asset has a self-hosted fallback.** The macOS leg builds on
+   GitHub-hosted `macos-15` by default. When that hosted job fails or is cancelled for
+   capacity, the release builds on the dedicated self-hosted Apple-silicon runner
+   `[self-hosted, macOS, ARM64, oizg]` (release-only, `main` only). The self-hosted runner
+   never runs pull-request or fork code and receives no fleet credential. `publish` proceeds
+   when either macOS leg produced the `darwin-aarch64` asset.
+5. **Only `main` releases deploy to the fleet.** `development` and preview builds refresh
    the rolling preview channel only; they never auto-deploy to registered machines.
-5. **Deployment is part of release completion, not a manual follow-up.** Every successful
+6. **Deployment is part of release completion, not a manual follow-up.** Every successful
    `main` release is installed on every active registered machine.
-6. **A release is not complete until every active machine verifies it.** A failing machine
+7. **A release is not complete until every active machine verifies it.** A failing machine
    fails the deploy and the release is marked not fully deployed; the previous revision is
    restored on affected machines.
-7. **Inactive machines are reported and skipped intentionally.** `pending`, `disabled`, and
+8. **Inactive machines are reported and skipped intentionally.** `pending`, `disabled`, and
    `retired` machines are listed with their lifecycle state; they are never silently
    dropped from the deploy report.
-8. **Deployment uses the registered-machine SSH/OpenBao model with least privilege.**
+9. **Deployment uses the registered-machine SSH/OpenBao model with least privilege.**
    Mesh keys, OpenBao tokens, and other fleet credentials are never exposed to
    GitHub-hosted runners. The deploy control plane runs on a designated control host that
    already holds the fleet credentials.
-9. **Deploys are serialized.** Overlapping releases cannot deploy concurrently; a new
-   release waits for or aborts the previous rollout.
-10. **The stable channel is the default.** `ort-install` and `opencode-config` follow the
+10. **Deploys are serialized.** Overlapping releases cannot deploy concurrently; a new
+    release waits for or aborts the previous rollout.
+11. **The stable channel is the default.** `ort-install` and `opencode-config` follow the
     latest stable `main` release by default. Preview is explicit opt-in per machine, and a
     stable-configured machine never follows the rolling preview tag.
-11. **Exact revisions remain installable.** `ort-install --rev <sha>` is available to the
+12. **Exact revisions remain installable.** `ort-install --rev <sha>` is available to the
     deploy driver and to operators for pins and rollback.
-12. **Verification is read-only and bounded.** It never mutates task state, session data, or
+13. **Verification is read-only and bounded.** It never mutates task state, session data, or
     user files.
 
 ## Human And Admin Gates
