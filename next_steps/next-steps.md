@@ -1,52 +1,83 @@
-# Where We Left Off - 2026-12-10 15:31 EST
+# Where We Left Off - 2026-12-11
 
 ## Where We Left Off
-Release **PR #244** (`development -> main`) was merged to `main` (`796211c`) and
-version bumped `0.1.12 -> 0.1.13`, shipping `BUG-092` (#242) and `BUG-093` (#243).
-But the **Release workflow cannot publish**: every `macos-15` hosted job is cancelled
-("not acquired by Runner of type hosted"), so `publish` is skipped and **no `v0.1.13`
-release exists**. `release-retry.yml` (INFRA-017) is auto-retrying (attempt 3/6 in
-flight). The Linux asset builds fine. The fleet control plane (`standards-deploy-ort-poll`
-on mb1) is healthy and idle at `v0.1.12 7ed64e3`, not paused; it will deploy `v0.1.13`
-within ~5 min of publish. **The fleet still runs v0.1.12** — the BUG-092/BUG-093 fixes
-are not on any machine yet.
+The v0.1.13 release blocker is resolved and the two QA-lane cards are closed:
+
+- **`INFRA-018`** (`done`) — self-hosted `oizg-mac-1` macOS fallback verified;
+  `v0.1.13` published (PR #246, Release `48718725470`) and deployed fleet-wide
+  (`72ba5cf`, all `ok / verified`).
+- **`FUTURE-PROOFING-018`** (`done`) — TUI tok/s footer owner-QA'd; emitter merged
+  in PR #235.
+- **`STD-199`** in `~/standards` is now **implemented and in `qa`** (PR #39,
+  `dad1c5d`): ORT perf delta collection, standalone `perf_samples` /
+  `perf_ingest` / `perf_rollups` tables, `perf query` / `perf rollup`, and a
+  `standards-sync` rollup step. 156 tests pass (9 new).
+
+## Handoff Archival Audit (2026-12-11)
+`H-027` and **`H-026`** are archived. Two handoffs still cannot be archived:
+
+- **`H-023`** — `FEAT-082` §2/§3 parked pending an owner refinement pass;
+  `DECISION-011/018` still `todo`. → not done.
+- **`H-025`** — `SCOPE-020` + `DECISION-019` + `DECISION-003..006` owner-gated in
+  `todo`. → not done.
+
+`H-026` completed: `FUTURE-PROOFING-018` and `STD-199` both `done`; the archive
+holds real perf samples (`perf_samples=12`, `perf_rollups=11`) and
+`perf-rollup.md` is populated.
+
+## Per-Machine Sync Issues (2026-12-11 fleet pass: 4 pass / 4 skip / 4 blocker)
+- **`j8rsxy`** — uncommitted `~/standards` changes → refused git pull, ran the
+  old archive CLI (no perf), archive sync blocked. Needs the owner to commit or
+  stash the changes, then a clean sync.
+- **`xp-farmer`** — untracked `links.txt.idm-queued.txt` in `~/standards` →
+  refused git pull; archive shipped vanilla only (old CLI). Same fix.
+- **`jasper`** — archive SSH exit 255 (known VPN/kill-switch reachability,
+  `STD-028`). Investigate the VPN profile; no code issue.
+- **`panda-express`** — unreachable (expected Windows/WSL sleep).
+- **CaveHouse has no git** — apply archive code changes by copying
+  `session-archive/` there; done this pass (backup
+  `session-archive.bak-20261211T095848Z`). Do not run two `--apply-all` passes
+  at once (index lock contention was seen from another host running old code).
 
 ## Needs Human Intervention
-- **macOS release runner** (`INFRA-018`, owner hardware-spend gate) — the durable fix for the hosted-macOS shortage now blocking v0.1.13 publish. Alternative: approve the **decouple-publish invariant amendment** so the Linux fleet can ship without the macOS asset. Owner decision required either way.
-- **`SCOPE-020`** → **`DECISION-019`**: owner ScopeMux live-usage/QA gate then DECISION confirmation; blocks all `DECISION-*` implementation.
-- Stale `qa`/`hold`/`refinement` cards (`bd -ca`): owner QA/clearance or 90-day shipped-unverified auto-close.
-
-## Stale Handoffs
-- **H-027** (publish v0.1.10): **archived** this session (superseded by v0.1.11/12). Hardware work remains on `INFRA-018`.
-- **H-023**: partial — `FEAT-082` §1 in `qa`; §2 dependency-free; §3/`DECISION-018` gated.
-- **H-025**: blocked, owner-gated (`SCOPE-020` → `DECISION-019`).
-- **H-026**: in-progress — `FUTURE-PROOFING-018` in `qa`, `STD-199` todo in `~/standards`.
+- **`SCOPE-020` -> `DECISION-019`** — owner ScopeMux live-usage/QA gate, then
+  DECISION confirmation; blocks all `DECISION-*` (`H-025`).
+- **`FEAT-082` refinement** — owner-parked §2/§3 pending a session-data
+  refinement pass (`H-023`).
+- **Dirty `~/standards` checkouts on `j8rsxy`/`xp-farmer`** — owner commit/stash
+  so those machines can pick up the perf sync.
+- Stale `qa`/`hold`/`refinement` cards (`bd -ca`): owner QA/clearance.
 
 ## Doing Review
-- No cards in `doing`. Active frontier: v0.1.13 publish (blocked on hosted macOS), then `lapis` QA of `BUG-092`.
+- No cards in `doing`. Active frontier is the decision-layer owner gates and the
+  `FEAT-082` refinement.
 
 ## Recommended Order
-1. **Get v0.1.13 published** — wait on the auto-retry for a hosted macOS runner; if attempt 6 exhausts, choose `INFRA-018` hardware or the decouple-publish path (owner). [blocked: infra / owner]
-2. **`lapis` QA of the fixed build** — after deploy, confirm fast first prompt + no orphan accumulation (`BUG-092`). [follows #1]
-3. **`FEAT-082` §2** — claim + card session-context banner; dependency-free quick win that does not touch the release. [quick win, can start now]
-4. **`STD-199` / `FUTURE-PROOFING-018`** — finish the perf-telemetry archive ingest side in `~/standards` to close `H-026`. [cross-repo]
-5. **Owner gates** — pass `SCOPE-020` then `DECISION-019` to unblock `DECISION-*` (`H-025`). [owner only]
+1. **Unblock `j8rsxy`/`xp-farmer`** — commit/stash their `~/standards` changes,
+   then a clean `standards-sync --apply-all` so their ORT perf deltas ship.
+2. **`jasper` VPN check** — confirm the archive SSH path works under its VPN
+   profile (`STD-028`); then it syncs like the rest.
+3. **`FEAT-082` refinement** — refine the boards surface, unblock §2/§3 (`H-023`).
+4. **Owner gates** — pass `SCOPE-020` then `DECISION-019` (`H-025`).
 
 ## Best Next Step
-- Deploy is in the automation's hands (macOS retry loop); the fleet updates on its own
-  once `v0.1.13` publishes. Meanwhile the unblocked, non-release-dependent work is
-  **`FEAT-082` §2** (claim + card session-context banner), which does not risk the
-  in-flight release.
-
-## Offer
-- I can start `FEAT-082` §2 now while the macOS retry runs, and keep an eye on v0.1.13
-  publish; or hold and report when the release publishes. Which do you prefer? [awaiting your OK]
+- Clear the two dirty `~/standards` checkouts (`j8rsxy`, `xp-farmer`), then rerun
+  the fleet sync so every ORT machine ships perf deltas. The product work is
+  otherwise waiting on owner gates/refinement.
 
 ## Completed
+- 2026-12-11: `STD-199` perf ingest/rollup validated on the real archive
+  (`perf_samples=12`, `perf_ingest=3`, `perf_rollups=11`, report written); card
+  `done`; `H-026` archived.
+- 2026-12-11: `STD-199` implemented (PR #39) + field-allowlist hardening
+  (`979077a`).
+- 2026-12-11: `INFRA-018` and `FUTURE-PROOFING-018` QA-passed and moved to `done`;
+  `v0.1.13` published and deployed fleet-wide (`72ba5cf`).
 - 2026-12-10: Archived superseded `H-027`.
-- 2026-12-10: Bumped `0.1.13`, opened and **merged** release PR #244 to `main` (`796211c`) under owner deploy authorization; all required checks green.
-- 2026-12-10: `BUG-092`/`BUG-093` fixed-build verified on `matrillobase1` (clean bootstrap, orphan reaped, WAL 0 B, DB healthy).
+- 2026-12-10: `BUG-092`/`BUG-093` fixed builds merged, released in v0.1.13,
+  deployed.
 
 ## Notes
 - Session role: `agent-1`.
-- Render constraint: hosted `macos-15` runner availability is the sole publish blocker; Linux assets build cleanly each attempt.
+- The report generator writes `<archive-root>/perf-rollup.md` by default and
+  accepts `--report <path>` to also write a checkout copy for committing.

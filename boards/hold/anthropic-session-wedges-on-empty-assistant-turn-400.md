@@ -1,0 +1,184 @@
+---
+id: "BUG-067"
+title: "Anthropic session wedges on empty assistant turn: 400 text content blocks must be non-empty"
+priority: "P1"
+type: "bug"
+area: "BUG"
+spec: "invariants/coding-session-behavior.md"
+status: "hold"
+created: "2026-12-04"
+---
+
+# Anthropic session wedges on empty assistant turn: 400 text content blocks must be non-empty
+
+## Summary
+
+A session on an Anthropic model becomes **permanently unusable** after an assistant
+turn is persisted with zero content parts. Every subsequent prompt re-sends that
+empty assistant message, and the Anthropic provider rejects the whole request with:
+
+```
+400 Bad Request: {"type":"error","error":{"type":"invalid_request_error",
+"message":"messages: text content blocks must be non-empty"}}
+```
+
+Typing "continue" or any new prompt fails the same way because the malformed turn is
+already in history. This is the Anthropic analogue of `BUG-028` (the OpenAI-compatible
+tool-call wedge); `BUG-028` fixed the OpenAI-compatible converters and explicitly
+scoped out `anthropic` / `google` / `bedrock`, so the same class of provider-invalid
+history is still fatal on the native Anthropic path.
+
+## Disposition (2026-12-04)
+
+**Not pursued — caused by incorrect model selection.** The session was running on
+`anthropic` / `claude-fable-5`, which is **not a provider the owner uses** and is not
+the intended default (`opencode-go/deepseek-v4.1-flash`). The empty-turn `400` is an
+artifact of an unintended provider being selected, not a defect in the intended path.
+The owner directed that this not be pursued. The Anthropic empty-content hardening
+noted below is retained only as background in case Anthropic is ever intentionally
+enabled; it is not queued work. Held rather than fixed or investigated further.
+
+## Reported behavior / Evidence
+
+Session `ses_5568af9df70b4316bd0bf98a8e87c5d8` ("# Analyzing the TikTok Profile:
+@staticbetweenstations"), provider `anthropic`, model `claude-fable-5`.
+Full transcript: [`docs/transcripts/bug-067-anthropic-empty-assistant-wedge.md`](../../docs/transcripts/bug-067-anthropic-empty-assistant-wedge.md).
+
+1. User prompt: `staticbetweenstations\n\ndocument tiktok profile ` (`prompt_tokens: 19743`).
+2. Assistant turn `msg_dc1b7d6a2ffeChMLuKHUISONmH` completes with
+   `completion_tokens: 2` but is persisted with **`parts: []`** — no content at all.
+3. User sends `continue`.
+4. Assistant `msg_5f5e9ae0-...` fails: `finish_reason: error`, 400
+   `messages: text content blocks must be non-empty` (`request_id req_011ChgHein5C8v7oZECaxTjo`).
+5. User sends `continue` again.
+6. Assistant `msg_37ce9dd5-...` fails identically (`request_id req_011ChgHfbNMRBbw5vhhsAfLN`).
+
+The same two failures appear in
+`~/Library/Application Support/opencode/traces/server.log` for the same session,
+`provider_id=anthropic`, `model_id=claude-fable-5`, at 07:25:51Z and 07:26:03Z.
+The failure is **recurring for the session**, not a one-off provider hiccup.
+
+## Why this exists
+
+`invariants/coding-session-behavior.md` treats a session as durable and continuable.
+A session that accepts a prompt, fails with a hard `400`, and repeats that failure
+forever strands the user's work; there is no way to recover by continuing or
+retrying. Because the bad state lives in the persisted conversation history, the
+defect is self-perpetuating: nothing at request-build time repairs or refuses to send
+a provider-invalid history on the Anthropic path.
+
+## Root cause
+
+Two layers combine:
+
+1. **An empty assistant turn is persisted and replayed.**
+   - Response conversion `convert_response`
+     (`crates/opencode-provider/src/anthropic.rs:311-335`) joins only `text` fields
+     (`filter_map(|c| c.text.clone()).join("")`). A completion that carries only a
+     `thinking` block (or an empty text block) yields `Message::assistant("")` with
+     no usable text (consistent with `completion_tokens: 2` yet zero parts).
+   - The V1 message-assembly path `message_to_model`
+     (`crates/opencode-session/src/llm.rs:1538-1559`) **always** returns `Some(Message)`
+     and has no empty guard: a zero-part assistant message becomes
+     `Content::Parts(vec![])`.
+   - The V2 path already guards this — `message_v2.rs:1072-1079` only emits an
+     assistant message when `!assistant_parts.is_empty()`, and `:1113-1120` drops
+     step-start-only messages. The V1 path does not.
+2. **The Anthropic converter sends the empty content verbatim.**
+   - `convert_request` (`crates/opencode-provider/src/anthropic.rs:99-150`) turns
+     `Content::Parts(vec![])` into `content: vec![]` and an empty/whitespace text
+     into `AnthropicContent::Text { text: "" }` (`:118-136`). There is no filter for
+     empty text blocks or empty messages before serializing `AnthropicRequest`
+     (`:239-253`).
+   - Anthropic rejects the entire request, so the valid user turns around the empty
+     assistant message are unusable.
+
+Net effect: one empty assistant turn poisons the whole session, and every later
+prompt re-sends it and fails forever.
+
+## Code evidence
+
+- `crates/opencode-provider/src/anthropic.rs:99-150` — `convert_request`; content
+  mapping at `:118-136` emits empty `Text` blocks / empty `content` with no guard.
+- `crates/opencode-provider/src/anthropic.rs:249-260` — `AnthropicMessage` /
+  `AnthropicContent`; only a `Text` variant exists, so empty text/empty vec is the
+  failure shape.
+- `crates/opencode-provider/src/anthropic.rs:311-335` — `convert_response` drops
+  non-text blocks and can produce an empty assistant `Message`.
+- `crates/opencode-session/src/llm.rs:1531-1559` — `to_model_messages` /
+  `message_to_model`; zero-part assistant becomes `Content::Parts(vec![])`, never
+  filtered out.
+- `crates/opencode-session/src/message_v2.rs:1072-1079`, `:1113-1120` — the V2 path
+  already drops empty / step-start-only messages, confirming the intended invariant.
+- `boards/done/session-wedges-recurring-400-tool-calls-without-tool-messages.md`
+  (`BUG-028`) — OpenAI-compatible request-boundary normalizer; **intentionally did
+  not touch `anthropic` / `google` / `bedrock`**, which is exactly the gap this card
+  fills.
+
+## Scope
+
+- Guarantee the outgoing Anthropic request is valid: drop empty text blocks and empty
+  messages (an assistant message that would serialize to empty content must be
+  dropped or replaced with a minimal non-empty placeholder) before building
+  `AnthropicRequest`.
+- Prevent zero-part assistant turns from being persisted/replayed on the V1 path, or
+  make the provider boundary tolerate them (align `message_to_model` with the V2
+  guard).
+- Cover the same class for the other non-OpenAI converters (`google`, `bedrock`) if
+  they share the empty-content failure mode; at minimum add the Anthropic fix and note
+  the others.
+- A session whose history already contains an empty assistant turn must recover on the
+  next prompt rather than wedge.
+- Add a regression test that builds history with an empty assistant message and asserts
+  the Anthropic request is valid (message dropped/repaired) rather than rejected.
+
+## Non-goals
+
+- Re-litigating `BUG-028`'s OpenAI-compatible normalizer.
+- Full Anthropic tool-transport parity (owned by `FEAT-010`).
+- Redesigning the session schema or migrating stored data beyond tolerating/dropping the
+  empty turn at request time.
+- Other distinct provider-error shapes (e.g. the reasoning-only `400 Invalid assistant
+  message: content or tool_calls must be set` shape owned elsewhere).
+
+## Done when
+
+- A session whose history contains an empty assistant turn no longer wedges: the next
+  prompt succeeds (empty message dropped/repaired) or fails with a clear, actionable
+  error, and is never permanently stuck.
+- Every outgoing Anthropic request contains no empty text content block and no
+  empty message.
+- A regression test constructs a zero-part assistant message in history, runs the
+  Anthropic request-build path, and asserts the request is valid instead of a `400`.
+- The 2026-12-04 `ses_5568af9d...` history can be resumed without manual DB edits.
+
+## Recommended verification
+
+- `cargo test -p opencode-provider` with a new `anthropic::convert_request` test:
+  history containing `Content::Parts(vec![])` (and a `Content::Text("")`) produces a
+  request with the empty message dropped and no empty text block.
+- `cargo test -p opencode-session` for `to_model_messages` / `message_to_model`
+  skipping zero-part assistant messages.
+- `cargo check -p opencode-provider -p opencode-session -p opencode-server`.
+- Live: `ort-build`, then `ort`; with an Anthropic model, force an empty assistant
+  turn (e.g. a thinking-only/empty completion), then send a follow-up prompt and
+  confirm it completes instead of returning the recurring `400`.
+
+## Related Items
+
+- `BUG-028` Session wedges with a recurring 400 when an assistant tool_calls turn has
+  no matching tool messages — the OpenAI-compatible fix; explicitly excluded Anthropic,
+  Google, Bedrock. This card is the Anthropic follow-up.
+- `FEAT-010` Anthropic provider tool transport parity — broader Anthropic transport gap;
+  coordinate but do not block on it.
+- `BUG-006` reasoning hygiene — reasoning is carried as `thinking`, not echoed as text;
+  relevant to how a thinking-only completion can collapse to empty text.
+
+## Notes
+
+- Evidence transcript: `docs/transcripts/bug-067-anthropic-empty-assistant-wedge.md`.
+- Primary files: `crates/opencode-provider/src/anthropic.rs`,
+  `crates/opencode-session/src/llm.rs`, `crates/opencode-session/src/message_v2.rs`.
+- Observed on the deployed ORT binary (`88e050209e5ba587c15e761d8b7183f066acd2d7`)
+  reading the `opencode-ort` store; the Anthropic converter on `development` still
+  lacks the empty-content guard.

@@ -123,6 +123,10 @@ pub struct AppContext {
     pub current_model: RwLock<Option<String>>,
     pub current_provider: RwLock<Option<String>>,
     pub current_variant: RwLock<Option<String>>,
+    /// Variants advertised by the currently selected model (FEAT-093). Empty
+    /// when the model has no variants; the prompt uses it to surface the
+    /// `variant_cycle` hint.
+    pub current_variants: RwLock<Vec<String>>,
     pub directory: RwLock<String>,
     /// Currently checked-out git branch of the workspace, if any (FEAT-068).
     pub git_branch: RwLock<Option<String>>,
@@ -193,6 +197,7 @@ impl AppContext {
             current_model: RwLock::new(None),
             current_provider: RwLock::new(None),
             current_variant: RwLock::new(None),
+            current_variants: RwLock::new(Vec::new()),
             directory: RwLock::new(String::new()),
             git_branch: RwLock::new(None),
             show_sidebar: RwLock::new(false),
@@ -323,6 +328,14 @@ impl AppContext {
 
     pub fn current_model_variant(&self) -> Option<String> {
         self.current_variant.read().clone()
+    }
+
+    pub fn set_model_variants(&self, variants: Vec<String>) {
+        *self.current_variants.write() = variants;
+    }
+
+    pub fn current_model_variants(&self) -> Vec<String> {
+        self.current_variants.read().clone()
     }
 
     pub fn set_agent(&self, agent: String) {

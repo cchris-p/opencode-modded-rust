@@ -115,7 +115,9 @@ Use the normal OpenAI provider path first:
 
 ## Gated By
 
-- `START-032` Match vanilla Codex authentication parity: Codex 5.5 compatibility cannot be marked complete until the Rust product matches vanilla OpenAI/Codex auth options 1:1, especially ChatGPT Plus/Pro browser login, ChatGPT Plus/Pro headless login, and manual API key entry, or an explicit intentional deviation is approved and documented.
+- ~~`START-032` Match vanilla Codex authentication parity~~ — **superseded
+  2026-12-11.** In-app auth parity is archived (owner decision: too much work,
+  not needed). Authenticate outside the app instead. See Path Update below.
 
 ## Initial Guidance For User Setup
 
@@ -154,3 +156,23 @@ Do not assume the displayed catalog is authoritative yet. Current code appears m
 - That API billing message means the request went to the standard OpenAI API with the stored `sk-proj-…` key, not through the ChatGPT Codex backend.
 - Cause is the auth gate, not this card: the Codex browser OAuth callback failed first (see the Reopened section of `START-032`), so no OAuth credential/custom-fetch proxy was registered and the provider fell back to `OPENAI_API_KEY`.
 - Do not re-test model access until `START-032` auth actually persists an OAuth credential and the runtime uses the Codex backend; this card remains gated by `START-032`.
+
+## Path Update - 2026-12-11 (CLI login + indicator)
+
+- `START-032` (in-app auth parity) is archived; do not build an in-app login flow.
+- Authenticate outside the app with the standards shell functions:
+  - `openai-login` — runs the ChatGPT device-code flow and writes ORT's own auth
+    store (`OPENCODE_DATA_DIR/auth.json`, i.e.
+    `~/Library/Application Support/opencode-ort` on macOS, else
+    `${XDG_DATA_HOME:-~/.local/share}/opencode-ort`).
+  - `openai-logout` — removes the saved credential.
+  - `openai-auth-status` — reports configured/expiry without printing tokens.
+  Helper: `~/standards/scripts/openai-oauth-login`.
+- ORT at launch reads that store, registers the Codex custom fetch, and routes
+  `openai` requests to `https://chatgpt.com/backend-api/codex/responses`; a stored
+  OAuth credential overrides `OPENAI_API_KEY` for the actual provider call.
+- Readiness indicator already exists: `Settings > Provider` shows `openai` as
+  configured (`Login token saved` for OAuth). No new TUI work is required.
+- Verification for this card now starts with: run `openai-login`, launch `ort`,
+  confirm `Settings > Provider` shows OpenAI configured, select the Codex model,
+  and run a text + tool smoke test with `OPENAI_API_KEY` unset for the process.

@@ -161,6 +161,42 @@ impl Theme {
         }
     }
 
+    /// Background for the focused/selected row in menus and lists.
+    ///
+    /// `background_element` is intentionally close to the panel background in
+    /// many themes, which made the old list selection nearly invisible. This
+    /// lifts it substantially on dark themes and deepens it on light themes so
+    /// the selected row stands clearly apart from its surroundings.
+    pub fn selection_background(&self) -> Color {
+        let base = match self.background_element {
+            Color::Reset => Color::Rgb(30, 30, 30),
+            other => other,
+        };
+        let (r, g, b) = color_rgb(base);
+        if color_luminance(base) < 0.5 {
+            Color::Rgb(
+                r.saturating_add(80),
+                g.saturating_add(80),
+                b.saturating_add(80),
+            )
+        } else {
+            Color::Rgb(
+                r.saturating_sub(80),
+                g.saturating_sub(80),
+                b.saturating_sub(80),
+            )
+        }
+    }
+
+    /// Legible foreground for a row painted with [`Self::selection_background`].
+    pub fn selection_foreground(&self) -> Color {
+        if color_luminance(self.selection_background()) > 0.5 {
+            Color::Black
+        } else {
+            Color::White
+        }
+    }
+
     pub fn by_name(name: &str) -> Option<Self> {
         let normalized = name.trim();
         if normalized.is_empty() {
@@ -653,6 +689,16 @@ fn ansi_to_color(code: u64) -> Color {
     Color::Reset
 }
 
+fn color_rgb(color: Color) -> (u8, u8, u8) {
+    match color {
+        Color::Rgb(r, g, b) => (r, g, b),
+        other => match ansi_to_color_from_color(other) {
+            Color::Rgb(r, g, b) => (r, g, b),
+            _ => (30, 30, 30),
+        },
+    }
+}
+
 /// Perceived luminance (0.0-1.0) of a terminal color, used for contrast choice.
 fn color_luminance(color: Color) -> f32 {
     let (r, g, b) = match color {
@@ -685,5 +731,40 @@ fn ansi_to_color_from_color(color: Color) -> Color {
         Color::White => Color::Rgb(255, 255, 255),
         Color::Indexed(code) => ansi_to_color(code as u64),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_background_is_lighter_on_dark_themes() {
+        let theme = Theme::dark();
+        let (r, g, b) = color_rgb(theme.background_element);
+        let normal = r as i32 + g as i32 + b as i32;
+        let (sr, sg, sb) = color_rgb(theme.selection_background());
+        let highlighted = sr as i32 + sg as i32 + sb as i32;
+        assert!(
+            highlighted - normal >= 120,
+            "dark selection {:?} is not clearly lighter than {:?}",
+            theme.selection_background(),
+            theme.background_element
+        );
+    }
+
+    #[test]
+    fn selection_background_is_darker_on_light_themes() {
+        let theme = Theme::light();
+        let (r, g, b) = color_rgb(theme.background_element);
+        let normal = r as i32 + g as i32 + b as i32;
+        let (sr, sg, sb) = color_rgb(theme.selection_background());
+        let highlighted = sr as i32 + sg as i32 + sb as i32;
+        assert!(
+            normal - highlighted >= 120,
+            "light selection {:?} is not clearly darker than {:?}",
+            theme.selection_background(),
+            theme.background_element
+        );
     }
 }

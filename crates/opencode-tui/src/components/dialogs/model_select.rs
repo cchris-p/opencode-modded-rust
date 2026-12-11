@@ -229,25 +229,34 @@ impl ModelSelectDialog {
                         .map(|&i| i == idx)
                         .unwrap_or(false);
 
-                    let style = if is_selected {
-                        Style::default().fg(theme.text).bg(theme.background_element)
+                    let row_style = if is_selected {
+                        crate::components::selection_style(theme)
                     } else {
                         Style::default().fg(theme.text)
                     };
+                    let muted_style = if is_selected {
+                        row_style
+                    } else {
+                        Style::default().fg(theme.text_muted)
+                    };
+
+                    let marker = if is_selected {
+                        crate::components::SELECTION_MARKER
+                    } else {
+                        "  "
+                    };
 
                     let mut spans = vec![
-                        Span::styled(&m.name, style),
-                        Span::styled("  ", style),
-                        Span::styled(&m.provider, Style::default().fg(theme.text_muted)),
+                        Span::styled(marker, row_style),
+                        Span::styled(&m.name, row_style),
+                        Span::styled("  ", row_style),
+                        Span::styled(&m.provider, muted_style),
                     ];
                     if self.is_current_model(m) {
-                        spans.push(Span::styled(
-                            "  (current)",
-                            Style::default().fg(theme.text_muted),
-                        ));
+                        spans.push(Span::styled("  (current)", muted_style));
                     }
 
-                    ListItem::new(Line::from(spans))
+                    ListItem::new(Line::from(spans)).style(row_style)
                 })
             })
             .collect();
@@ -331,6 +340,17 @@ mod tests {
         let rendered = render_to_string(&dialog);
         assert!(line_with(&rendered, "Beta").contains("(current)"));
         assert!(!line_with(&rendered, "Alpha").contains("(current)"));
+    }
+
+    #[test]
+    fn selected_model_row_has_pointer_marker() {
+        let mut dialog = ModelSelectDialog::new();
+        dialog.set_models(sample_models());
+        dialog.open();
+
+        let rendered = render_to_string(&dialog);
+        assert!(line_with(&rendered, "Alpha").contains("▸ Alpha"));
+        assert!(!line_with(&rendered, "Beta").contains("▸ Beta"));
     }
 
     #[test]

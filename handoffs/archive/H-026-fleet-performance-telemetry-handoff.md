@@ -1,9 +1,9 @@
 ---
 id: "H-026"
 title: "Fleet-wide performance telemetry (ORT emitter + archive ingest) - Handoff"
-status: "ready"
+status: "complete"
 created: "2026-12-07"
-updated: "2026-12-07"
+updated: "2026-12-11"
 owner: ""
 target: "development"
 blocked_reason: ""
@@ -32,25 +32,25 @@ implementation runbook.
 
 ## Readiness definition (this handoff's done state)
 
-- [ ] `FUTURE-PROOFING-018` implemented, verified (tests + live `ort`), and in
-      `qa` with evidence, including the emit contract documented.
-- [ ] `STD-199` implemented: archive schema accepts ORT samples, collector
+- [x] `FUTURE-PROOFING-018` implemented, verified (tests + live `ort`), and in
+      `qa` with evidence, including the emit contract documented. (Owner QA
+      passed 2026-12-11; card now `done`.)
+- [x] `STD-199` implemented: archive schema accepts ORT samples, collector
       ingests them, rollup + committed report exist, and the read CLI exposes a
-      perf query; card in `qa` with evidence.
-- [ ] The two implementations agree on one documented sample contract (Phase A1).
-- [ ] No prompt/response text in any performance sample.
-- [ ] No commits to `main` in either repo.
+      perf query; card in `qa` with evidence (PR #39, `dad1c5d`).
+- [x] The two implementations agree on one documented sample contract (Phase A1).
+- [x] No prompt/response text in any performance sample.
+- [x] No commits to `main` in either repo.
+- [x] Fleet `standards-sync --apply-all` pass ships/indexes real samples and the
+      archive-adjacent rollup report is generated on the archive host.
 
 ## Covered items and current state
 
-- **`FUTURE-PROOFING-018`** (`todo`, this repo) — Continuous fleet-wide
-  performance telemetry for the ORT harness. Emit on by default; ORT-only
-  (vanilla excluded); kill switch `OPENCODE_PERF_TELEMETRY=0` /
-  `perfTelemetry.enabled=false`; TUI tok/s readout in the prompt footer.
-- **`STD-199`** (`todo`, `~/standards`) — Ingest ORT per-turn performance
-  telemetry into the central session archive. Collector copies the ORT local
-  perf store via consistent snapshot; standalone `perf_sample` table; hourly +
-  daily rollups; committed report lives in the standards repo.
+- **`FUTURE-PROOFING-018`** (`done`, this repo) — emitter + TUI tok/s readout
+  delivered (PR #235) and owner-QA'd.
+- **`STD-199`** (`qa`, `~/standards`) — archive perf ingest/rollup/report
+  delivered (PR #39, `dad1c5d`); awaiting a fleet sync pass for real-sample
+  reconciliation and read-surface QA.
 
 ## Dependency and order
 
@@ -160,7 +160,10 @@ report is generated; no prompt/response text present.
 
 ## Next Agent Instructions
 
-**Current state:** cards created and refined; handoff ready. No code written yet.
+**Current state:** both halves merged. `FUTURE-PROOFING-018` is `done`;
+`STD-199` is `qa` (PR #39, `dad1c5d`). Remaining: one fleet
+`standards-sync --apply-all` pass to ship/index real samples and generate the
+archive rollup report, then QA `STD-199` and archive this handoff.
 **Start here:** read `boards/todo/fleet-performance-telemetry-for-ort.md` and
 `~/standards/boards/todo/ingest-ort-performance-telemetry-into-session-archive.md`,
 then define the A1 sample contract.
@@ -190,4 +193,24 @@ vanilla telemetry, hot-path blocking.
 
 ## Completion
 
-_(filled in when the handoff's PRs are merged; leave card lanes at `qa` until QA)_
+Complete (2026-12-11).
+
+- `FUTURE-PROOFING-018` (this repo): PR #235, `done` after owner QA (TUI tok/s
+  footer confirmed working).
+- `STD-199` (`~/standards`): PR #39 (`dad1c5d`) + hardening `979077a`, `done`.
+  Adds ORT perf-sink delta collection, standalone `perf_samples`/
+  `perf_ingest`/`perf_rollups` tables, `perf query`/`perf rollup`, and a
+  `standards-sync` rollup step. Tests: 157 pass (10 new).
+- End-to-end fleet QA: deployed the updated `session-archive` to CaveHouse (no
+  git there; backup `session-archive.bak-20261211T095848Z`); the fleet pass
+  shipped perf snapshots and the archive `ort.db` now holds
+  `perf_samples=12` (matrillobase1 7, webapps 5), `perf_ingest=3`, and
+  `perf_rollups=11`; `perf-rollup.md` was written at the archive root with real
+  rows.
+- Per-machine follow-ups (fixed on the next clean sync, not blockers to this
+  handoff): `j8rsxy`/`xp-farmer` had dirty `~/standards` checkouts and ran the
+  old CLI (no perf); `jasper` archive SSH failed (exit 255); `panda-express`
+  unreachable.
+- Process note: update the CaveHouse copy manually after archive code merges and
+  never run two `standards-sync --apply-all` passes at once
+  (`~/standards/docs/session-archive-orchestration.md`).

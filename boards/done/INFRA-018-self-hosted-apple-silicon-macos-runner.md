@@ -5,8 +5,7 @@ priority: "P1"
 type: "chore"
 area: "INFRA"
 spec: "invariants/release-deployment.md"
-status: "doing"
-attention: "Owner hardware-spend gate: purchase a Mac mini M4 for the release runner. Apple caps macOS at 2 VMs per Apple-branded host (license + kernel), so a Mac Studio does NOT increase VM count — scale iOS-agent capacity by adding more Macs, not a bigger one. NOTE 2026-12-11: provisioning is proceeding on existing OIZG-REM-034 hardware per owner direction (no purchase); owner to clear or restate this gate."
+status: "done"
 created: "2026-12-08"
 updated: "2026-12-11"
 ---
@@ -177,8 +176,36 @@ marker is left for the owner to clear/restate.
 - **Security:** the runner is only selectable by the `Release` workflow on `main`; it is
   never attached to a public repo or exposed to untrusted fork PRs.
 
+### Verification (2026-12-11)
+
+- **OIZG build capability proven:** a throwaway `workflow_dispatch` probe (temporary branch,
+  never merged) forced the full macOS release build onto the runner. `build (macos-15)`
+  ran on `runner_name: oizg-mac-1` and **succeeded** end-to-end (native bundle + Rust
+  release build + portable query smoke + packaging). The runner can produce the
+  `darwin-aarch64` asset.
+- **Fallback wiring validated:** on a `development` dry-run the hosted leg succeeded and
+  `build_macos_fallback` correctly stayed **skipped**.
+- **First release through the new workflow:** PR **#246** (`development -> main`) →
+  Release run `48718725470` on `main` **succeeded**; `v0.1.13` published with
+  `opencode-modded-rust-darwin-aarch64.tar.gz` + Linux assets (hosted macOS had capacity
+  this run, so the fallback stayed idle — the capacity lottery is now no longer a blocker).
+- **Fleet:** `standards-deploy-ort-poll` deployed `v0.1.13` (`72ba5cf`) to every active
+  machine; report `standards-deploy-ort-20261211T052503Z.tsv` shows all `ok / verified`.
+
+Owner gate cleared (2026-12-11): the owner approved using **OIZG-REM-034** in place of a
+Mac mini purchase, so the hardware-spend `attention` marker is removed. Moved to `qa`.
+
 ## Human Gate
 
 Hardware purchase (Apple-silicon Mac host — Mac mini M4 baseline, possibly M4 Pro or Mac
 Studio depending on the concurrency calculation) is owner spend — do not order or provision
 without explicit owner approval.
+
+## QA / Close (2026-12-11)
+
+Owner QA passed. `v0.1.13` published through the new workflow and deployed to every
+active machine (all `ok / verified`); the self-hosted `oizg-mac-1` fallback is registered
+and proven to build the `darwin-aarch64` asset. The hosted-capacity lottery no longer
+blocks a release. Moved to `done`.
+
+Disposition: Fixed.

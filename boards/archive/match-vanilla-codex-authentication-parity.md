@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "START"
 spec: "docs/provider-setup.md"
-status: "qa"
+status: "archived"
 created: "2026-09-23"
 ---
 
@@ -287,3 +287,21 @@ QA handoff:
 - Branch `bug/START-032-codex-auth-callback-failure` deleted remotely and locally; local checkout is back on `development` and in sync.
 - Card judged code-complete against the reopen scope: Fix 1 (surface the real plugin/bridge error) and Fix 2 (330s plugin / 360s TUI auth timeouts) are now on `development`.
 - Remains in `qa`: no QA report is recorded and live browser/headless login has not been verified. Promote to the completed lane only after live verification or explicit user direction.
+
+## Archived - 2026-12-11 (parity deprioritized)
+
+- Owner decision: do **not** pursue full in-app login parity. The settled path is
+  to authenticate **outside** the app and let the provider menu show readiness.
+- Login/logout is handled by standards shell functions that run the ChatGPT
+  device-code flow and write ORT's own store (`OPENCODE_DATA_DIR/auth.json`,
+  i.e. `~/Library/Application Support/opencode-ort` on macOS):
+  `openai-login`, `openai-logout` (helper
+  `~/standards/scripts/openai-oauth-login`).
+- At launch ORT already reads that store, registers the Codex custom fetch, and
+  routes `openai` requests to the Codex backend; a stored OAuth credential
+  overrides `OPENAI_API_KEY`. `Settings > Provider` already shows `openai` as
+  configured, which is the readiness indicator.
+- The merged in-app auth code (PR #84, #116) remains; this card is archived
+  because the parity requirement is intentionally dropped, not because the code
+  is removed. `START-029` is unblocked from this gate and now tracks the CLI +
+  indicator path.
