@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: "invariants/providers.md"
-status: "doing"
+status: "qa"
 created: "2026-12-11"
 ---
 
@@ -112,3 +112,11 @@ for this product.
   `sync_current_model_variant`), `crates/opencode-tui/src/components/prompt.rs`
   (`render` info row, `hint_line`),
   `crates/opencode-tui/src/components/dialogs/command_palette.rs`.
+## Merge
+
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/248
+- Merged into `development` as `da72bdd` (2026-12-11); CI `fmt`, `check`,
+  `clippy`, `test`, and `native` all passed.
+- Remaining gate: owner QA on the merged `development` build (`ctrl+k` cycles
+  `opencode-go/deepseek-v4.1-flash` variants and the prompt shows
+  `build · <variant>`).
