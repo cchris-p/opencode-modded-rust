@@ -111,3 +111,18 @@ variable, its tests, and its invariant line is dead capability.
 - Merged into `development` as `b375e23` (2026-12-11); CI `fmt`, `check`,
   `clippy`, `test`, and `native` all passed.
 - Remaining gate: owner QA on the merged `development` build.
+
+## QA / Next Steps
+
+1. On a `development` build at or after `a9d4d79`, confirm the normal DeepSeek
+   path still replies over `/chat/completions` (for example the `deepseek`
+   provider with `deepseek/deepseek-flash`).
+2. Run the same prompt with `DEEPSEEK_TRANSPORT=anthropic`; it must behave
+   identically because the environment variable is no longer read and no
+   alternate DeepSeek transport exists.
+3. Re-run `cargo test -p opencode-provider --lib`; the two `test_find_up_*`
+   failures in `opencode-session` are pre-existing and unrelated.
+4. After owner QA, move `REFACTOR-002` to `done`.
+5. Include `REFACTOR-002` and the `FEAT-093` effort-parity fix in the next
+   `development -> main` release (for example `v0.1.15`), then re-run the
+   `FEAT-093` QA steps on that released build.
