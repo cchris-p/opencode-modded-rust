@@ -3,7 +3,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Padding, Paragraph},
+    widgets::{Block, Borders, List, ListItem, ListState, Padding, Paragraph},
     Frame,
 };
 use std::collections::hash_map::DefaultHasher;
@@ -179,6 +179,7 @@ pub struct Prompt {
     stash: Vec<PromptStashEntry>,
     suggestions: Vec<String>,
     suggestion_index: Option<usize>,
+    autocomplete_hidden: bool,
     known_commands: Vec<String>,
     known_agents: Vec<String>,
     known_skills: Vec<String>,
@@ -226,6 +227,7 @@ impl Prompt {
             stash,
             suggestions: Vec::new(),
             suggestion_index: None,
+            autocomplete_hidden: false,
             known_commands: vec![
                 "/help".to_string(),
                 "/model".to_string(),
@@ -492,6 +494,8 @@ impl Prompt {
         let status_line = Paragraph::new(self.render_status_line(&theme, status_area.width))
             .style(Style::default().bg(theme.background));
         frame.render_widget(status_line, status_area);
+
+        self.render_autocomplete(frame, area, &theme);
     }
 
     pub fn tick_spinner(&mut self, delta_ms: u64) -> bool {
@@ -610,34 +614,50 @@ impl Prompt {
                 self.cursor_position = self.input.len();
             }
             KeyCode::Tab => {
-                if key.modifiers.contains(KeyModifiers::SHIFT) {
+                if self.autocomplete_visible() {
+                    if !self.autocomplete_accept_directory() {
+                        self.autocomplete_accept();
+                    }
+                } else if key.modifiers.contains(KeyModifiers::SHIFT) {
                     self.apply_autocomplete_previous();
                 } else {
                     self.apply_autocomplete_next();
                 }
             }
             KeyCode::BackTab => {
-                self.apply_autocomplete_previous();
+                if self.autocomplete_visible() {
+                    self.autocomplete_move(-1);
+                } else {
+                    self.apply_autocomplete_previous();
+                }
             }
             KeyCode::Enter => {
-                if !self.input.is_empty() {
+                if self.autocomplete_visible() {
+                    self.autocomplete_accept();
+                } else if !self.input.is_empty() {
                     return true;
                 }
             }
             KeyCode::Esc => {
-                if matches!(self.mode, PromptMode::Shell) {
+                if self.autocomplete_visible() {
+                    self.autocomplete_dismiss();
+                } else if matches!(self.mode, PromptMode::Shell) {
                     self.mode = PromptMode::Normal;
                 }
             }
             KeyCode::Up => {
-                if self.cursor_position == 0 {
+                if self.autocomplete_visible() {
+                    self.autocomplete_move(-1);
+                } else if self.cursor_position == 0 {
                     self.history_previous();
                 } else {
                     self.move_cursor_vertical(true);
                 }
             }
             KeyCode::Down => {
-                if self.cursor_position >= self.input.len() {
+                if self.autocomplete_visible() {
+                    self.autocomplete_move(1);
+                } else if self.cursor_position >= self.input.len() {
                     self.history_next();
                 } else {
                     self.move_cursor_vertical(false);
@@ -663,6 +683,161 @@ impl Prompt {
 
     pub fn autocomplete_previous(&mut self) {
         self.apply_autocomplete_previous();
+    }
+
+    /// Whether the `@` mention popup should be shown for the token at the cursor.
+    ///
+    /// The slash (`/`) menu is a separate popup, so this only drives `@`
+    /// mentions. It requires focus and a Home/Session route so the settings
+    /// screen never inherits a stray popup.
+    pub fn autocomplete_visible(&self) -> bool {
+        if !self.focused || self.autocomplete_hidden {
+            return false;
+        }
+        if !matches!(
+            self.context.current_route(),
+            crate::router::Route::Home | crate::router::Route::Session { .. }
+        ) {
+            return false;
+        }
+        let Some((_, _, token)) = self.current_token() else {
+            return false;
+        };
+        token.starts_with('@') && !self.suggestions.is_empty()
+    }
+
+    /// Move the highlighted candidate without rewriting the prompt text.
+    /// `direction` < 0 moves up, >= 0 moves down; both wrap.
+    pub fn autocomplete_move(&mut self, direction: i32) {
+        if !self.autocomplete_visible() {
+            return;
+        }
+        let len = self.suggestions.len();
+        if len == 0 {
+            return;
+        }
+        let current = self.suggestion_index.unwrap_or(0).min(len - 1);
+        let next = if direction < 0 {
+            if current == 0 {
+                len - 1
+            } else {
+                current - 1
+            }
+        } else {
+            (current + 1) % len
+        };
+        self.suggestion_index = Some(next);
+    }
+
+    /// Accept the highlighted candidate, replacing the token and adding a
+    /// trailing space. Returns whether a popup was showing.
+    pub fn autocomplete_accept(&mut self) -> bool {
+        if !self.autocomplete_visible() {
+            return false;
+        }
+        self.apply_selected_suggestion();
+        true
+    }
+
+    /// Hide the popup without touching the draft. Typing later re-opens it.
+    pub fn autocomplete_dismiss(&mut self) {
+        if self.focused {
+            self.autocomplete_hidden = true;
+        }
+    }
+
+    /// `Tab` on a directory candidate descends into it (`@dir/`) instead of
+    /// selecting it, matching vanilla. Returns whether the tab was consumed.
+    fn autocomplete_accept_directory(&mut self) -> bool {
+        let Some(suggestion) = self.selected_suggestion().map(ToString::to_string) else {
+            return false;
+        };
+        let Some(path) = suggestion.strip_prefix('@') else {
+            return false;
+        };
+        if path.contains('#') {
+            return false;
+        }
+        let root = self.autocomplete_root();
+        if !root.join(path).is_dir() {
+            return false;
+        }
+        let Some((start, end, _)) = self.current_token() else {
+            return false;
+        };
+        let replacement = format!("@{}/", path.trim_end_matches('/'));
+        self.shift_pasted_segments(start, end - start, replacement.len());
+        self.input.replace_range(start..end, &replacement);
+        self.cursor_position = start + replacement.len();
+        self.recompute_suggestions();
+        true
+    }
+
+    fn autocomplete_root(&self) -> PathBuf {
+        let directory = self.context.directory.read().clone();
+        if directory.trim().is_empty() {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        } else {
+            PathBuf::from(directory)
+        }
+    }
+
+    /// Draw the `@` autocomplete popup directly above the prompt, falling back
+    /// below it when there is no room above.
+    fn render_autocomplete(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+        if !self.autocomplete_visible() {
+            return;
+        }
+        let screen = frame.size();
+        let width = area.width.min(64).max(20).min(screen.width);
+        if width < 8 || screen.height < 3 {
+            return;
+        }
+
+        let visible_items = self.suggestions.len().min(10);
+        if visible_items == 0 {
+            return;
+        }
+        let height = (visible_items as u16).saturating_add(2);
+        // Only render above the prompt. If there is no room (e.g. a full-screen
+        // prompt in a small test terminal), skip rather than covering the input.
+        if area.y < height.saturating_add(1) {
+            return;
+        }
+        let x = area.x.min(screen.width.saturating_sub(width));
+        let y = area.y.saturating_sub(height + 1);
+        let popup_area = Rect::new(x, y, width, height);
+
+        let selected = self
+            .suggestion_index
+            .unwrap_or(0)
+            .min(self.suggestions.len().saturating_sub(1));
+        let start = selected.saturating_sub(visible_items.saturating_sub(1));
+        let end = (start + visible_items).min(self.suggestions.len());
+        let items: Vec<ListItem> = self.suggestions[start..end]
+            .iter()
+            .map(|candidate| ListItem::new(candidate.clone()))
+            .collect();
+
+        let mut state = ListState::default();
+        state.select(Some(selected - start));
+        let list = List::new(items)
+            .block(
+                Block::default()
+                    .title(Line::from(Span::styled(
+                        "@",
+                        Style::default().fg(theme.warning).bold(),
+                    )))
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.border)),
+            )
+            .style(Style::default().fg(theme.text))
+            .highlight_style(
+                Style::default()
+                    .bg(theme.primary)
+                    .fg(theme.selected_foreground(Some(theme.primary))),
+            );
+        frame.render_stateful_widget(list, popup_area, &mut state);
     }
 
     pub fn get_input(&self) -> &str {
@@ -1086,12 +1261,7 @@ impl Prompt {
     }
 
     fn refresh_file_index_if_needed(&mut self) {
-        let directory = self.context.directory.read().clone();
-        let root = if directory.trim().is_empty() {
-            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-        } else {
-            PathBuf::from(directory)
-        };
+        let root = self.autocomplete_root();
         self.file_index.refresh(&root, FILE_INDEX_MAX_DEPTH);
     }
 
@@ -1125,6 +1295,9 @@ impl Prompt {
     }
 
     fn recompute_suggestions(&mut self) {
+        // Any text/cursor change re-evaluates the popup, so an earlier `Esc`
+        // dismissal only lasts until the next keystroke.
+        self.autocomplete_hidden = false;
         let Some((_, _, token)) = self.current_token() else {
             self.suggestions.clear();
             self.suggestion_index = None;
@@ -1292,18 +1465,20 @@ impl Prompt {
         self.shift_pasted_segments(start, end - start, suggestion.len());
         self.input.replace_range(start..end, &suggestion);
         self.cursor_position = start + suggestion.len();
-        if (suggestion.starts_with('/') || suggestion.starts_with('@'))
-            && self.cursor_position < self.input.len()
-            && !self
+        if suggestion.starts_with('/') || suggestion.starts_with('@') {
+            // Vanilla appends a space unless the next character already is
+            // whitespace, including at the end of the draft.
+            let needs_space = self
                 .input
                 .as_bytes()
                 .get(self.cursor_position)
                 .copied()
-                .is_some_and(|b| b.is_ascii_whitespace())
-        {
-            self.shift_pasted_segments(self.cursor_position, 0, 1);
-            self.input.insert(self.cursor_position, ' ');
-            self.cursor_position += 1;
+                .is_none_or(|b| !b.is_ascii_whitespace());
+            if needs_space {
+                self.shift_pasted_segments(self.cursor_position, 0, 1);
+                self.input.insert(self.cursor_position, ' ');
+                self.cursor_position += 1;
+            }
         }
         self.recompute_suggestions();
     }
@@ -2310,7 +2485,118 @@ mod tests {
 
             prompt.set_input("@src/main#12-20".to_string());
             prompt.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::empty()));
-            assert_eq!(prompt.get_input(), "@src/main.rs#12-20");
+            assert_eq!(prompt.get_input(), "@src/main.rs#12-20 ");
+
+            let _ = std::fs::remove_dir_all(root);
+        });
+    }
+
+    #[test]
+    fn at_mention_shows_popup_and_arrows_move_without_typing() {
+        with_isolated_prompt(|mut prompt| {
+            let root =
+                std::env::temp_dir().join(format!("opencode-tui-at-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&root).expect("create root");
+            *prompt.context.directory.write() = root.to_string_lossy().to_string();
+
+            prompt.set_input("@".to_string());
+            assert!(
+                prompt.autocomplete_visible(),
+                "bare @ should open the popup"
+            );
+            let first = prompt.suggestion_index.expect("selected suggestion");
+            prompt.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::empty()));
+            let second = prompt.suggestion_index.expect("selected suggestion");
+            assert_ne!(first, second, "Down should move the highlight");
+            assert_eq!(prompt.get_input(), "@", "moving must not rewrite the draft");
+            prompt.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::empty()));
+            assert_eq!(prompt.suggestion_index, Some(first), "Up should move back");
+
+            let _ = std::fs::remove_dir_all(root);
+        });
+    }
+
+    #[test]
+    fn at_mention_enter_accepts_highlighted_candidate() {
+        with_isolated_prompt(|mut prompt| {
+            let root =
+                std::env::temp_dir().join(format!("opencode-tui-at-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&root).expect("create root");
+            *prompt.context.directory.write() = root.to_string_lossy().to_string();
+
+            prompt.set_input("@exp".to_string());
+            assert!(prompt.autocomplete_visible());
+            assert_eq!(prompt.selected_suggestion(), Some("@explore"));
+            prompt.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()));
+            assert_eq!(prompt.get_input(), "@explore ");
+            assert!(
+                !prompt.autocomplete_visible(),
+                "popup closes after accepting"
+            );
+
+            let _ = std::fs::remove_dir_all(root);
+        });
+    }
+
+    #[test]
+    fn at_mention_escape_dismisses_until_next_keystroke() {
+        with_isolated_prompt(|mut prompt| {
+            let root =
+                std::env::temp_dir().join(format!("opencode-tui-at-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&root).expect("create root");
+            *prompt.context.directory.write() = root.to_string_lossy().to_string();
+
+            prompt.set_input("@exp".to_string());
+            assert!(prompt.autocomplete_visible());
+            prompt.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::empty()));
+            assert!(!prompt.autocomplete_visible(), "Esc hides the popup");
+            assert_eq!(prompt.get_input(), "@exp", "Esc keeps the draft");
+
+            prompt.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::empty()));
+            assert_eq!(prompt.get_input(), "@expl");
+            assert!(prompt.autocomplete_visible(), "typing re-opens the popup");
+
+            let _ = std::fs::remove_dir_all(root);
+        });
+    }
+
+    #[test]
+    fn at_mention_popup_renders_above_the_prompt() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        with_isolated_prompt(|mut prompt| {
+            let root =
+                std::env::temp_dir().join(format!("opencode-tui-at-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&root).expect("create root");
+            *prompt.context.directory.write() = root.to_string_lossy().to_string();
+
+            prompt.set_input("@exp".to_string());
+            let mut terminal = Terminal::new(TestBackend::new(48, 24)).expect("terminal");
+            let prompt_area = Rect::new(0, 16, 48, 6);
+            terminal
+                .draw(|frame| prompt.render(frame, prompt_area))
+                .expect("draw");
+
+            let buffer = terminal.backend().buffer();
+            let mut text = String::new();
+            for y in 0..buffer.area.height {
+                for x in 0..buffer.area.width {
+                    text.push_str(buffer.get(x, y).symbol());
+                }
+                text.push('\n');
+            }
+            assert!(
+                text.contains("@explore"),
+                "popup candidate missing:\n{text}"
+            );
+
+            let popup_row = (0..buffer.area.height)
+                .find(|&y| (0..buffer.area.width).any(|x| buffer.get(x, y).symbol() == "┌"));
+            assert!(
+                popup_row.is_some_and(|y| y < prompt_area.y),
+                "popup must render above the prompt:\n{text}"
+            );
 
             let _ = std::fs::remove_dir_all(root);
         });
