@@ -179,7 +179,9 @@ impl KeybindRegistry {
         self.register("agent_cycle", Keybind::key(KeyCode::Tab));
         self.register("agent_cycle_reverse", Keybind::key(KeyCode::BackTab));
         self.register("model_cycle", Keybind::ctrl(KeyCode::Char('m')));
-        self.register("variant_cycle", Keybind::ctrl(KeyCode::Char('v')));
+        // FEAT-093: `ctrl+v` is paste, so variant cycling lives on `ctrl+k`
+        // (vanilla uses `ctrl+t`, which is prompt_toggle here).
+        self.register("variant_cycle", Keybind::ctrl(KeyCode::Char('k')));
 
         // Subagent session navigation. `session_child_first` is the leader's
         // Down sub-key (`<leader>down`); parent/cycle follow the reference's
@@ -285,6 +287,15 @@ mod tests {
 
         assert!(registry.match_key("update_check", KeyCode::Char('g'), KeyModifiers::CONTROL,));
         assert!(!registry.match_key("update_check", KeyCode::Char('g'), KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn variant_cycle_defaults_to_ctrl_k_and_leaves_paste_on_ctrl_v() {
+        let registry = KeybindRegistry::new();
+
+        assert!(registry.match_key("variant_cycle", KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert!(!registry.match_key("variant_cycle", KeyCode::Char('v'), KeyModifiers::CONTROL));
+        assert!(registry.match_key("input_paste", KeyCode::Char('v'), KeyModifiers::CONTROL));
     }
 
     #[test]

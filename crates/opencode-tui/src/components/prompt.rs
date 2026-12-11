@@ -449,7 +449,7 @@ impl Prompt {
             );
         }
 
-        let info_parts = vec![Span::styled(
+        let mut info_parts = vec![Span::styled(
             if matches!(self.mode, PromptMode::Shell) {
                 "shell"
             } else {
@@ -457,6 +457,12 @@ impl Prompt {
             },
             Style::default().fg(active_color).bold(),
         )];
+        if !matches!(self.mode, PromptMode::Shell) {
+            if let Some(variant) = self.context.current_model_variant() {
+                info_parts.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
+                info_parts.push(Span::styled(variant, Style::default().fg(theme.text_muted)));
+            }
+        }
 
         render_prompt_continuation_row(frame, chunks[1], active_color, theme.background_element);
         let info_row = row_content_area(chunks[1], PROMPT_LINE_H_INSET);
@@ -1498,7 +1504,7 @@ impl Prompt {
             ));
             spans.push(Span::raw("  "));
         }
-        if self.context.current_model_variant().is_some() {
+        if !self.context.current_model_variants().is_empty() {
             spans.push(Span::styled(variant_cycle, Style::default().fg(theme.text)));
             spans.push(Span::styled(
                 " variants",
@@ -2697,6 +2703,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn prompt_info_row_shows_active_variant_and_cycle_hint() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        with_isolated_prompt(|prompt| {
+            prompt.context.set_agent("build".to_string());
+            prompt.context.set_model_variant(Some("high".to_string()));
+            prompt
+                .context
+                .set_model_variants(vec!["low".to_string(), "high".to_string()]);
+
+            let mut terminal = Terminal::new(TestBackend::new(56, 12)).expect("terminal");
+            terminal
+                .draw(|frame| prompt.render(frame, frame.size()))
+                .expect("draw");
+            let buffer = terminal.backend().buffer();
+            let mut text = String::new();
+            for y in 0..buffer.area.height {
+                for x in 0..buffer.area.width {
+                    text.push_str(buffer.get(x, y).symbol());
+                }
+                text.push('\n');
+            }
+
+            assert!(text.contains("build"), "agent label missing: {text:?}");
+            assert!(
+                text.contains("build · high"),
+                "variant indicator not next to the agent label: {text:?}"
+            );
+            assert!(
+                text.contains("ctrl+k") && text.contains("variants"),
+                "variant cycle hint missing: {text:?}"
+            );
+        });
     }
 
     #[test]
