@@ -104,3 +104,10 @@ variable, its tests, and its invariant line is dead capability.
 - `rg` confirms no code reference to `DEEPSEEK_TRANSPORT`, `deepseek_anthropic`,
   or `DeepSeekAnthropicProvider`; setting the env var cannot select a removed
   path.
+
+## Merge
+
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/253
+- Merged into `development` as `b375e23` (2026-12-11); CI `fmt`, `check`,
+  `clippy`, `test`, and `native` all passed.
+- Remaining gate: owner QA on the merged `development` build.
