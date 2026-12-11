@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "todo"
+status: "qa"
 created: "2026-12-11"
 ---
 
@@ -95,3 +95,20 @@ This is the **repetition-guard shim**. The empty-arguments root cause is
 - `BUG-028` — wedged tool-call history from unresolved calls.
 - `BUG-095` — skill schema/repair shims.
 - `FUTURE-PROOFING-019` — Qwen shim activation and shim-registry records.
+## Dev Notes
+
+- Added a live cross-step `RepetitionGuard` in `prompt.rs`: a rolling window of `(tool_name, canonical_json(input))` that trips at **3 identical** calls in a row, finalizes the turn with `finish_reason = "repetition-guard"`, writes a visible terminal message, and stops issuing provider requests.
+- Repeated calls with different inputs (three distinct `write`s) are not blocked.
+- Emits a structured `tracing::warn!` on trip and increments a process-level `repetition_guard_trips()` firing counter for `FUTURE-PROOFING-019`.
+- Set the `build` agent `max_steps` to **200** as an intentional parity deviation; documented under "Runtime bounds" in `README.md` and `AGENTS.md`.
+- Removed the unwired `StreamProcessor` doom-loop code (`DOOM_LOOP_THRESHOLD`, `ProcessorEvent`, `take_events`, `completed_tool_parts`) so there is one guard, in the live loop.
+
+### Verification
+
+- `cargo test -p opencode-session` — 197 lib passed (+ integration/doc).
+- `cargo test -p opencode-agent` — 22 passed.
+- New tests: guard trips at 3 identical calls with a visible terminal; distinct inputs do not trip; `build.max_steps == 200`.
+- `cargo fmt --all` — clean.
+### PR
+
+- PR #252 merged into `development`; awaiting QA on the merged build.

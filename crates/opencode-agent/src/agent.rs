@@ -202,9 +202,13 @@ impl AgentInfo {
             temperature: None,
             top_p: None,
             max_tokens: Some(8192),
-            // Reference opencode leaves the default agent unbounded (no `steps`);
-            // the wall-clock run budget is the runaway backstop (BUG-071).
-            max_steps: None,
+            // Intentional parity deviation (BUG-096): vanilla leaves the default
+            // agent unbounded and relies on the wall-clock budget. Keep a
+            // pathological ceiling so an identical-call loop cannot run
+            // unbounded when the wall-clock budget is disabled (the default).
+            // This is far above a normal turn; the live repetition guard is the
+            // primary protection.
+            max_steps: Some(200),
             allowed_tools: Vec::new(),
             options: HashMap::new(),
             permission: build_agent_ruleset("build", &[]),
@@ -946,6 +950,11 @@ mod tests {
             Some(AgentMode::Subagent)
         ));
         assert_eq!(registry.default_agent().name, "build");
+        assert_eq!(
+            registry.get("build").and_then(|agent| agent.max_steps),
+            Some(200),
+            "the build agent must keep a non-zero pathological step ceiling (BUG-096)"
+        );
     }
 
     #[test]
