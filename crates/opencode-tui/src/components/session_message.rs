@@ -40,37 +40,18 @@ pub fn render_user_message_with_code(
         for part in &msg.parts {
             match part {
                 MessagePart::Text { text } => {
-                    // Attached-file messages carry synthetic parts: a
+                    // Attached-file messages carry synthetic context: a
                     // "Called the Read tool..." header, the file body, and a
-                    // `<system-reminder>` instruction block (AGENTS.md). Only
-                    // the body is real content; render the header muted and
-                    // collapse the instruction block to a muted summary so it
-                    // is not mistaken for text the user typed.
-                    if let Some(paths) = instruction_reminder_paths(text) {
-                        for path in paths {
-                            lines.push(Line::from(vec![
-                                Span::styled(border_char, border_style),
-                                Span::styled(
-                                    format!("[instructions] {path}"),
-                                    Style::default().fg(theme.text_muted),
-                                ),
-                            ]));
-                        }
-                        continue;
-                    }
-                    if text
-                        .trim_start()
-                        .starts_with("Called the Read tool with the following input:")
+                    // `<system-reminder>` AGENTS.md block. Vanilla injects this
+                    // but does not display it, so drop it entirely. New
+                    // messages are already filtered upstream by the part's
+                    // `synthetic` flag; this also covers messages stored before
+                    // that flag was set.
+                    if is_instruction_reminder(text)
+                        || text
+                            .trim_start()
+                            .starts_with("Called the Read tool with the following input:")
                     {
-                        for line_text in text.lines() {
-                            lines.push(Line::from(vec![
-                                Span::styled(border_char, border_style),
-                                Span::styled(
-                                    line_text.to_string(),
-                                    Style::default().fg(theme.text_muted),
-                                ),
-                            ]));
-                        }
                         continue;
                     }
                     let md_renderer = MarkdownRenderer::new(theme.clone());
@@ -422,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn attached_file_metadata_is_muted_and_instruction_block_is_collapsed() {
+    fn attached_file_metadata_and_instructions_are_hidden() {
         let theme = Theme::default();
         let message = Message {
             id: "msg-1".to_string(),
@@ -472,31 +453,20 @@ mod tests {
             .join("|");
 
         assert!(
-            all.contains("[instructions] /x/AGENTS.md"),
-            "instruction path must be summarized: {all}"
+            !all.contains("Called the Read tool"),
+            "read-tool metadata must be hidden: {all}"
         );
         assert!(
             !all.contains("SECRET INSTRUCTION BODY"),
             "instruction body must be hidden: {all}"
         );
-
-        let header = lines
-            .iter()
-            .find(|line| {
-                line.spans
-                    .iter()
-                    .any(|span| span.content.contains("Called the Read tool"))
-            })
-            .expect("metadata header line");
-        let header_span = header
-            .spans
-            .iter()
-            .find(|span| span.content.contains("Called the Read tool"))
-            .expect("metadata header span");
-        assert_eq!(
-            header_span.style.fg,
-            Some(theme.text_muted),
-            "read-tool metadata must be muted"
+        assert!(
+            !all.contains("[instructions]"),
+            "no instruction indicator should be rendered: {all}"
+        );
+        assert!(
+            all.contains("look at @ui-ux-items.md"),
+            "typed prompt text must remain: {all}"
         );
 
         let body = lines
@@ -520,25 +490,16 @@ mod tests {
     }
 }
 
-/// If `text` is a `<system-reminder>` block that carries instruction files
-/// (e.g. `AGENTS.md`), return the referenced paths. The transcript shows only a
-/// muted summary of these; the model still receives the full block in context.
-fn instruction_reminder_paths(text: &str) -> Option<Vec<String>> {
+/// Whether `text` is a `<system-reminder>` block carrying instruction files
+/// (e.g. `AGENTS.md`). These are injected for the model but never shown in the
+/// transcript, matching vanilla.
+fn is_instruction_reminder(text: &str) -> bool {
     let trimmed = text.trim();
-    if !(trimmed.starts_with("<system-reminder>") && trimmed.ends_with("</system-reminder>")) {
-        return None;
-    }
-    let paths: Vec<String> = trimmed
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("Instructions from: "))
-        .map(|path| path.trim().to_string())
-        .filter(|path| !path.is_empty())
-        .collect();
-    if paths.is_empty() {
-        None
-    } else {
-        Some(paths)
-    }
+    trimmed.starts_with("<system-reminder>")
+        && trimmed.ends_with("</system-reminder>")
+        && trimmed
+            .lines()
+            .any(|line| line.trim().starts_with("Instructions from: "))
 }
 
 fn mime_badge(mime: &str) -> String {

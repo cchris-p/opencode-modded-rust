@@ -126,9 +126,16 @@ The result is that typing `@` feels like raw text, not a selectable attachment.
 - `cargo fmt --all` applied.
 - `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo check -p opencode-tui` — clean.
 - `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo check -p opencode-cli` — clean.
-- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-tui --lib` — 294 passed,
-  0 failed (adds popup visibility, move-without-typing, accept, dismiss/reopen,
-  and a `TestBackend` render-above-prompt test).
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-tui --lib` — 295 passed,
+  0 failed (popup visibility/move/accept/dismiss + TestBackend render,
+  attachment-metadata/instruction hiding).
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-session --lib
+  create_user_message` — 8 passed (attachment parts marked synthetic, file badge
+  retained).
+- Full `opencode-session` lib run: 195 passed, 2 failed in
+  `instruction::tests::test_find_up_*` — pre-existing macOS-only failures
+  (`/var` → `/private/var` canonicalization vs the test's un-normalized
+  `TempDir` path), unrelated to this change.
 - `cargo clippy -p opencode-tui --lib --tests` — no new warnings from this
   change.
 - Manual `ort-build` + `ort` visual smoke on `development` is the remaining gate.
@@ -148,11 +155,16 @@ following input: ...` header, the file body, and a `<system-reminder>` block wit
 the applicable `AGENTS.md`. The transcript painted all of them white, so the
 metadata looked like typed prompt text and the instruction file body was shown.
 
-- `render_user_message_with_code` (`components/session_message.rs`) now:
-  - renders the read-tool header line with `theme.text_muted`;
-  - collapses an instruction `<system-reminder>` to a muted
-    `[instructions] <path>` line and drops the instruction body.
-- This is display-only; the model still receives the full body in context.
+- `opencode-session`: those attachment-context parts are now added with
+  `add_synthetic_text` (`synthetic: Some(true)`). They still reach the provider
+  (`parts_to_content` reads every text part) but are dropped from the transcript
+  by the TUI's `map_api_message_part`, which already filters synthetic parts.
+  The visible result is the typed prompt text plus the file badge only.
+- `render_user_message_with_code` (`components/session_message.rs`) drops the
+  read-tool header and instruction `<system-reminder>` block entirely (no muted
+  indicator) for messages stored before the synthetic flag existed.
+- The model still receives the full attachment body and instruction block in
+  context. This matches vanilla: injected, not displayed.
 - Follow-up (not in scope): deduplicate instruction injection across messages in
   the prompt loop (currently once per message, not per session).
 

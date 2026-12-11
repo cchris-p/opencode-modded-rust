@@ -152,6 +152,24 @@ impl SessionMessage {
         });
     }
 
+    /// Add text that is real model context but not user-authored content.
+    ///
+    /// Synthetic parts still reach the provider (`parts_to_content` reads every
+    /// text part) but the TUI drops them from the transcript, matching vanilla's
+    /// hidden instruction/attachment context.
+    pub fn add_synthetic_text(&mut self, text: impl Into<String>) {
+        self.parts.push(MessagePart {
+            id: format!("prt_{}", uuid::Uuid::new_v4()),
+            part_type: PartType::Text {
+                text: text.into(),
+                synthetic: Some(true),
+                ignored: None,
+            },
+            created_at: Utc::now(),
+            message_id: None,
+        });
+    }
+
     pub fn add_reasoning(&mut self, text: impl Into<String>) {
         self.parts.push(MessagePart {
             id: format!("prt_{}", uuid::Uuid::new_v4()),

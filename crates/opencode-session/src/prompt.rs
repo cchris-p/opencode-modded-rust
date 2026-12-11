@@ -728,11 +728,11 @@ impl SessionPrompt {
         mime: &str,
     ) {
         if let Some(text) = Self::decode_data_url_text(raw_url, mime) {
-            msg.add_text(format!(
+            msg.add_synthetic_text(format!(
                 "Called the Read tool with the following input: {}",
                 serde_json::json!({ "filePath": filename })
             ));
-            msg.add_text(text);
+            msg.add_synthetic_text(text);
         }
 
         msg.add_file(raw_url.to_string(), filename.to_string(), mime.to_string());
@@ -779,11 +779,11 @@ impl SessionPrompt {
 
         if metadata.is_dir() {
             let listing = Self::read_directory_preview(&file_path).await;
-            msg.add_text(format!(
+            msg.add_synthetic_text(format!(
                 "Called the Read tool with the following input: {}",
                 serde_json::json!({ "filePath": file_path.display().to_string() })
             ));
-            msg.add_text(listing);
+            msg.add_synthetic_text(listing);
             msg.add_file(
                 raw_url.to_string(),
                 filename.to_string(),
@@ -833,11 +833,11 @@ impl SessionPrompt {
             }
         }
 
-        msg.add_text(format!(
+        msg.add_synthetic_text(format!(
             "Called the Read tool with the following input: {}",
             read_args
         ));
-        msg.add_text(text);
+        msg.add_synthetic_text(text);
         Self::inject_instruction_prompt(msg, &file_path, Path::new(project_root));
         msg.add_file(raw_url.to_string(), filename.to_string(), mime.to_string());
     }
@@ -859,7 +859,7 @@ impl SessionPrompt {
             return;
         }
 
-        msg.add_text(SystemPrompt::system_reminder(&prompt_chunks.join("\n\n")));
+        msg.add_synthetic_text(SystemPrompt::system_reminder(&prompt_chunks.join("\n\n")));
         Self::store_loaded_instruction_paths(msg, loaded);
     }
 
@@ -6114,6 +6114,36 @@ mod tests {
             .join("\n");
 
         assert!(text.contains("Hello"));
+
+        let synthetic = message
+            .parts
+            .iter()
+            .filter_map(|part| match &part.part_type {
+                PartType::Text {
+                    text,
+                    synthetic: Some(true),
+                    ..
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            synthetic
+                .iter()
+                .any(|text| text.starts_with("Called the Read tool")),
+            "data-url attachment header must be synthetic"
+        );
+        assert!(
+            synthetic.iter().any(|text| text.contains("Hello")),
+            "data-url attachment body must be synthetic"
+        );
+        assert!(
+            message
+                .parts
+                .iter()
+                .any(|part| matches!(part.part_type, PartType::File { .. })),
+            "the attachment badge part must remain"
+        );
     }
 
     #[tokio::test]
@@ -6228,6 +6258,68 @@ mod tests {
         assert!(text.contains("<system-reminder>"));
         assert!(text.contains("Instructions from:"));
         assert!(text.contains("Prefer immutable updates"));
+
+        let header = message
+            .parts
+            .iter()
+            .find(|part| {
+                matches!(&part.part_type, PartType::Text { text, .. }
+                    if text.starts_with("Called the Read tool"))
+            })
+            .expect("read header part");
+        assert!(
+            matches!(
+                &header.part_type,
+                PartType::Text {
+                    synthetic: Some(true),
+                    ..
+                }
+            ),
+            "read header must be synthetic so the transcript hides it"
+        );
+        let body = message
+            .parts
+            .iter()
+            .find(|part| {
+                matches!(&part.part_type, PartType::Text { text, .. }
+                    if text.contains("fn main()"))
+            })
+            .expect("file body part");
+        assert!(
+            matches!(
+                &body.part_type,
+                PartType::Text {
+                    synthetic: Some(true),
+                    ..
+                }
+            ),
+            "attached file body must be synthetic"
+        );
+        let instructions = message
+            .parts
+            .iter()
+            .find(|part| {
+                matches!(&part.part_type, PartType::Text { text, .. }
+                    if text.contains("Instructions from:"))
+            })
+            .expect("instruction part");
+        assert!(
+            matches!(
+                &instructions.part_type,
+                PartType::Text {
+                    synthetic: Some(true),
+                    ..
+                }
+            ),
+            "AGENTS.md reminder must be synthetic"
+        );
+        assert!(
+            message
+                .parts
+                .iter()
+                .any(|part| matches!(part.part_type, PartType::File { .. })),
+            "the attachment badge part must remain"
+        );
     }
 
     #[tokio::test]
