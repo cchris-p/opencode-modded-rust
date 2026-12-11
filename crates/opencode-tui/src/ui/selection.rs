@@ -440,36 +440,59 @@ impl AutoScroll {
         self.accumulator = 0.0;
     }
 
-    /// Recompute the edge band from the pointer row. Returns true when the
-    /// pointer is inside the scrollable area and within an edge band.
-    pub fn update_pointer(&mut self, row: u16, area_top: u16, area_height: u16) -> bool {
+    /// Recompute the edge band from the pointer. Returns true when the pointer
+    /// is within `AUTO_SCROLL_EDGE_BAND` cells of an edge, or beyond an edge.
+    ///
+    /// Vanilla opentui keeps auto-scrolling when the pointer is dragged *past*
+    /// the scroll box (distances go negative and still satisfy the edge test),
+    /// so dragging below the transcript or above it keeps scrolling instead of
+    /// stopping. This matches that behavior and the vanilla speed formula
+    /// (minimum distance to any of the four edges).
+    pub fn update_pointer(
+        &mut self,
+        col: u16,
+        row: u16,
+        area_left: u16,
+        area_top: u16,
+        area_width: u16,
+        area_height: u16,
+    ) -> bool {
         if area_height == 0 {
             self.stop();
             return false;
         }
 
-        let bottom = area_top.saturating_add(area_height - 1);
-        if row < area_top || row > bottom {
+        let band = AUTO_SCROLL_EDGE_BAND as i32;
+        let rel_y = i32::from(row) - i32::from(area_top);
+        let dist_top = rel_y;
+        let dist_bottom = i32::from(area_height) - rel_y;
+
+        let direction = if dist_top <= band {
+            -1i8
+        } else if dist_bottom <= band {
+            1i8
+        } else {
             self.stop();
             return false;
-        }
-
-        let dist_top = row - area_top;
-        let dist_bottom = bottom - row;
-        let (direction, distance) = if dist_top <= dist_bottom {
-            (-1i8, dist_top)
-        } else {
-            (1i8, dist_bottom)
         };
 
-        let speed = match distance {
-            0 | 1 => 72,
-            2 => 36,
-            AUTO_SCROLL_EDGE_BAND => 6,
-            _ => {
-                self.stop();
-                return false;
-            }
+        let min_distance = if area_width == 0 {
+            dist_top.min(dist_bottom)
+        } else {
+            let rel_x = i32::from(col) - i32::from(area_left);
+            let dist_left = rel_x;
+            let dist_right = i32::from(area_width) - rel_x;
+            [dist_left, dist_right, dist_top, dist_bottom]
+                .into_iter()
+                .min()
+                .unwrap_or(0)
+        };
+        let speed = if min_distance <= 1 {
+            72
+        } else if min_distance <= 2 {
+            36
+        } else {
+            6
         };
 
         if self.direction != direction {
@@ -612,39 +635,70 @@ mod tests {
     #[test]
     fn auto_scroll_uses_edge_speed_bands() {
         let mut scroll = AutoScroll::new();
+        // Area rows 2..=21, columns 0..=39; pointer stays mid-width so the
+        // vertical distance drives the speed band.
+        let area = (0, 2, 40, 20);
 
-        assert!(scroll.update_pointer(3, 2, 20));
+        assert!(scroll.update_pointer(20, 3, area.0, area.1, area.2, area.3));
         assert_eq!(scroll.direction(), -1);
         assert_eq!(scroll.lines_per_second(), 72);
 
-        assert!(scroll.update_pointer(4, 2, 20));
+        assert!(scroll.update_pointer(20, 4, area.0, area.1, area.2, area.3));
         assert_eq!(scroll.lines_per_second(), 36);
 
-        assert!(scroll.update_pointer(5, 2, 20));
+        assert!(scroll.update_pointer(20, 5, area.0, area.1, area.2, area.3));
         assert_eq!(scroll.lines_per_second(), 6);
 
-        // Symmetric at the bottom edge (area rows 2..=21).
-        assert!(scroll.update_pointer(21, 2, 20));
+        // Symmetric at the bottom edge.
+        assert!(scroll.update_pointer(20, 21, area.0, area.1, area.2, area.3));
         assert_eq!(scroll.direction(), 1);
         assert_eq!(scroll.lines_per_second(), 72);
-        assert!(scroll.update_pointer(19, 2, 20));
+        assert!(scroll.update_pointer(20, 20, area.0, area.1, area.2, area.3));
         assert_eq!(scroll.lines_per_second(), 36);
-        assert!(scroll.update_pointer(18, 2, 20));
+        assert!(scroll.update_pointer(20, 19, area.0, area.1, area.2, area.3));
         assert_eq!(scroll.lines_per_second(), 6);
 
-        // Interior and outside rows stop auto-scroll.
-        assert!(!scroll.update_pointer(11, 2, 20));
+        // Interior rows stop auto-scroll.
+        assert!(!scroll.update_pointer(20, 11, area.0, area.1, area.2, area.3));
         assert!(!scroll.is_active());
-        assert!(!scroll.update_pointer(1, 2, 20));
-        assert!(!scroll.is_active());
-        assert!(!scroll.update_pointer(25, 2, 20));
-        assert!(!scroll.is_active());
+    }
+
+    #[test]
+    fn auto_scroll_keeps_scrolling_past_the_edge() {
+        let mut scroll = AutoScroll::new();
+        let area = (0, 2, 40, 20);
+
+        // Dragging above the transcript keeps scrolling up (vanilla behavior;
+        // the negative distance still satisfies the edge test).
+        assert!(scroll.update_pointer(20, 1, area.0, area.1, area.2, area.3));
+        assert_eq!(scroll.direction(), -1);
+        assert!(scroll.is_active());
+
+        // Dragging below the transcript keeps scrolling down.
+        assert!(scroll.update_pointer(20, 25, area.0, area.1, area.2, area.3));
+        assert_eq!(scroll.direction(), 1);
+        assert!(scroll.is_active());
+    }
+
+    #[test]
+    fn auto_scroll_speed_uses_closest_of_four_edges() {
+        let mut scroll = AutoScroll::new();
+        let area = (0, 2, 40, 20);
+
+        // Vertically in the slow band (3 rows) but horizontally 1 cell from the
+        // left edge: the closest edge wins, matching vanilla's min-of-four.
+        assert!(scroll.update_pointer(1, 5, area.0, area.1, area.2, area.3));
+        assert_eq!(scroll.lines_per_second(), 72);
+        assert!(scroll.update_pointer(2, 5, area.0, area.1, area.2, area.3));
+        assert_eq!(scroll.lines_per_second(), 36);
+        assert!(scroll.update_pointer(15, 5, area.0, area.1, area.2, area.3));
+        assert_eq!(scroll.lines_per_second(), 6);
     }
 
     #[test]
     fn auto_scroll_step_accumulates_fractionally() {
         let mut scroll = AutoScroll::new();
-        scroll.update_pointer(3, 2, 20); // fast: 72 lines/s
+        scroll.update_pointer(20, 3, 0, 2, 40, 20); // fast: 72 lines/s
 
         // One 16ms frame at 72 lines/s is ~1.15 lines.
         assert_eq!(scroll.step(16), (-1, 1));
@@ -655,7 +709,7 @@ mod tests {
     #[test]
     fn auto_scroll_step_is_zero_below_one_line() {
         let mut scroll = AutoScroll::new();
-        scroll.update_pointer(5, 2, 20); // slow: 6 lines/s
+        scroll.update_pointer(20, 5, 0, 2, 40, 20); // slow: 6 lines/s
 
         assert_eq!(scroll.step(16), (-1, 0));
         assert_eq!(scroll.step(16), (-1, 0));
