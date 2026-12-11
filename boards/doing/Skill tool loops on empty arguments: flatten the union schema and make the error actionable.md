@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/skills/runtime.md"
-status: "todo"
+status: "doing"
 created: "2026-12-11"
 ---
 
@@ -104,3 +104,16 @@ tool-reliability work. The repetition guard that would have stopped the loop is
   that left the union schema behind.
 - `BUG-096` — live repetition guard.
 - `FUTURE-PROOFING-019` — Qwen shim activation and shim-registry records.
+## Dev Notes
+
+- Flattened `SkillTool::parameters()` to a plain object with `required: ["name"]`; removed the top-level `anyOf` with no union replacement.
+- Kept `name`/`skill_name` back-compat in `SkillInput`/`resolve_skill_name` (added an execution test for the alias).
+- Empty/missing name now lists discovered skill names and a literal example call (`{"name":"<skill>"}`) as an executable list-and-return response.
+- Replaced the silent `{}` fallbacks in the Qwen native tool-call parser/deferred path with `tracing::warn!` carrying the tool name and raw arguments.
+- Added schema-shape and empty-arguments tests; provider test documents that a call without an `arguments` key remains detectable.
+
+### Verification
+
+- `cargo test -p opencode-tool` — 87 passed.
+- `cargo test -p opencode-provider` — all passed.
+- `cargo fmt --all` — clean.

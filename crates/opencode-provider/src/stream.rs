@@ -784,8 +784,28 @@ fn parse_qwen_tool_call(inner: &str) -> Option<NativeToolCall> {
     }
     let arguments = match value.get("arguments") {
         Some(serde_json::Value::String(s)) => s.clone(),
-        Some(other) => serde_json::to_string(other).ok()?,
-        None => "{}".to_string(),
+        Some(other) => match serde_json::to_string(other) {
+            Ok(serialized) => serialized,
+            Err(error) => {
+                tracing::warn!(
+                    tool = %name,
+                    %error,
+                    "Qwen tool call arguments could not be serialized; using an empty object"
+                );
+                "{}".to_string()
+            }
+        },
+        None => {
+            // A missing `arguments` key is not the same as a deliberate `{}`.
+            // Do not silently coerce it: log the tool so a stripped argument set
+            // is detectable (BUG-095).
+            tracing::warn!(
+                tool = %name,
+                raw = %inner,
+                "Qwen tool call carried no arguments key; using an empty object"
+            );
+            "{}".to_string()
+        }
     };
     Some(NativeToolCall { name, arguments })
 }
@@ -926,8 +946,21 @@ impl QwenNativeNormalizer {
             }
             let id = format!("qwen-native-call-{}", self.counter);
             self.counter += 1;
-            let input = serde_json::from_str(&call.arguments)
-                .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()));
+            let input = match serde_json::from_str(&call.arguments) {
+                Ok(input) => input,
+                Err(error) => {
+                    // Keep the raw arguments in the log so a stripped or
+                    // malformed argument set is distinguishable from a
+                    // deliberate `{}` (BUG-095).
+                    tracing::warn!(
+                        tool = %call.name,
+                        raw = %call.arguments,
+                        %error,
+                        "Native tool call carried invalid JSON arguments; using an empty object"
+                    );
+                    serde_json::Value::Object(serde_json::Map::new())
+                }
+            };
             events.push(StreamEvent::ToolCallStart {
                 id: id.clone(),
                 name: call.name.clone(),
@@ -2439,6 +2472,16 @@ mod tests {
     // ------------------------------------------------------------------------
     // Qwen `<tool_call>` native normalization (BUG-062)
     // ------------------------------------------------------------------------
+
+    #[test]
+    fn qwen_call_without_arguments_keeps_call_and_yields_empty_object() {
+        let mut buffer = NativeToolCallBuffer::default();
+        let out = buffer.push("<tool_call>{\"name\":\"skill\"}</tool_call>");
+
+        assert_eq!(out.calls.len(), 1);
+        assert_eq!(out.calls[0].name, "skill");
+        assert_eq!(out.calls[0].arguments, "{}");
+    }
 
     #[test]
     fn qwen_native_tool_call_buffer_extracts_and_strips_markup() {
