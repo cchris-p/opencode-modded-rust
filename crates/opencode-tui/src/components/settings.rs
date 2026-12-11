@@ -14,8 +14,9 @@ use ratatui::{
 use crate::api::{
     ProviderAuthMethodInfo, ProviderAuthStatusInfo, ProviderOAuthStartInfo, ProviderSetupInfo,
 };
-use crate::components::Prompt;
+use crate::components::{selection_style, Prompt, SELECTION_MARKER};
 use crate::context::{AppContext, ProviderInfo};
+use crate::theme::Theme;
 
 const SETTINGS_OUTER_H_PADDING: u16 = 2;
 const SETTINGS_OUTER_V_PADDING: u16 = 1;
@@ -407,56 +408,57 @@ impl SettingsView {
             .constraints([Constraint::Percentage(35), Constraint::Percentage(65)])
             .split(layout[1]);
 
-        let provider_items = providers
+        let provider_visible = body[0].height.saturating_sub(2) as usize;
+        let provider_window =
+            scroll_window(self.selected_provider, providers.len(), provider_visible);
+        let provider_items = providers[provider_window.clone()]
             .iter()
             .enumerate()
-            .map(|(index, provider)| {
+            .map(|(offset, provider)| {
+                let index = provider_window.start + offset;
                 let is_selected = index == self.selected_provider;
                 let is_active = current_provider.as_deref() == Some(provider.id.as_str());
-                let prefix = if is_active { "● " } else { "  " };
-                let style = if is_selected {
-                    Style::default().fg(theme.text).bg(theme.background_element)
-                } else if is_active {
-                    Style::default().fg(theme.success)
-                } else {
-                    Style::default().fg(theme.text)
-                };
+                let (prefix, style) = row_marker_and_style(&theme, is_selected, is_active);
                 ListItem::new(Line::from(Span::styled(
                     format!("{}{}", prefix, provider.name),
                     style,
                 )))
+                .style(style)
             })
             .collect::<Vec<_>>();
 
         let provider_block = Block::default()
-            .title(" Providers ")
+            .title(panel_title(
+                " Providers ",
+                provider_window.clone(),
+                providers.len(),
+            ))
             .borders(Borders::ALL)
             .border_style(Style::default().fg(theme.border));
         frame.render_widget(List::new(provider_items).block(provider_block), body[0]);
 
-        let model_items = providers
-            .get(self.selected_provider)
+        let selected_provider = providers.get(self.selected_provider);
+        let model_total = selected_provider
+            .map(|provider| provider.models.len())
+            .unwrap_or(0);
+        let model_visible = body[1].height.saturating_sub(2) as usize;
+        let model_window = scroll_window(self.selected_model, model_total, model_visible);
+        let model_items = selected_provider
             .map(|provider| {
-                provider
-                    .models
+                provider.models[model_window.clone()]
                     .iter()
                     .enumerate()
-                    .map(|(index, model)| {
+                    .map(|(offset, model)| {
+                        let index = model_window.start + offset;
                         let is_selected = index == self.selected_model;
                         let is_active = current_model.as_deref() == Some(model.id.as_str());
-                        let style = if is_selected {
-                            Style::default().fg(theme.text).bg(theme.background_element)
-                        } else if is_active {
-                            Style::default().fg(theme.success)
-                        } else {
-                            Style::default().fg(theme.text)
-                        };
+                        let (prefix, style) = row_marker_and_style(&theme, is_selected, is_active);
                         let label = if is_active {
-                            format!("{}  active", model.name)
+                            format!("{}{}  active", prefix, model.name)
                         } else {
-                            model.name.clone()
+                            format!("{}{}", prefix, model.name)
                         };
-                        ListItem::new(Line::from(Span::styled(label, style)))
+                        ListItem::new(Line::from(Span::styled(label, style))).style(style)
                     })
                     .collect::<Vec<_>>()
             })
@@ -467,9 +469,14 @@ impl SettingsView {
                 )))]
             });
 
-        let models_title = providers
-            .get(self.selected_provider)
-            .map(|provider| format!(" Models ({}) ", provider.id))
+        let models_title = selected_provider
+            .map(|provider| {
+                panel_title(
+                    &format!(" Models ({}) ", provider.id),
+                    model_window.clone(),
+                    model_total,
+                )
+            })
             .unwrap_or_else(|| " Models ".to_string());
         let model_block = Block::default()
             .title(models_title)
@@ -487,7 +494,20 @@ impl SettingsView {
             .wrap(Wrap { trim: true });
         frame.render_widget(auth_panel, layout[2]);
 
+        let highlighted = match (
+            selected_provider,
+            selected_provider.and_then(|provider| provider.models.get(self.selected_model)),
+        ) {
+            (Some(provider), Some(model)) => format!("{} / {}", provider.name, model.name),
+            (Some(provider), None) => format!("{} / (no models)", provider.name),
+            _ => "not selected".to_string(),
+        };
+
         let notes = Paragraph::new(vec![
+            Line::from(vec![
+                Span::styled("Highlighted: ", Style::default().fg(theme.text_muted)),
+                Span::styled(highlighted, selection_style(&theme)),
+            ]),
             Line::from(vec![
                 Span::styled("Use ", Style::default().fg(theme.text_muted)),
                 Span::styled("Up/Down", Style::default().fg(theme.text)),
@@ -503,7 +523,6 @@ impl SettingsView {
                     Style::default().fg(theme.text_muted),
                 ),
             ]),
-            Line::from(""),
             Line::from(Span::styled(
                 "Press a for API key, l for login, x to clear auth, u for Ollama host, r to refresh, d to reset to default.",
                 Style::default().fg(theme.warning),
@@ -801,9 +820,87 @@ fn filtered_providers(context: &Arc<AppContext>) -> Vec<ProviderInfo> {
         .collect()
 }
 
+/// Visible slice of a list that keeps `selected` on screen.
+fn scroll_window(selected: usize, total: usize, visible: usize) -> std::ops::Range<usize> {
+    if total == 0 || visible == 0 {
+        return 0..0;
+    }
+    if total <= visible {
+        return 0..total;
+    }
+    let selected = selected.min(total - 1);
+    let start = selected.saturating_sub(visible - 1).min(total - visible);
+    start..(start + visible)
+}
+
+fn row_marker_and_style(
+    theme: &Theme,
+    is_selected: bool,
+    is_active: bool,
+) -> (&'static str, Style) {
+    if is_selected {
+        (SELECTION_MARKER, selection_style(theme))
+    } else if is_active {
+        ("● ", Style::default().fg(theme.success))
+    } else {
+        ("  ", Style::default().fg(theme.text))
+    }
+}
+
+fn panel_title(label: &str, window: std::ops::Range<usize>, total: usize) -> String {
+    let label = label.trim_end();
+    if total > window.len() {
+        format!("{} {}-{}/{} ", label, window.start + 1, window.end, total)
+    } else {
+        format!("{} ", label)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_window_keeps_selected_row_visible() {
+        for total in [1usize, 4, 7, 20, 200] {
+            for visible in [1usize, 3, 10] {
+                for selected in 0..total {
+                    let window = scroll_window(selected, total, visible);
+                    assert_eq!(window.len(), visible.min(total));
+                    assert!(
+                        window.contains(&selected),
+                        "selected {selected} missing from {window:?} (total {total}, visible {visible})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scroll_window_handles_empty_and_zero_height_lists() {
+        assert_eq!(scroll_window(0, 0, 10), 0..0);
+        assert_eq!(scroll_window(0, 5, 0), 0..0);
+    }
+
+    #[test]
+    fn selection_style_is_clearly_distinct_from_element_background() {
+        use crate::theme::Theme;
+        let theme = Theme::dark();
+        let highlighted = theme.selection_background();
+        assert_ne!(highlighted, theme.background_element);
+        let normal = match theme.background_element {
+            ratatui::style::Color::Rgb(r, g, b) => r as u16 + g as u16 + b as u16,
+            _ => 0,
+        };
+        if let ratatui::style::Color::Rgb(r, g, b) = highlighted {
+            let chosen = r as u16 + g as u16 + b as u16;
+            assert!(
+                chosen.abs_diff(normal) >= 120,
+                "selection background {highlighted:?} is too close to {:?}",
+                theme.background_element
+            );
+        }
+    }
 
     fn method(index: usize, method_type: &str, name: &str) -> ProviderAuthMethodInfo {
         ProviderAuthMethodInfo {
