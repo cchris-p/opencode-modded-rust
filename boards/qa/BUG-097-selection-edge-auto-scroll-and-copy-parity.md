@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "todo"
+status: "qa"
 created: "2026-12-11"
 updated: "2026-12-11"
 ---
@@ -249,4 +249,33 @@ selection, Ctrl+press drag extension, and clearing the selection on an arbitrary
 a click-count input model or small key-handler work and were scoped out of the primary scroll fix.
 
 Manual on-device verification (drag past the top/bottom edge under the user's terminal, reproduce
-copy across the scrolled range) is still required before moving this card to `qa`.
+copy across the scrolled range) is still required for this card to leave `qa`.
+
+## Merge Closeout
+
+- PR #254 merged into `development` (merge commit `4370288`).
+- Branch `bug/BUG-097-selection-edge-auto-scroll` was deleted (remote + local).
+- CI: `fmt`, `check`, `clippy`, `test`, and `native (ubuntu-22.04)` all pass.
+- Local: `cargo fmt --check`, `cargo check -p opencode-tui`, `cargo test -p opencode-tui`
+  (292 passed), and `cargo clippy -p opencode-tui --all-targets` clean (no new warnings).
+
+## QA Status
+
+- Card is in `qa`. No owner QA report recorded yet.
+- Remaining gate: manual mouse-drag verification on `lapis` under the user's terminal (and under
+  tmux with mouse mode): hold a drag past the transcript top/bottom edge, confirm it scrolls and
+  the selection grows, then copy and confirm the scrolled range is included.
+- After that passes, this card can move to `done`.
+
+## Next Agent Instructions
+
+**Current state:** Fix is merged on `development` (`4370288`); card is in `qa` awaiting manual QA.
+**Start here:** `ort-build`, then `ort` in a session with an answer longer than one screen.
+**Verify:** drag from mid-transcript past the bottom edge (and top edge); confirm continuous scroll,
+growing highlight, and that copied text includes every scrolled line. Repeat under tmux with mouse on.
+**Known issues:** word/line (double/triple-click) selection, Ctrl+press drag extend, and
+clear-on-any-key remain unimplemented parity gaps; they are recorded above, not fixed.
+**Gates:** owner manual QA before `done`; no further code gate.
+**Do not:** change `/copy` or the copy-text cleanup paths here (owned by BUG-024/BUG-070).
+**References:** PR #254, `FEAT-072` (prior implementation), `crates/opencode-tui/src/ui/selection.rs`,
+`crates/opencode-tui/src/app/app.rs`.
