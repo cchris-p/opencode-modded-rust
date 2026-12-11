@@ -672,6 +672,12 @@ impl App {
                         self.clear_selection();
                         return Ok(());
                     }
+                    // The `@` mention popup owns Esc while it is visible, so it
+                    // dismisses instead of arming a session interrupt.
+                    if self.prompt.autocomplete_visible() {
+                        self.prompt.autocomplete_dismiss();
+                        return Ok(());
+                    }
                 }
 
                 // FEAT-048: promote a running foreground subagent to the
@@ -906,7 +912,9 @@ impl App {
                 match route {
                     Route::Home | Route::Session { .. } => {
                         if key.code == KeyCode::Enter && key.modifiers.is_empty() {
-                            self.submit_prompt()?;
+                            if !self.prompt.autocomplete_accept() {
+                                self.submit_prompt()?;
+                            }
                         } else if prompt_should_handle_key(*key) {
                             self.prompt.handle_key(*key);
                         }

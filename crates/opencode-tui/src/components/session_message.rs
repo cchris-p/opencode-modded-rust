@@ -40,6 +40,20 @@ pub fn render_user_message_with_code(
         for part in &msg.parts {
             match part {
                 MessagePart::Text { text } => {
+                    // Attached-file messages carry synthetic context: a
+                    // "Called the Read tool..." header, the file body, and a
+                    // `<system-reminder>` AGENTS.md block. Vanilla injects this
+                    // but does not display it, so drop it entirely. New
+                    // messages are already filtered upstream by the part's
+                    // `synthetic` flag; this also covers messages stored before
+                    // that flag was set.
+                    if is_instruction_reminder(text)
+                        || text
+                            .trim_start()
+                            .starts_with("Called the Read tool with the following input:")
+                    {
+                        continue;
+                    }
                     let md_renderer = MarkdownRenderer::new(theme.clone());
                     let rendered = md_renderer.render_markdown(text);
                     code_blocks.extend(rendered.code_blocks);
@@ -132,7 +146,7 @@ mod tests {
     use ratatui::style::Color;
 
     use super::render_user_message_with_code;
-    use crate::context::{Message, MessageRole, TokenUsage};
+    use crate::context::{Message, MessagePart, MessageRole, TokenUsage};
     use crate::theme::Theme;
 
     #[test]
@@ -387,6 +401,105 @@ mod tests {
             "acknowledgement footer replaces the timestamp row: {text:?}"
         );
     }
+
+    #[test]
+    fn attached_file_metadata_and_instructions_are_hidden() {
+        let theme = Theme::default();
+        let message = Message {
+            id: "msg-1".to_string(),
+            role: MessageRole::User,
+            content: "look at @ui-ux-items.md".to_string(),
+            created_at: Utc::now(),
+            agent: None,
+            model: None,
+            mode: None,
+            finish: None,
+            error: None,
+            completed_at: None,
+            cost: 0.0,
+            tokens: TokenUsage::default(),
+            queued: false,
+            acknowledged: false,
+            parts: vec![
+                MessagePart::Text {
+                    text: "look at @ui-ux-items.md".to_string(),
+                },
+                MessagePart::Text {
+                    text: "Called the Read tool with the following input: \
+                           {\"filePath\":\"/x/ui-ux-items.md\"}"
+                        .to_string(),
+                },
+                MessagePart::Text {
+                    text: "You should see 21 decks".to_string(),
+                },
+                MessagePart::Text {
+                    text: "<system-reminder>\nInstructions from: /x/AGENTS.md\n\
+                           SECRET INSTRUCTION BODY\n</system-reminder>"
+                        .to_string(),
+                },
+                MessagePart::File {
+                    path: "ui-ux-items.md".to_string(),
+                    mime: "text/markdown".to_string(),
+                },
+            ],
+        };
+
+        let lines = render_user_message_with_code(&message, &theme, false, None, false, false).0;
+        let all = lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.content.as_ref())
+            .collect::<Vec<_>>()
+            .join("|");
+
+        assert!(
+            !all.contains("Called the Read tool"),
+            "read-tool metadata must be hidden: {all}"
+        );
+        assert!(
+            !all.contains("SECRET INSTRUCTION BODY"),
+            "instruction body must be hidden: {all}"
+        );
+        assert!(
+            !all.contains("[instructions]"),
+            "no instruction indicator should be rendered: {all}"
+        );
+        assert!(
+            all.contains("look at @ui-ux-items.md"),
+            "typed prompt text must remain: {all}"
+        );
+
+        let body = lines
+            .iter()
+            .find(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.content.contains("21 decks"))
+            })
+            .expect("file body line");
+        let body_span = body
+            .spans
+            .iter()
+            .find(|span| span.content.contains("21 decks"))
+            .expect("file body span");
+        assert_eq!(
+            body_span.style.fg,
+            Some(theme.text),
+            "attached file body keeps normal text color"
+        );
+    }
+}
+
+/// Whether `text` is a `<system-reminder>` block carrying instruction files
+/// (e.g. `AGENTS.md`). These are injected for the model but never shown in the
+/// transcript, matching vanilla.
+fn is_instruction_reminder(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with("<system-reminder>")
+        && trimmed.ends_with("</system-reminder>")
+        && trimmed
+            .lines()
+            .any(|line| line.trim().starts_with("Instructions from: "))
 }
 
 fn mime_badge(mime: &str) -> String {
