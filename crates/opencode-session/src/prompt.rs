@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -34,11 +33,9 @@ use crate::{MessageRole, PartType, Session, SessionMessage, SessionStateManager}
 /// `(tool, canonical input)` calls in a row ends the turn.
 const REPETITION_GUARD_THRESHOLD: usize = 3;
 
-static REPETITION_GUARD_TRIPS: AtomicU64 = AtomicU64::new(0);
-
 /// Total repetition-guard trips in this process (the shim firing counter).
 pub fn repetition_guard_trips() -> u64 {
-    REPETITION_GUARD_TRIPS.load(Ordering::Relaxed)
+    opencode_tool::shims::firing_count(opencode_tool::shims::Shim::RepetitionGuard)
 }
 
 /// Rolling window of completed tool calls for the live repetition guard.
@@ -1376,6 +1373,10 @@ impl SessionPrompt {
     ) -> anyhow::Result<()> {
         let mut step = 0u32;
         let mut repetition_guard = RepetitionGuard::default();
+        // FUTURE-PROOFING-019: resolve the temporary Qwen tool-reliability shim
+        // activation once per turn. The repetition guard is universal; the
+        // schema-flatten and repair shims are gated on the `qwen*` model class.
+        let shim_activation = opencode_tool::shims::activation_for(&provider_id, &model_id);
         let provider_type = ProviderType::from_provider_id(&provider_id);
         let mut post_first_step_ran = false;
         let loaded_instructions = opencode_tool::LoadedInstructions::new();
@@ -1618,8 +1619,14 @@ impl SessionPrompt {
             )?;
 
             apply_caching(&mut chat_messages, provider_type);
-            let resolved_tools =
+            let mut resolved_tools =
                 merge_tool_definitions(tools.clone(), Self::mcp_tools_from_session(session));
+            if shim_activation.skill_schema_flatten {
+                for tool in &mut resolved_tools {
+                    opencode_tool::shims::flatten_tool_schema(&mut tool.parameters);
+                }
+                opencode_tool::shims::record_firing(opencode_tool::shims::Shim::SkillSchemaFlatten);
+            }
 
             let mut provider_options = std::collections::HashMap::new();
             opencode_provider::inject_session_headers(
@@ -2071,50 +2078,54 @@ impl SessionPrompt {
                 tracing::info!("Processing tool calls for session {}", session_id);
 
                 // BUG-096: trip before executing when the model repeats the
-                // same completed `(tool, canonical input)` across steps. A
-                // runaway loop must end visibly instead of growing the token
-                // count without bound.
-                let step_calls: Vec<(String, serde_json::Value)> = session
-                    .messages
-                    .get(assistant_index)
-                    .map(|message| {
-                        message
-                            .parts
-                            .iter()
-                            .filter_map(|part| match &part.part_type {
-                                PartType::ToolCall { name, input, .. } => {
-                                    Some((name.clone(), input.clone()))
-                                }
-                                _ => None,
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let mut tripped: Option<(String, serde_json::Value)> = None;
-                for (tool_name, input) in &step_calls {
-                    if repetition_guard.observe(tool_name, input) {
-                        tripped = Some((tool_name.clone(), input.clone()));
+                // same completed `(tool, canonical input)` across steps. The
+                // guard is universal across model classes, but keeps the
+                // operator kill switch.
+                if shim_activation.repetition_guard {
+                    let step_calls: Vec<(String, serde_json::Value)> = session
+                        .messages
+                        .get(assistant_index)
+                        .map(|message| {
+                            message
+                                .parts
+                                .iter()
+                                .filter_map(|part| match &part.part_type {
+                                    PartType::ToolCall { name, input, .. } => {
+                                        Some((name.clone(), input.clone()))
+                                    }
+                                    _ => None,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let mut tripped: Option<(String, serde_json::Value)> = None;
+                    for (tool_name, input) in &step_calls {
+                        if repetition_guard.observe(tool_name, input) {
+                            tripped = Some((tool_name.clone(), input.clone()));
+                        }
                     }
-                }
-                if let Some((tool_name, input)) = tripped {
-                    let canonical = canonical_tool_input(&input);
-                    REPETITION_GUARD_TRIPS.fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!(
-                        session = %session_id,
-                        tool = %tool_name,
-                        input = %canonical,
-                        threshold = REPETITION_GUARD_THRESHOLD,
-                        "Repetition guard tripped: identical tool call repeated"
-                    );
-                    let error = format!(
-                        "repetition guard stopped the turn: `{tool_name}` was called {REPETITION_GUARD_THRESHOLD} times in a row with identical arguments ({canonical})"
-                    );
-                    if let Some(assistant) = session.messages.get_mut(assistant_index) {
-                        assistant.add_text(error.clone());
+                    if let Some((tool_name, input)) = tripped {
+                        let canonical = canonical_tool_input(&input);
+                        opencode_tool::shims::record_firing(
+                            opencode_tool::shims::Shim::RepetitionGuard,
+                        );
+                        tracing::warn!(
+                            session = %session_id,
+                            tool = %tool_name,
+                            input = %canonical,
+                            threshold = REPETITION_GUARD_THRESHOLD,
+                            "Repetition guard tripped: identical tool call repeated"
+                        );
+                        let error = format!(
+                            "repetition guard stopped the turn: `{tool_name}` was called {REPETITION_GUARD_THRESHOLD} times in a row with identical arguments ({canonical})"
+                        );
+                        if let Some(assistant) = session.messages.get_mut(assistant_index) {
+                            assistant.add_text(error.clone());
+                        }
+                        Self::finalize_incomplete_turn(session, "repetition-guard", &error);
+                        Self::emit_session_update(update_hook.as_ref(), session);
+                        break;
                     }
-                    Self::finalize_incomplete_turn(session, "repetition-guard", &error);
-                    Self::emit_session_update(update_hook.as_ref(), session);
-                    break;
                 }
 
                 let plan_path = session_plan_reminder(session).path.display().to_string();
@@ -2131,6 +2142,10 @@ impl SessionPrompt {
                 .with_abort(token.clone())
                 .with_plan_path(Some(plan_path))
                 .with_loaded_instructions(loaded_instructions.clone());
+                tool_context.extra.insert(
+                    opencode_tool::shims::TOOL_CALL_REPAIR_CONTEXT_KEY.to_string(),
+                    serde_json::json!(shim_activation.tool_call_repair),
+                );
 
                 if let Some(lsp_registry) = lsp_registry.as_ref() {
                     tool_context = tool_context.with_lsp_registry(lsp_registry.clone());
