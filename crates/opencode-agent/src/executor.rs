@@ -396,7 +396,9 @@ impl AgentExecutor {
     }
 
     async fn available_tool_definitions(&self) -> Vec<ToolDefinition> {
-        self.tools
+        let activation = self.shim_activation();
+        let mut definitions: Vec<ToolDefinition> = self
+            .tools
             .list_schemas()
             .await
             .into_iter()
@@ -413,7 +415,28 @@ impl AgentExecutor {
                 description: Some(schema.description),
                 parameters: schema.parameters,
             })
-            .collect()
+            .collect();
+        if activation.skill_schema_flatten {
+            for definition in &mut definitions {
+                opencode_tool::shims::flatten_tool_schema(&mut definition.parameters);
+            }
+            opencode_tool::shims::record_firing(opencode_tool::shims::Shim::SkillSchemaFlatten);
+        }
+        definitions
+    }
+
+    /// Temporary `qwen*` shim activation for this executor's resolved model.
+    fn shim_activation(&self) -> opencode_tool::shims::ShimActivation {
+        match self
+            .current_model_string()
+            .as_deref()
+            .and_then(|resolved| resolved.split_once(':'))
+        {
+            Some((provider_id, model_id)) => {
+                opencode_tool::shims::activation_for(provider_id, model_id)
+            }
+            None => opencode_tool::shims::activation_for("", ""),
+        }
     }
 
     fn get_provider(&self) -> Result<Arc<dyn Provider>, AgentError> {
@@ -515,6 +538,11 @@ impl AgentExecutor {
                 let ask_callback = self.ask_callback.clone();
                 move |request| ask_callback(request)
             });
+        let mut base_ctx = base_ctx;
+        base_ctx.extra.insert(
+            opencode_tool::shims::TOOL_CALL_REPAIR_CONTEXT_KEY.to_string(),
+            serde_json::json!(self.shim_activation().tool_call_repair),
+        );
         let ctx = self.with_subsession_callbacks(base_ctx);
 
         self.tools
@@ -554,6 +582,11 @@ impl AgentExecutor {
                 let ask_callback = self.ask_callback.clone();
                 move |request| ask_callback(request)
             });
+        let mut base_ctx = base_ctx;
+        base_ctx.extra.insert(
+            opencode_tool::shims::TOOL_CALL_REPAIR_CONTEXT_KEY.to_string(),
+            serde_json::json!(self.shim_activation().tool_call_repair),
+        );
         let ctx = self.with_subsession_callbacks(base_ctx);
 
         self.tools

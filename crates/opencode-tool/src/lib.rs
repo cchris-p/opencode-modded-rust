@@ -16,6 +16,7 @@ pub mod question;
 pub mod read;
 pub mod registry;
 pub mod session;
+pub mod shims;
 pub mod skill;
 pub mod task;
 pub mod todo;
