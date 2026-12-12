@@ -8,10 +8,10 @@ The v0.1.13 release blocker is resolved and the two QA-lane cards are closed:
   (`72ba5cf`, all `ok / verified`).
 - **`FUTURE-PROOFING-018`** (`done`) — TUI tok/s footer owner-QA'd; emitter merged
   in PR #235.
-- **`STD-199`** in `~/standards` is now **implemented and in `qa`** (PR #39,
-  `dad1c5d`): ORT perf delta collection, standalone `perf_samples` /
-  `perf_ingest` / `perf_rollups` tables, `perf query` / `perf rollup`, and a
-  `standards-sync` rollup step. 156 tests pass (9 new).
+- **`STD-199`** in `~/standards` is **`done`** (PR #39 + #40): ORT perf delta
+  collection, standalone `perf_samples`/`perf_ingest`/`perf_rollups` tables,
+  `perf query`/`perf rollup`, a `standards-sync` rollup step, and an automated
+  package push to the access-only archive host. 157 tests pass (10 new).
 
 ## Handoff Archival Audit (2026-12-11)
 `H-027` and **`H-026`** are archived. Two handoffs still cannot be archived:
@@ -21,31 +21,30 @@ The v0.1.13 release blocker is resolved and the two QA-lane cards are closed:
 - **`H-025`** — `SCOPE-020` + `DECISION-019` + `DECISION-003..006` owner-gated in
   `todo`. → not done.
 
-`H-026` completed: `FUTURE-PROOFING-018` and `STD-199` both `done`; the archive
-holds real perf samples (`perf_samples=12`, `perf_rollups=11`) and
+`H-026` completed: `FUTURE-PROOFING-018` and `STD-199` both `done`; a green
+fleet pass shipped real perf from `j8rsxy`, `matrillobase1`, and `webapps`
+(`perf_samples=73`, `perf_ingest=5`, `perf_rollups=35`) and
 `perf-rollup.md` is populated.
 
-## Per-Machine Sync Issues (2026-12-11 fleet pass: 4 pass / 4 skip / 4 blocker)
-- **`j8rsxy`** — uncommitted `~/standards` changes → refused git pull, ran the
-  old archive CLI (no perf), archive sync blocked. Needs the owner to commit or
-  stash the changes, then a clean sync.
-- **`xp-farmer`** — untracked `links.txt.idm-queued.txt` in `~/standards` →
-  refused git pull; archive shipped vanilla only (old CLI). Same fix.
-- **`jasper`** — archive SSH exit 255 (known VPN/kill-switch reachability,
-  `STD-028`). Investigate the VPN profile; no code issue.
-- **`panda-express`** — unreachable (expected Windows/WSL sleep).
-- **CaveHouse has no git** — apply archive code changes by copying
-  `session-archive/` there; done this pass (backup
-  `session-archive.bak-20261211T095848Z`). Do not run two `--apply-all` passes
-  at once (index lock contention was seen from another host running old code).
+## Fleet Pass (2026-12-11, second run: 8 pass / 3 skip / 0 blocker)
+All active machines passed; skips are `webappssub1`/`webappssub2` (disabled) and
+`moldavite` (pending). The archive-host package push ran automatically
+(`cavehouse already current`) and maintenance indexed 12 snapshots, rolled up
+perf, and pruned 2 raw snapshots.
+
+Data-quality follow-ups (per-harness `invalid`, not sync blockers):
+- **`j8rsxy`** — ORT session store at
+  `~/Library/Application Support/opencode-ort/opencode.db` is unreadable
+  ("unable to open database file"); its **perf shipped** (49 samples) but ORT
+  session history is not being collected. Investigate the Mac's ORT data dir.
+- **`panda-express`** — the vanilla store at the standard path is a mismatched
+  store (missing `session`/`message`/`part`); reported invalid, ORT unchanged.
 
 ## Needs Human Intervention
 - **`SCOPE-020` -> `DECISION-019`** — owner ScopeMux live-usage/QA gate, then
   DECISION confirmation; blocks all `DECISION-*` (`H-025`).
 - **`FEAT-082` refinement** — owner-parked §2/§3 pending a session-data
   refinement pass (`H-023`).
-- **Dirty `~/standards` checkouts on `j8rsxy`/`xp-farmer`** — owner commit/stash
-  so those machines can pick up the perf sync.
 - Stale `qa`/`hold`/`refinement` cards (`bd -ca`): owner QA/clearance.
 
 ## Doing Review
@@ -53,21 +52,21 @@ holds real perf samples (`perf_samples=12`, `perf_rollups=11`) and
   `FEAT-082` refinement.
 
 ## Recommended Order
-1. **Unblock `j8rsxy`/`xp-farmer`** — commit/stash their `~/standards` changes,
-   then a clean `standards-sync --apply-all` so their ORT perf deltas ship.
-2. **`jasper` VPN check** — confirm the archive SSH path works under its VPN
-   profile (`STD-028`); then it syncs like the rest.
-3. **`FEAT-082` refinement** — refine the boards surface, unblock §2/§3 (`H-023`).
-4. **Owner gates** — pass `SCOPE-020` then `DECISION-019` (`H-025`).
+1. **`FEAT-082` refinement** — refine the boards surface, unblock §2/§3 (`H-023`).
+2. **Owner gates** — pass `SCOPE-020` then `DECISION-019` (`H-025`).
+3. **Optional data-quality** — fix the `j8rsxy` ORT data dir and the
+   `panda-express` vanilla store so their session history collects too.
 
 ## Best Next Step
-- Clear the two dirty `~/standards` checkouts (`j8rsxy`, `xp-farmer`), then rerun
-  the fleet sync so every ORT machine ships perf deltas. The product work is
-  otherwise waiting on owner gates/refinement.
+- The perf telemetry program is complete and syncing fleet-wide. The remaining
+  product work is owner-gated: refine `FEAT-082` (§2/§3) or pass the
+  `SCOPE-020` -> `DECISION-019` decision-layer gate.
 
 ## Completed
-- 2026-12-11: `STD-199` perf ingest/rollup validated on the real archive
-  (`perf_samples=12`, `perf_ingest=3`, `perf_rollups=11`, report written); card
+- 2026-12-11: Green fleet pass (8 pass / 3 skip / 0 blocker); `STD-199` perf now
+  ingests `j8rsxy`/`matrillobase1`/`webapps` (73 samples, 35 rollups) and the
+  access-only archive-host deploy is automated (standards PR #40).
+- 2026-12-11: `STD-199` perf ingest/rollup validated on the real archive; card
   `done`; `H-026` archived.
 - 2026-12-11: `STD-199` implemented (PR #39) + field-allowlist hardening
   (`979077a`).
