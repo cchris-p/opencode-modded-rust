@@ -98,3 +98,10 @@ Root cause:
 ## PR
 
 - https://github.com/cchris-p/opencode-modded-rust/pull/260 (`development` base)
+
+## Completion
+
+- Merged into `development` via PR #260 (merge commit `5272492`, 2026-12-12).
+- Branch `bug/BUG-099-continue-session-model` deleted locally and remotely.
+- QA runs on the merged `development` build; card stays in `qa` until a QA pass
+  is recorded or the owner marks it done.
