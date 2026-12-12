@@ -93,6 +93,11 @@ const OLLAMA_DEFAULT_MODEL_ID: &str = "qwen3:30b";
 const OLLAMA_DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434/v1";
 const OLLAMA_PLACEHOLDER_API_KEY: &str = "ollama";
 
+const SAIL_PROVIDER_ID: &str = "sail";
+const SAIL_PROVIDER_NAME: &str = "Sail Research";
+const SAIL_DEFAULT_BASE_URL: &str = "https://api.sailresearch.com/v1";
+const SAIL_ENV_KEYS: &[&str] = &["SAIL_RESEARCH_API_KEY", "SAIL_API_KEY"];
+
 fn normalize_ollama_base_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -204,6 +209,188 @@ fn ensure_ollama_provider(data: &mut ModelsData) {
     apply_ollama_resolution(provider, &resolution);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn sail_model_info(
+    id: &str,
+    name: &str,
+    context: u64,
+    output: u64,
+    input_modalities: &[&str],
+    reasoning: bool,
+    cost_input: f64,
+    cost_output: f64,
+) -> ModelInfo {
+    let attachment = input_modalities
+        .iter()
+        .any(|modality| *modality == "image" || *modality == "video");
+    ModelInfo {
+        id: id.to_string(),
+        name: name.to_string(),
+        family: None,
+        release_date: None,
+        attachment,
+        reasoning,
+        temperature: true,
+        tool_call: true,
+        interleaved: Some(ModelInterleaved::Bool(false)),
+        cost: Some(ModelCost {
+            input: cost_input,
+            output: cost_output,
+            cache_read: None,
+            cache_write: None,
+            context_over_200k: None,
+        }),
+        limit: ModelLimit {
+            context,
+            input: None,
+            output,
+        },
+        modalities: Some(ModelModalities {
+            input: input_modalities
+                .iter()
+                .map(|modality| modality.to_string())
+                .collect(),
+            output: vec!["text".to_string()],
+        }),
+        experimental: None,
+        status: Some("active".to_string()),
+        options: HashMap::new(),
+        headers: None,
+        provider: Some(ModelProvider {
+            npm: Some("@ai-sdk/openai-compatible".to_string()),
+            api: Some(SAIL_DEFAULT_BASE_URL.to_string()),
+        }),
+        variants: None,
+    }
+}
+
+/// Model catalog for Sail Research, taken from the live
+/// `GET https://api.sailresearch.com/v1/models` listing (context/output limits
+/// and pricing per tier) so every model carries non-zero limits.
+fn sail_models() -> Vec<ModelInfo> {
+    vec![
+        sail_model_info(
+            "moonshotai/Kimi-K3",
+            "Kimi K3",
+            1_048_576,
+            1_048_576,
+            &["text", "image", "video"],
+            true,
+            1.2,
+            8.0,
+        ),
+        sail_model_info(
+            "moonshotai/Kimi-K3.1-Pro",
+            "Kimi K3.1 Pro",
+            1_048_576,
+            1_048_576,
+            &["text", "image", "video"],
+            true,
+            1.2,
+            8.0,
+        ),
+        sail_model_info(
+            "zai-org/GLM-5.3",
+            "GLM-5.3",
+            1_048_576,
+            1_048_576,
+            &["text"],
+            true,
+            0.5,
+            2.5,
+        ),
+        sail_model_info(
+            "zai-org/GLM-5.3-Flash",
+            "GLM-5.3 Flash",
+            1_048_576,
+            131_072,
+            &["text", "image"],
+            true,
+            0.08,
+            0.5,
+        ),
+        sail_model_info(
+            "deepseek-ai/DeepSeek-V4-Flash-0731",
+            "DeepSeek V4 Flash 0731",
+            1_048_576,
+            1_048_576,
+            &["text"],
+            true,
+            0.07,
+            0.14,
+        ),
+        sail_model_info(
+            "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "DeepSeek V4.1 Flash 1017",
+            1_048_576,
+            384_000,
+            &["text", "image"],
+            true,
+            0.07,
+            0.22,
+        ),
+        sail_model_info(
+            "google/gemma-4-31B-it",
+            "Gemma 4 31B IT",
+            256_000,
+            16_384,
+            &["text", "image"],
+            false,
+            0.12,
+            0.6,
+        ),
+        sail_model_info(
+            "nvidia/Gemma-4-31B-IT-NVFP4",
+            "Gemma 4 31B IT NVFP4",
+            262_144,
+            16_384,
+            &["text", "image"],
+            false,
+            0.11,
+            0.32,
+        ),
+        sail_model_info(
+            "Qwen/Qwen3.6-35B-A3B",
+            "Qwen3.6 35B A3B",
+            262_144,
+            262_144,
+            &["text", "image"],
+            true,
+            0.05,
+            0.4,
+        ),
+        sail_model_info(
+            "thinkingmachines/Inkling-2-Mini",
+            "Inkling 2 Mini",
+            1_048_576,
+            65_536,
+            &["text", "image"],
+            true,
+            0.07,
+            0.24,
+        ),
+    ]
+}
+
+fn sail_models_provider() -> ModelsProviderInfo {
+    ModelsProviderInfo {
+        api: Some(SAIL_DEFAULT_BASE_URL.to_string()),
+        name: SAIL_PROVIDER_NAME.to_string(),
+        env: SAIL_ENV_KEYS.iter().map(|key| key.to_string()).collect(),
+        id: SAIL_PROVIDER_ID.to_string(),
+        npm: Some("@ai-sdk/openai-compatible".to_string()),
+        models: sail_models()
+            .into_iter()
+            .map(|model| (model.id.clone(), model))
+            .collect(),
+    }
+}
+
+fn ensure_sail_provider(data: &mut ModelsData) {
+    data.entry(SAIL_PROVIDER_ID.to_string())
+        .or_insert_with(sail_models_provider);
+}
+
 fn bundled_v1_models_data() -> ModelsData {
     fn model(
         id: &str,
@@ -310,6 +497,14 @@ fn bundled_v1_models_data() -> ModelsData {
                 "@ai-sdk/openai-compatible",
                 OLLAMA_DEFAULT_BASE_URL,
             )],
+        ),
+        provider(
+            SAIL_PROVIDER_ID,
+            SAIL_PROVIDER_NAME,
+            SAIL_ENV_KEYS,
+            "@ai-sdk/openai-compatible",
+            SAIL_DEFAULT_BASE_URL,
+            sail_models(),
         ),
         provider(
             "openai",
@@ -2885,6 +3080,14 @@ fn create_concrete_provider(
                 ollama_api_key(provider),
             )))
         }
+        "sail" => {
+            let api_key = provider_secret(provider, SAIL_ENV_KEYS)?;
+            let base_url =
+                provider_base_url(provider).unwrap_or_else(|| SAIL_DEFAULT_BASE_URL.to_string());
+            Some(Arc::new(OpenAIProvider::openai_compatible(
+                base_url, api_key,
+            )))
+        }
         "anthropic" => {
             let api_key = provider_secret(provider, &["ANTHROPIC_API_KEY"])?;
             Some(Arc::new(AnthropicProvider::new(api_key)))
@@ -3214,20 +3417,27 @@ fn load_models_dev_cache() -> ModelsData {
         .join("models.json");
 
     let Ok(raw) = fs::read_to_string(cache_path) else {
-        return bundled_v1_models_data();
+        let mut data = bundled_v1_models_data();
+        ensure_sail_provider(&mut data);
+        return data;
     };
 
     if let Ok(mut parsed) = serde_json::from_str::<ModelsData>(&raw) {
         ensure_ollama_provider(&mut parsed);
+        ensure_sail_provider(&mut parsed);
         return parsed;
     }
 
     // Fallback: tolerate per-provider schema drift instead of dropping everything.
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return bundled_v1_models_data();
+        let mut data = bundled_v1_models_data();
+        ensure_sail_provider(&mut data);
+        return data;
     };
     let Some(map) = value.as_object() else {
-        return bundled_v1_models_data();
+        let mut data = bundled_v1_models_data();
+        ensure_sail_provider(&mut data);
+        return data;
     };
 
     let mut data = HashMap::new();
@@ -3250,9 +3460,12 @@ fn load_models_dev_cache() -> ModelsData {
     }
 
     if data.is_empty() {
-        bundled_v1_models_data()
+        let mut data = bundled_v1_models_data();
+        ensure_sail_provider(&mut data);
+        data
     } else {
         ensure_ollama_provider(&mut data);
+        ensure_sail_provider(&mut data);
         data
     }
 }
@@ -3274,6 +3487,7 @@ fn register_fallback_env_providers(registry: &mut ProviderRegistry, models_dev: 
         ("mistral", vec!["MISTRAL_API_KEY"]),
         ("groq", vec!["GROQ_API_KEY"]),
         ("deepseek", vec!["DEEPSEEK_API_KEY"]),
+        ("sail", vec!["SAIL_RESEARCH_API_KEY", "SAIL_API_KEY"]),
         ("xai", vec!["XAI_API_KEY"]),
         ("cerebras", vec!["CEREBRAS_API_KEY"]),
         ("cohere", vec!["COHERE_API_KEY"]),
@@ -3639,12 +3853,13 @@ mod tests {
     fn bundled_v1_catalog_includes_ollama_local_path() {
         let data = bundled_v1_models_data();
 
-        assert_eq!(data.len(), 5);
+        assert_eq!(data.len(), 6);
         assert!(data.contains_key("ollama"));
         assert!(data.contains_key("openai"));
         assert!(data.contains_key("anthropic"));
         assert!(data.contains_key("deepseek"));
         assert!(data.contains_key("openrouter"));
+        assert!(data.contains_key("sail"));
 
         assert!(data["ollama"].models.contains_key(OLLAMA_DEFAULT_MODEL_ID));
         assert!(data["openai"].models.contains_key("gpt-5.3-codex"));
@@ -3653,6 +3868,7 @@ mod tests {
         assert!(data["anthropic"].models.contains_key("claude-sonnet-5"));
         assert!(data["deepseek"].models.contains_key("deepseek-v4-pro"));
         assert!(data["deepseek"].models.contains_key("deepseek-flash"));
+        assert!(data["sail"].models.contains_key("zai-org/GLM-5.3"));
         assert!(data["openrouter"]
             .models
             .contains_key("anthropic/claude-sonnet-5"));
@@ -3722,6 +3938,77 @@ mod tests {
         assert!(fixture_flash.capabilities.reasoning);
         assert!(fixture_flash.capabilities.toolcall);
         assert!(fixture_flash.capabilities.input.image);
+    }
+
+    #[test]
+    fn sail_bundled_models_have_nonzero_limits_and_expected_ids() {
+        let data = bundled_v1_models_data();
+        let sail = data.get("sail").expect("sail catalog exists");
+
+        assert_eq!(sail.name, "Sail Research");
+        assert_eq!(sail.api.as_deref(), Some(SAIL_DEFAULT_BASE_URL));
+        assert_eq!(sail.env, vec!["SAIL_RESEARCH_API_KEY", "SAIL_API_KEY"]);
+
+        let expected = [
+            "moonshotai/Kimi-K3",
+            "moonshotai/Kimi-K3.1-Pro",
+            "zai-org/GLM-5.3",
+            "zai-org/GLM-5.3-Flash",
+            "deepseek-ai/DeepSeek-V4-Flash-0731",
+            "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "google/gemma-4-31B-it",
+            "nvidia/Gemma-4-31B-IT-NVFP4",
+            "Qwen/Qwen3.6-35B-A3B",
+            "thinkingmachines/Inkling-2-Mini",
+        ];
+        assert_eq!(sail.models.len(), expected.len());
+
+        for id in expected {
+            let model = sail
+                .models
+                .get(id)
+                .unwrap_or_else(|| panic!("{id} is listed"));
+            assert!(model.limit.context > 0, "{id} context is non-zero");
+            assert!(model.limit.output > 0, "{id} output is non-zero");
+            assert!(model.tool_call, "{id} supports tools");
+
+            let runtime = from_models_dev_model(sail, model);
+            assert!(runtime.limit.context > 0, "{id} runtime context");
+            assert!(runtime.limit.output > 0, "{id} runtime output");
+            assert_eq!(runtime.api.id, id);
+        }
+    }
+
+    #[test]
+    fn sail_registers_from_env_key_only() {
+        std::env::remove_var("SAIL_API_KEY");
+        std::env::set_var("SAIL_RESEARCH_API_KEY", "test-sail-key");
+        let registry = create_registry_from_env();
+        std::env::remove_var("SAIL_RESEARCH_API_KEY");
+
+        let provider = registry
+            .get_provider("sail")
+            .expect("sail registers from env key alone");
+        assert_eq!(provider.id(), "sail");
+        assert!(provider
+            .models()
+            .iter()
+            .any(|model| model.id == "zai-org/GLM-5.3"));
+    }
+
+    #[test]
+    fn sail_provider_is_created_from_state_key() {
+        let data = bundled_v1_models_data();
+        let mut state = from_models_dev_provider(data.get("sail").expect("sail catalog exists"));
+        state.key = Some("test-key".to_string());
+
+        let provider = create_concrete_provider("sail", &state).expect("provider should exist");
+        let provider = wrap_provider_for_state(&state, provider);
+        assert_eq!(provider.id(), "sail");
+        assert!(provider
+            .models()
+            .iter()
+            .any(|model| model.id == "zai-org/GLM-5.3"));
     }
 
     #[test]

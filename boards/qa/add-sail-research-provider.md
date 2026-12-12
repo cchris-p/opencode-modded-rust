@@ -5,8 +5,9 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "invariants/providers.md"
-status: "todo"
+status: "qa"
 created: "2026-12-11"
+updated: "2026-12-12"
 ---
 
 # Add Sail Research as a first-class ORT provider
@@ -156,3 +157,81 @@ Record the commit/PR and live output in this card (never the key).
 - `SAIL_API_KEY` is the Sail SDK's canonical name; accept it as a fallback but keep
   `SAIL_RESEARCH_API_KEY` first.
 - If the checkout is behind, fetch `origin/development` first.
+
+## Dev Notes (2026-12-12)
+
+- Branch: `feat/FEAT-094-sail-provider` (from `development`), commit `9a3ba26`.
+- The task brief referred to this card as `FEAT-093`; the repo's actual Sail
+  provider card is `FEAT-094` (`FEAT-093` is a different, already-QA feature). This
+  work is tracked on `FEAT-094`; `QA-004` already depends on `FEAT-094`.
+- Limits source: the live `GET https://api.sailresearch.com/v1/models` for the
+  fleet key now returns `context_length`, `max_completion_tokens`,
+  `input_modalities`, `supports_tools`, `service_tiers`, and per-tier pricing
+  (the 2026-12-11 evidence note above that the listing has "no limits" is out of
+  date). All ten models were registered with the returned non-zero limits; no
+  values were guessed. Pricing uses the `balanced` tier (Qwen is flex-only, so its
+  `flex` prices are used).
+- Registered ids and limits (context / max output tokens):
+  - `moonshotai/Kimi-K3` 1048576 / 1048576
+  - `moonshotai/Kimi-K3.1-Pro` 1048576 / 1048576
+  - `zai-org/GLM-5.3` 1048576 / 1048576
+  - `zai-org/GLM-5.3-Flash` 1048576 / 131072
+  - `deepseek-ai/DeepSeek-V4-Flash-0731` 1048576 / 1048576
+  - `deepseek-ai/DeepSeek-V4.1-Flash-1017` 1048576 / 384000
+  - `google/gemma-4-31B-it` 256000 / 16384
+  - `nvidia/Gemma-4-31B-IT-NVFP4` 262144 / 16384
+  - `Qwen/Qwen3.6-35B-A3B` 262144 / 262144 (flex tier only)
+  - `thinkingmachines/Inkling-2-Mini` 1048576 / 65536
+- Implementation: constants + `sail_model_info()` / `sail_models()` /
+  `sail_models_provider()` / `ensure_sail_provider()` in
+  `crates/opencode-provider/src/bootstrap.rs`; `sail` arm in
+  `create_concrete_provider()`; `ensure_sail_provider()` on every
+  `load_models_dev_cache()` return path and Sail in `bundled_v1_models_data()`;
+  `sail` in `register_fallback_env_providers()`, `is_v1_catalog_provider`,
+  `V1_PROVIDER_IDS`, `AUTH_ENV_PROVIDERS`, `provider_auth_status_from_runtime`,
+  `effective_provider_setup`, both `unavailable_provider_hint` maps, and the three
+  CLI env/credential help lists. Docs section added to `docs/provider-setup.md`.
+- Tests added: bundled Sail catalog (ids + non-zero context/output, runtime
+  conversion), env-only registration, `create_concrete_provider` from a state key,
+  `is_v1_catalog_provider("sail")`, auth source names `SAIL_RESEARCH_API_KEY`,
+  missing-key hint names `SAIL_RESEARCH_API_KEY`/`SAIL_API_KEY`, and Sail present in
+  the effective provider setup auth surface.
+
+### Verification commands and results
+
+`cargo fmt --all` clean; `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo clippy` passed
+(pre-existing warnings only; the new helper has an explicit
+`#[allow(clippy::too_many_arguments)]`).
+
+The literal `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test ...` command cannot link the
+test binaries (undefined `project_context_*` symbols) because skipping the native
+build leaves no `libparser_core.a`. Tests were run against the pinned cached native
+bundle instead:
+
+```sh
+SCOPEMUX_PREBUILT_DIR="$HOME/.cache/opencode-modded-rust/native/linux-x86_64-2a642c10534f" \
+  cargo test -p opencode-provider -p opencode-server -p opencode-tui -p opencode-cli
+```
+
+Result: all green (provider 165 unit + integration suites, server 92,
+TUI 300, CLI 41; 0 failed).
+
+Live checks (key sourced from `~/.config/opencode/.env`, never printed):
+
+```sh
+./target/debug/opencode-modded-rust auth list
+# -> sail   SAIL_RESEARCH_API_KEY   set
+
+./target/debug/opencode-modded-rust models
+# -> Provider: Sail Research (sail) ; models listed with Context/Output
+
+./target/debug/opencode-modded-rust run -m sail/zai-org/GLM-5.3 "Reply with exactly: OK"
+# -> OK
+
+./target/debug/opencode-modded-rust run -m sail/zai-org/GLM-5.3 "List the files in this workspace"
+# -> tool executed and listed the workspace tree; run terminated
+```
+
+Note: the live runs also print a pre-existing "Ollama endpoint connection failed"
+probe warning because `OLLAMA_REMOTE_HOST` points at an unreachable host in this
+environment. It is unrelated to Sail and does not affect the Sail response.

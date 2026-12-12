@@ -60,6 +60,39 @@ opencode-modded-rust debug ollama
 opencode-modded-rust debug ollama --probe
 ```
 
+## Sail Research
+
+Sail Research is a first-class OpenAI-compatible provider with id `sail`. The
+`models.dev` catalog has no Sail entry, so the product injects it at startup the
+same way it injects Ollama: the provider and its model catalog are merged into
+the loaded catalog on every `load_models_dev_cache()` path and into the bundled
+fallback catalog.
+
+- Base URL: `https://api.sailresearch.com/v1` (Chat Completions, Bearer auth).
+- Credentials: `SAIL_RESEARCH_API_KEY` (preferred) or `SAIL_API_KEY`. An env-only
+  key registers the provider; no config file is required. The key is read from
+  the environment and is never written to logs or the model catalog.
+- Model catalog: taken from the live `GET /v1/models` listing for the account so
+  every registered model carries a non-zero context window and output limit.
+  Documented ids include `zai-org/GLM-5.3`, `zai-org/GLM-5.3-Flash`,
+  `moonshotai/Kimi-K3`, `moonshotai/Kimi-K3.1-Pro`,
+  `deepseek-ai/DeepSeek-V4.1-Flash-1017`,
+  `deepseek-ai/DeepSeek-V4-Flash-0731`, `google/gemma-4-31B-it`,
+  `nvidia/Gemma-4-31B-IT-NVFP4`, `thinkingmachines/Inkling-2-Mini`, and the
+  flex-tier-only `Qwen/Qwen3.6-35B-A3B`.
+
+Select a Sail model by id, for example:
+
+```sh
+set -a; . ~/.config/opencode/.env; set +a
+opencode-modded-rust auth list          # sail  SAIL_RESEARCH_API_KEY  set
+opencode-modded-rust run -m sail/zai-org/GLM-5.3 "Reply with exactly: OK"
+```
+
+`Settings > Provider` also lists `sail`; the model id keeps its `owner/name`
+form after the provider prefix. Sail is not the product default and does not
+change `opencode-go/deepseek-v4.1-flash`.
+
 ## OpenAI / Codex authentication
 
 Selecting the `openai` provider and pressing `l` opens an auth-method chooser when the plugin reports more than one method. The Rust product mirrors vanilla OpenCode's OpenAI/Codex auth surface:

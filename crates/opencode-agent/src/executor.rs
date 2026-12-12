@@ -788,6 +788,7 @@ fn unavailable_provider_hint(provider_id: &str) -> String {
         "anthropic" => &["ANTHROPIC_API_KEY"],
         "openai" => &["OPENAI_API_KEY"],
         "deepseek" => &["DEEPSEEK_API_KEY"],
+        "sail" => &["SAIL_RESEARCH_API_KEY", "SAIL_API_KEY"],
         "openrouter" => &["OPENROUTER_API_KEY"],
         "ollama" => &["OLLAMA_HOST"],
         _ => &[],
@@ -829,6 +830,14 @@ mod tests {
             Arc::new(ProviderRegistry::new()),
             Arc::new(ToolRegistry::new()),
         )
+    }
+
+    #[test]
+    fn unavailable_sail_provider_hint_names_research_env_key() {
+        let hint = unavailable_provider_hint("sail");
+
+        assert!(hint.contains("SAIL_RESEARCH_API_KEY"));
+        assert!(hint.contains("SAIL_API_KEY"));
     }
 
     #[tokio::test]

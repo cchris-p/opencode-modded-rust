@@ -28,6 +28,7 @@ const V1_PROVIDER_IDS: &[&str] = &[
     "deepseek",
     "openrouter",
     "novita-ai",
+    "sail",
 ];
 
 pub struct SettingsView {
