@@ -155,4 +155,4 @@ and `SIGKILL` the `serve` process, then `pgrep -af plugin-host.ts` on mb1).
 
 ## PR / Merge
 
-- PR: https://github.com/cchris-p/opencode-modded-rust/pull/265
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/265- Merge commit: `ff09c74` (PR #265, merged into `development`).
