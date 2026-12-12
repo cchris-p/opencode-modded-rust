@@ -32,13 +32,17 @@ All active machines passed; skips are `webappssub1`/`webappssub2` (disabled) and
 (`cavehouse already current`) and maintenance indexed 12 snapshots, rolled up
 perf, and pruned 2 raw snapshots.
 
-Data-quality follow-ups (per-harness `invalid`, not sync blockers):
-- **`j8rsxy`** — ORT session store at
-  `~/Library/Application Support/opencode-ort/opencode.db` is unreadable
-  ("unable to open database file"); its **perf shipped** (49 samples) but ORT
-  session history is not being collected. Investigate the Mac's ORT data dir.
-- **`panda-express`** — the vanilla store at the standard path is a mismatched
-  store (missing `session`/`message`/`part`); reported invalid, ORT unchanged.
+Data-quality follow-ups — **resolved 2026-12-12** (standards PR #41):
+- **`j8rsxy`** — the ORT store was valid; a live WAL checkpoint made the
+  read-only inspection flap. `validate_source_schema` now retries. ORT session
+  history collects again (65 sessions ingested) and its perf keeps shipping.
+  Note: `j8rsxy`'s `~/standards` has two uncommitted files (`.env.example`,
+  `docs/ai-provider-keys.md`), so it cannot pull #41 yet; its current code still
+  ships ORT/perf. Owner should reconcile those edits.
+- **`panda-express`** — the vanilla-path DB is a newer OpenCode **V2** schema
+  (`session_v2`/`session_message`/`session_part`). The collector now reports it
+  as `unsupported` (skipped) instead of `invalid`; ORT is unchanged. Archiving V2
+  sessions would need a separate schema adapter.
 
 ## Needs Human Intervention
 - **`SCOPE-020` -> `DECISION-019`** — owner ScopeMux live-usage/QA gate, then
@@ -54,8 +58,8 @@ Data-quality follow-ups (per-harness `invalid`, not sync blockers):
 ## Recommended Order
 1. **`FEAT-082` refinement** — refine the boards surface, unblock §2/§3 (`H-023`).
 2. **Owner gates** — pass `SCOPE-020` then `DECISION-019` (`H-025`).
-3. **Optional data-quality** — fix the `j8rsxy` ORT data dir and the
-   `panda-express` vanilla store so their session history collects too.
+3. **Optional** — a V2 OpenCode schema adapter so `panda-express`'s newer store
+   archives too (currently reported `unsupported` and skipped).
 
 ## Best Next Step
 - The perf telemetry program is complete and syncing fleet-wide. The remaining
@@ -63,6 +67,9 @@ Data-quality follow-ups (per-harness `invalid`, not sync blockers):
   `SCOPE-020` -> `DECISION-019` decision-layer gate.
 
 ## Completed
+- 2026-12-12: Fixed the `j8rsxy`/`panda-express` per-harness `invalid` results
+  (standards PR #41): j8rsxy ORT store retried and now collects (65 sessions
+  ingested); panda V2 schema reported `unsupported` instead of `invalid`.
 - 2026-12-11: Green fleet pass (8 pass / 3 skip / 0 blocker); `STD-199` perf now
   ingests `j8rsxy`/`matrillobase1`/`webapps` (73 samples, 35 rollups) and the
   access-only archive-host deploy is automated (standards PR #40).
