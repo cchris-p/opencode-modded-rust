@@ -2109,6 +2109,7 @@ async fn run_chat_session(
         eprintln!("  - GROQ_API_KEY");
         eprintln!("  - XAI_API_KEY");
         eprintln!("  - DEEPSEEK_API_KEY");
+        eprintln!("  - SAIL_RESEARCH_API_KEY");
         eprintln!("  - COHERE_API_KEY");
         eprintln!("  - TOGETHER_API_KEY");
         eprintln!("  - PERPLEXITY_API_KEY");
@@ -4607,6 +4608,7 @@ async fn list_models(
         println!("  - GROQ_API_KEY");
         println!("  - XAI_API_KEY");
         println!("  - DEEPSEEK_API_KEY");
+        println!("  - SAIL_RESEARCH_API_KEY");
         println!("  - COHERE_API_KEY");
         println!("  - TOGETHER_API_KEY");
         println!("  - PERPLEXITY_API_KEY");
@@ -5225,6 +5227,7 @@ async fn show_config() -> anyhow::Result<()> {
         "GROQ_API_KEY",
         "XAI_API_KEY",
         "DEEPSEEK_API_KEY",
+        "SAIL_RESEARCH_API_KEY",
         "COHERE_API_KEY",
         "TOGETHER_API_KEY",
         "PERPLEXITY_API_KEY",
@@ -5258,6 +5261,7 @@ const AUTH_ENV_PROVIDERS: &[(&str, &str)] = &[
     ("groq", "GROQ_API_KEY"),
     ("xai", "XAI_API_KEY"),
     ("deepseek", "DEEPSEEK_API_KEY"),
+    ("sail", "SAIL_RESEARCH_API_KEY"),
     ("novita-ai", "NOVITA_API_KEY"),
     ("cohere", "COHERE_API_KEY"),
     ("together", "TOGETHER_API_KEY"),

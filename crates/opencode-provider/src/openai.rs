@@ -1162,6 +1162,19 @@ impl Provider for OpenAIProvider {
 fn openai_reasoning_effort(model_id: &str, variant: Option<&str>) -> Option<&'static str> {
     let variant = variant?.trim().to_ascii_lowercase();
     let model = model_id.to_ascii_lowercase();
+
+    // DeepSeek's OpenAI-compatible endpoint (including the OpenCode gateways)
+    // advertises effort `low`/`high`/`max`; pass those through instead of
+    // gating on the OpenAI o-series/gpt-5 model ids.
+    if model.contains("deepseek") {
+        return match variant.as_str() {
+            "low" => Some("low"),
+            "high" => Some("high"),
+            "max" | "xhigh" => Some("max"),
+            _ => None,
+        };
+    }
+
     let supports_effort = model.starts_with("o1")
         || model.starts_with("o3")
         || model.starts_with("o4")
@@ -1200,6 +1213,28 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deepseek_reasoning_effort_passes_through() {
+        assert_eq!(
+            openai_reasoning_effort("deepseek-v4.1-flash", Some("low")),
+            Some("low")
+        );
+        assert_eq!(
+            openai_reasoning_effort("deepseek-v4.1-flash", Some("high")),
+            Some("high")
+        );
+        assert_eq!(
+            openai_reasoning_effort("deepseek-v4.1-flash", Some("max")),
+            Some("max")
+        );
+        // `medium` is not a DeepSeek effort and must not be sent.
+        assert_eq!(
+            openai_reasoning_effort("deepseek-v4.1-flash", Some("medium")),
+            None
+        );
+        assert_eq!(openai_reasoning_effort("deepseek-v4.1-flash", None), None);
+    }
     use crate::custom_fetch::{
         register_custom_fetch_proxy, unregister_custom_fetch_proxy, CustomFetchProxy,
         CustomFetchRequest, CustomFetchResponse, CustomFetchStreamResponse,

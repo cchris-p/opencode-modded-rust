@@ -199,3 +199,12 @@ Verification:
 
 Remaining: owner QA of the release→deploy path on the next real `main` release (watch the
 first automatic run), then close.
+
+## v0.1.14 evidence (2026-12-11)
+
+- `standards-deploy-ort-poll` picked up `v0.1.14` on its own cron tick (no manual run) and drove the
+  release→deploy path canary-first: all active machines `ok`/`verified` at `d67c27d` (jasper,
+  webapps, matrillobase1, matrillosub1/2, j8rsxy, xp-farmer, panda-express); webappssub1/2 skipped
+  `disabled`, moldavite skipped `pending`.
+- This is the first automatic run the card's remainder was waiting to observe. Report:
+  `~/.local/share/ort/deploy-reports/standards-deploy-ort-20261211T211503Z.tsv`.

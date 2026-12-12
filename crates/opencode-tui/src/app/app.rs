@@ -672,6 +672,12 @@ impl App {
                         self.clear_selection();
                         return Ok(());
                     }
+                    // The `@` mention popup owns Esc while it is visible, so it
+                    // dismisses instead of arming a session interrupt.
+                    if self.prompt.autocomplete_visible() {
+                        self.prompt.autocomplete_dismiss();
+                        return Ok(());
+                    }
                 }
 
                 // FEAT-048: promote a running foreground subagent to the
@@ -906,7 +912,9 @@ impl App {
                 match route {
                     Route::Home | Route::Session { .. } => {
                         if key.code == KeyCode::Enter && key.modifiers.is_empty() {
-                            self.submit_prompt()?;
+                            if !self.prompt.autocomplete_accept() {
+                                self.submit_prompt()?;
+                            }
                         } else if prompt_should_handle_key(*key) {
                             self.prompt.handle_key(*key);
                         }
@@ -1041,7 +1049,7 @@ impl App {
                                     ts.update_cursor(line, col);
                                 }
                             }
-                            self.update_auto_scroll_band(row);
+                            self.update_auto_scroll_band(col, row);
                         }
                     }
                     MouseEventKind::Moved => {
@@ -2611,12 +2619,13 @@ impl App {
         Some(sv.scroll_offset() + usize::from(clamped - area.y))
     }
 
-    /// Recompute the auto-scroll edge band from the held pointer row.
-    fn update_auto_scroll_band(&mut self, row: u16) {
+    /// Recompute the auto-scroll edge band from the held pointer.
+    fn update_auto_scroll_band(&mut self, col: u16, row: u16) {
         let area = self.session_view.as_ref().and_then(|sv| sv.messages_area());
         match area {
             Some(area) if self.transcript_selection.is_some() => {
-                self.auto_scroll.update_pointer(row, area.y, area.height);
+                self.auto_scroll
+                    .update_pointer(col, row, area.x, area.y, area.width, area.height);
             }
             _ => self.auto_scroll.stop(),
         }

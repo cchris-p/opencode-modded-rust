@@ -1366,6 +1366,7 @@ fn unavailable_provider_hint(provider_id: &str) -> String {
         "anthropic" => &["ANTHROPIC_API_KEY"],
         "openai" => &["OPENAI_API_KEY"],
         "deepseek" => &["DEEPSEEK_API_KEY"],
+        "sail" => &["SAIL_RESEARCH_API_KEY", "SAIL_API_KEY"],
         "openrouter" => &["OPENROUTER_API_KEY"],
         "ollama" => &["OLLAMA_HOST"],
         _ => &[],
@@ -1392,6 +1393,15 @@ mod provider_resolution_tests {
         assert!(message.contains("Provider 'deepseek' is not available"));
         assert!(message.contains("model 'deepseek-v4-flash'"));
         assert!(message.contains("DEEPSEEK_API_KEY"));
+    }
+
+    #[test]
+    fn unavailable_sail_provider_message_includes_auth_hint() {
+        let message = unavailable_provider_message("sail", "zai-org/GLM-5.3");
+
+        assert!(message.contains("Provider 'sail' is not available"));
+        assert!(message.contains("model 'zai-org/GLM-5.3'"));
+        assert!(message.contains("SAIL_RESEARCH_API_KEY"));
     }
 }
 
@@ -6005,9 +6015,11 @@ fn synthetic_variant_names(provider_id: &str, model: &ModelsDevInfo) -> Vec<Stri
     let model_id = model.id.to_ascii_lowercase();
 
     // The direct DeepSeek API advertises effort `low`/`high`/`max` (default
-    // `high`) on both current models. DeepSeek models routed through a different
-    // provider keep that provider's policy.
-    if provider == "deepseek" {
+    // `high`) on both current models. The OpenCode gateways forward those
+    // DeepSeek models, so they keep the DeepSeek policy; DeepSeek models routed
+    // through any other provider keep that provider's policy.
+    if provider == "deepseek" || (provider.starts_with("opencode") && model_id.contains("deepseek"))
+    {
         return vec!["low".to_string(), "high".to_string(), "max".to_string()];
     }
 
@@ -6063,7 +6075,14 @@ fn is_v1_catalog_provider(provider_id: &str) -> bool {
     }
     matches!(
         provider_id,
-        "ollama" | "openai" | "opencode-go" | "anthropic" | "deepseek" | "openrouter" | "novita-ai"
+        "ollama"
+            | "openai"
+            | "opencode-go"
+            | "anthropic"
+            | "deepseek"
+            | "openrouter"
+            | "novita-ai"
+            | "sail"
     )
 }
 
@@ -6074,6 +6093,11 @@ mod provider_catalog_tests {
     #[test]
     fn product_default_provider_is_selectable() {
         assert!(is_v1_catalog_provider("opencode-go"));
+    }
+
+    #[test]
+    fn sail_provider_is_selectable() {
+        assert!(is_v1_catalog_provider("sail"));
     }
 
     #[test]
@@ -7352,6 +7376,33 @@ mod model_selection_source_tests {
         assert_eq!(setup.effective_model.as_deref(), Some("openai/gpt-5"));
         assert_eq!(setup.effective_provider.as_deref(), Some("openai"));
         assert_eq!(setup.selection_source, MODEL_SOURCE_PROJECT_CONFIG);
+    }
+
+    #[tokio::test]
+    async fn sail_auth_status_names_research_env_key() {
+        let state = ServerState::new();
+        let config = AppConfig::default();
+
+        std::env::remove_var("SAIL_API_KEY");
+        std::env::set_var("SAIL_RESEARCH_API_KEY", "test-sail-key");
+        let status = provider_auth_status_from_runtime(&state, "sail", &config).await;
+        std::env::remove_var("SAIL_RESEARCH_API_KEY");
+
+        assert!(status.configured);
+        assert_eq!(
+            status.source.as_deref(),
+            Some("environment (SAIL_RESEARCH_API_KEY)")
+        );
+    }
+
+    #[tokio::test]
+    async fn sail_is_in_effective_provider_setup_auth_surface() {
+        let state = ServerState::new();
+        let config = AppConfig::default();
+
+        let setup = effective_provider_setup_with_tui_model(&state, &config, None, None).await;
+
+        assert!(setup.auth.contains_key("sail"));
     }
 }
 
@@ -9327,6 +9378,7 @@ async fn provider_auth_status_from_runtime(
         "opencode-go" => &["OPENCODE_API_KEY"],
         "anthropic" => &["ANTHROPIC_API_KEY"],
         "deepseek" => &["DEEPSEEK_API_KEY"],
+        "sail" => &["SAIL_RESEARCH_API_KEY", "SAIL_API_KEY"],
         "openrouter" => &["OPENROUTER_API_KEY"],
         "novita-ai" => &["NOVITA_API_KEY"],
         _ => &[],
@@ -9483,6 +9535,7 @@ async fn effective_provider_setup_with_tui_model(
         "opencode-go",
         "anthropic",
         "deepseek",
+        "sail",
         "openrouter",
         "novita-ai",
     ] {
@@ -10480,6 +10533,21 @@ mod variant_listing_tests {
     fn deepseek_models_via_other_providers_keep_their_policy() {
         assert_eq!(
             synthetic_variant_names("openrouter", &reasoning_model("deepseek/deepseek-v4-pro")),
+            vec!["low", "medium", "high"]
+        );
+    }
+
+    #[test]
+    fn opencode_gateways_keep_deepseek_efforts() {
+        for provider in ["opencode", "opencode-go"] {
+            assert_eq!(
+                synthetic_variant_names(provider, &reasoning_model("deepseek-v4.1-flash")),
+                vec!["low", "high", "max"]
+            );
+        }
+        // Non-DeepSeek models on the gateway keep the generic set.
+        assert_eq!(
+            synthetic_variant_names("opencode-go", &reasoning_model("gpt-5.5")),
             vec!["low", "medium", "high"]
         );
     }

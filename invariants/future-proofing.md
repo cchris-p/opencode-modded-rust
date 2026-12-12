@@ -120,6 +120,11 @@ A change that fails a test is a core change and requires explicit justification.
   delegated.
 - Absorbed shims and classes MUST be disabled or removed through the profile, not
   through core code.
+- The temporary Qwen tool-reliability shim set MUST stay deletion-ready until it
+  moves into a capability profile: each shim has an owner, trigger, firing
+  counter, kill switch, retirement criterion, and board link. Its only model-id
+  policy is the temporary `qwen*` class predicate; the repetition guard is
+  universal (`FUTURE-PROOFING-019`).
 
 ## Governance
 

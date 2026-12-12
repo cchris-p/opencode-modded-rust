@@ -302,6 +302,28 @@ firings. A zero-firing shim opens a removal card automatically or through the
 review cadence. A shim that cannot be removed without a core change is a design
 defect, not a success.
 
+### Qwen tool-reliability shim set
+
+The first registered set (`FUTURE-PROOFING-019`) compensates for weak local Qwen
+tool-calling. Activation is the temporary `qwen*` model-class predicate on the
+resolved model id (`crates/opencode-tool/src/shims.rs`); schema-flatten and
+tool-call-repair are gated on it, while the repetition guard is universal. Kill
+switches are environment variables (default enabled; `0`/`false`/`off`/`no`
+disables), and firing counters are process-lifetime counters readable through
+`opencode_tool::shims::firing_count`.
+
+| Name | Owner | Trigger | Kill switch | Retirement | Board |
+|---|---|---|---|---|---|
+| `skill-schema-flatten` | `opencode-tool` | `qwen*`; each tool-definition build strips top-level `anyOf`/`oneOf`/`allOf` | `OPENCODE_SHIM_SKILL_SCHEMA_FLATTEN=0` | Qwen class stops emitting top-level-union tool args | `BUG-095` |
+| `tool-call-repair` | `opencode-tool` | `qwen*`; `skill` call with empty/missing name | `OPENCODE_SHIM_TOOL_CALL_REPAIR=0` | Qwen class supplies a skill name on the first call | `BUG-095` |
+| `repetition-guard` | `opencode-session` | universal; 3 identical `(tool, canonical input)` calls in a row | `OPENCODE_SHIM_REPETITION_GUARD=0` | No supported model repeats a call to the threshold | `BUG-096` |
+
+Cost per firing is one schema scan per provider request, one skill discovery per
+repaired call, and one canonical JSON string per executed call, respectively.
+These shims move to capability-profile data when `FUTURE-PROOFING-003` lands
+(`FUTURE-PROOFING-015` precedent); the `qwen*` predicate is the only temporary
+model-id policy and has no non-Qwen rule.
+
 ## Policy versioning and change management
 
 Policy versions are separate from the binary version:

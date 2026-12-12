@@ -201,6 +201,48 @@ struct ResolvedSkillInput {
     prompt: Option<String>,
 }
 
+/// Shared list-and-example text for the empty/missing-name case.
+fn available_skills_list(skills: &[SkillInfo]) -> (String, String) {
+    let mut names: Vec<&str> = skills.iter().map(|skill| skill.name.as_str()).collect();
+    names.sort_unstable();
+
+    let available = if names.is_empty() {
+        "(none discovered in this workspace)".to_string()
+    } else {
+        names.join(", ")
+    };
+    let example = names.first().copied().unwrap_or("<skill>").to_string();
+    (available, example)
+}
+
+/// Actionable response for an empty or missing skill name.
+///
+/// A bare `skill {}` call must not dead-end on a static error: the model needs
+/// the discovered skill names and the exact call shape so it can self-correct
+/// (BUG-095). The discovery list is the same source used for the error on an
+/// unknown name.
+fn available_skills_response(skills: &[SkillInfo]) -> ToolResult {
+    let (available, example) = available_skills_list(skills);
+    let output = format!(
+        "No skill name was provided.\n\nAvailable skills: {available}\n\nCall the skill tool with a name, for example:\n{{\"name\":\"{example}\"}}\n"
+    );
+
+    ToolResult {
+        title: "Available skills".to_string(),
+        output,
+        metadata: HashMap::new(),
+        truncated: false,
+    }
+}
+
+/// Actionable error used when the repair shim is inactive for a non-Qwen model.
+fn available_skills_error(skills: &[SkillInfo]) -> ToolError {
+    let (available, example) = available_skills_list(skills);
+    ToolError::InvalidArguments(format!(
+        "Missing required field: provide a skill `name`. Available skills: {available}. Call the skill tool for example: {{\"name\":\"{example}\"}}"
+    ))
+}
+
 fn parse_frontmatter_value(frontmatter: &str, key: &str) -> Option<String> {
     for line in frontmatter.lines() {
         let trimmed = line.trim();
@@ -350,10 +392,7 @@ impl Tool for SkillTool {
                     "description": "Additional prompt/instructions for the skill"
                 }
             },
-            "anyOf": [
-                {"required": ["skill_name"]},
-                {"required": ["name"]}
-            ]
+            "required": ["name"]
         })
     }
 
@@ -364,9 +403,32 @@ impl Tool for SkillTool {
     ) -> Result<ToolResult, ToolError> {
         let raw_input: SkillInput =
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArguments(e.to_string()))?;
-        let input = resolve_skill_name(raw_input)?;
 
         let skills = discover_skills(Path::new(&ctx.directory));
+
+        // An empty/missing name used to produce a static error that a weak model
+        // could not recover from, so it repeated the same empty call. List the
+        // available skills and the expected call shape instead.
+        if raw_input
+            .name
+            .as_deref()
+            .or(raw_input.skill_name.as_deref())
+            .map(|value| value.trim().is_empty())
+            .unwrap_or(true)
+        {
+            let repair_enabled = ctx
+                .extra
+                .get(crate::shims::TOOL_CALL_REPAIR_CONTEXT_KEY)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            if repair_enabled {
+                crate::shims::record_firing(crate::shims::Shim::ToolCallRepair);
+                return Ok(available_skills_response(&skills));
+            }
+            return Err(available_skills_error(&skills));
+        }
+
+        let input = resolve_skill_name(raw_input)?;
 
         let skill = skills
             .iter()
@@ -760,6 +822,127 @@ flat content
             params["properties"]["skill_name"].get("enum").is_none(),
             "skill_name alias must also be free-form"
         );
+    }
+
+    #[test]
+    fn parameters_are_a_plain_object_with_required_name() {
+        let params = SkillTool.parameters();
+
+        assert_eq!(params["type"], "object");
+        assert_eq!(params["required"], serde_json::json!(["name"]));
+        assert_eq!(params["properties"]["name"]["type"], "string");
+        assert_eq!(params["properties"]["skill_name"]["type"], "string");
+        assert_eq!(params["properties"]["arguments"]["type"], "object");
+        assert_eq!(params["properties"]["prompt"]["type"], "string");
+        for union in ["anyOf", "oneOf", "allOf"] {
+            assert!(
+                params.get(union).is_none(),
+                "skill parameters must not emit a top-level `{union}` union"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_arguments_list_available_skills_and_example_call() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let skill_path = root.join(".opencode/skills/board-review/SKILL.md");
+        fs::create_dir_all(skill_path.parent().unwrap()).unwrap();
+        fs::write(
+            &skill_path,
+            r#"---
+name: board-review
+description: review a board
+---
+# Board review
+"#,
+        )
+        .unwrap();
+
+        let ctx = ToolContext::new(
+            "session".to_string(),
+            "message".to_string(),
+            root.to_string_lossy().to_string(),
+        );
+        let result = SkillTool.execute(serde_json::json!({}), ctx).await.unwrap();
+
+        assert!(
+            result.output.contains("board-review"),
+            "the response must list discovered skills: {}",
+            result.output
+        );
+        assert!(
+            result.output.contains("{\"name\":\""),
+            "the response must show an example call: {}",
+            result.output
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_arguments_error_is_actionable_when_repair_shim_is_inactive() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let skill_path = root.join(".opencode/skills/board-review/SKILL.md");
+        fs::create_dir_all(skill_path.parent().unwrap()).unwrap();
+        fs::write(
+            &skill_path,
+            r#"---
+name: board-review
+description: review a board
+---
+# Board review
+"#,
+        )
+        .unwrap();
+
+        let mut ctx = ToolContext::new(
+            "session".to_string(),
+            "message".to_string(),
+            root.to_string_lossy().to_string(),
+        );
+        ctx.extra.insert(
+            crate::shims::TOOL_CALL_REPAIR_CONTEXT_KEY.to_string(),
+            serde_json::json!(false),
+        );
+
+        let error = SkillTool
+            .execute(serde_json::json!({}), ctx)
+            .await
+            .expect_err("repair-disabled path must still be actionable");
+
+        let message = error.to_string();
+        assert!(message.contains("board-review"));
+        assert!(message.contains("{\"name\":\""));
+    }
+
+    #[tokio::test]
+    async fn skill_name_alias_still_executes() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let skill_path = root.join(".opencode/skills/board-review/SKILL.md");
+        fs::create_dir_all(skill_path.parent().unwrap()).unwrap();
+        fs::write(
+            &skill_path,
+            r#"---
+name: board-review
+description: review a board
+---
+# Board review
+"#,
+        )
+        .unwrap();
+
+        let ctx = ToolContext::new(
+            "session".to_string(),
+            "message".to_string(),
+            root.to_string_lossy().to_string(),
+        );
+        let result = SkillTool
+            .execute(serde_json::json!({"skill_name": "board-review"}), ctx)
+            .await
+            .unwrap();
+
+        assert!(result.output.contains("# Skill: board-review"));
     }
 
     #[test]

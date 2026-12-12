@@ -130,7 +130,8 @@ implementation handoff is
 [`handoffs/H-017-deepseek-api-efficiency-handoff.md`](../../handoffs/H-017-deepseek-api-efficiency-handoff.md).
 
 Adopted scope: live model metadata, reasoning-effort/thinking control, cache-safe
-prompt/tool prefix handling, and an evidence-gated Anthropic-Messages transport.
+prompt/tool prefix handling, and an evidence-gated Anthropic-Messages transport
+(removed 2026-12-11 under `REFACTOR-002`).
 Rejected: Cordis/profiles/bundles, `dsh_session_log`/plugin-inventory egress,
 DeepSeek account auth, Files-API image plumbing, and any vendored dsh code.
 
@@ -270,11 +271,15 @@ sending.
   (78 tests), `cargo check --workspace`, and `cargo clippy --workspace
   --all-targets` (no new warnings in touched files) all pass.
 
-### Pass 4 — Anthropic Messages transport (evidence-gated)
+### Pass 4 — Anthropic Messages transport (evidence-gated; removed 2026-12-11)
+
+> **Superseded:** `REFACTOR-002` removed the transport and its switches. This
+> pass is historical.
 
 - Added `crates/opencode-provider/src/deepseek_anthropic.rs`, selected by
   `provider.deepseek.options.transport = "anthropic"` (or
-  `DEEPSEEK_TRANSPORT=anthropic`). The default remains `/chat/completions`.
+  `DEEPSEEK_TRANSPORT=anthropic`); both switches were removed under
+  `REFACTOR-002`. The default remained `/chat/completions`.
 - Requests use `https://api.deepseek.com/anthropic/v1/messages`, `x-api-key`, and
   `anthropic-version: 2023-06-01`. Leading system messages become a `system` block
   array; late system messages stay in history (the `in-history` shape). Tools map
@@ -307,12 +312,13 @@ onward warm):
 | `/chat/completions` | 2896 | 12.3 | 2688 | 92.8% | 854 ms | 1484 ms |
 | `/anthropic/v1/messages` | 2896 | 15.2 | 2688 | 92.8% | 1008 ms | 1433 ms |
 
-The Anthropic transport does **not** measurably win: cache hit rate is identical,
+The Anthropic transport did **not** measurably win: cache hit rate is identical,
 token counts are equivalent, and latency is within noise (chat is slightly faster
-at p50). Per the handoff it stays opt-in and `/chat/completions` remains the
-default; the null result is recorded rather than promoted.
-- Tests: 4 conversion/response tests in `deepseek_anthropic`, the stateful SSE
-  parser test, and `deepseek_transport_option_selects_anthropic`.
+at p50). It was kept opt-in and then removed under `REFACTOR-002`; the null
+result is recorded rather than promoted.
+- Tests: 4 conversion/response tests in `deepseek_anthropic` (removed with the
+  transport), the stateful SSE parser test, and
+  `deepseek_transport_option_selects_anthropic` (removed with the transport).
 - Verification (2026-11-05): `cargo test -p opencode-provider` (160 tests),
   `cargo test -p opencode-session` (185 tests), `cargo test -p opencode-server`
   (78 tests), `cargo check --workspace`, and `cargo clippy --workspace
@@ -337,13 +343,14 @@ Scope: H-017 passes 1–4, merged as PRs #151, #153, #155, #156.
   output and effort `low`/`high`/`max` for both models.
 - Built product binary (`ort-build` from the branch) with
   `deepseek/deepseek-flash`: default chat transport, `--variant max`, and
-  `DEEPSEEK_TRANSPORT=anthropic --variant low` each returned the expected reply.
+  `DEEPSEEK_TRANSPORT=anthropic --variant low` each returned the expected reply
+  (historical; the switch was removed under `REFACTOR-002`).
 - Reasoning-effort A/B and Anthropic-transport measurement are recorded above and in
   `docs/research/RESEARCH-008-deepseek-harness-vs-opencode.md` §6.1.
 
 **Known limits / remaining gates**
 
-- The Anthropic transport remains opt-in (measured null result); no default change.
+- The Anthropic transport was removed under `REFACTOR-002`; the measured null result is historical and no default changed.
 - `deepseek-v4-pro` in-history system updates are not exercised (it advertises
   `leading-only`; the pipeline always emits leading system messages).
 - Human/owner QA confirmation is still required before moving this card to `done`.

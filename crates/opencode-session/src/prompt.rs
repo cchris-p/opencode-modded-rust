@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,6 +28,44 @@ use crate::message_v2::{
 use crate::summary::{summarize_into_session, SummarizeInput};
 use crate::system::SystemPrompt;
 use crate::{MessageRole, PartType, Session, SessionMessage, SessionStateManager};
+
+/// Cross-step repetition guard threshold: this many identical
+/// `(tool, canonical input)` calls in a row ends the turn.
+const REPETITION_GUARD_THRESHOLD: usize = 3;
+
+/// Total repetition-guard trips in this process (the shim firing counter).
+pub fn repetition_guard_trips() -> u64 {
+    opencode_tool::shims::firing_count(opencode_tool::shims::Shim::RepetitionGuard)
+}
+
+/// Rolling window of completed tool calls for the live repetition guard.
+///
+/// It only trips when the same `(tool, canonical input)` repeats
+/// `REPETITION_GUARD_THRESHOLD` times in a row; three calls with different
+/// inputs (for example three `write`s) are never blocked.
+#[derive(Debug, Default)]
+struct RepetitionGuard {
+    recent: VecDeque<(String, String)>,
+}
+
+impl RepetitionGuard {
+    fn observe(&mut self, tool_name: &str, input: &serde_json::Value) -> bool {
+        self.recent
+            .push_back((tool_name.to_string(), canonical_tool_input(input)));
+        while self.recent.len() > REPETITION_GUARD_THRESHOLD {
+            self.recent.pop_front();
+        }
+        if self.recent.len() < REPETITION_GUARD_THRESHOLD {
+            return false;
+        }
+        let first = self.recent.front().expect("repetition window is non-empty");
+        self.recent.iter().all(|entry| entry == first)
+    }
+}
+
+fn canonical_tool_input(input: &serde_json::Value) -> String {
+    serde_json::to_string(input).unwrap_or_default()
+}
 
 #[derive(Debug, Clone)]
 pub struct PromptInput {
@@ -687,11 +725,11 @@ impl SessionPrompt {
         mime: &str,
     ) {
         if let Some(text) = Self::decode_data_url_text(raw_url, mime) {
-            msg.add_text(format!(
+            msg.add_synthetic_text(format!(
                 "Called the Read tool with the following input: {}",
                 serde_json::json!({ "filePath": filename })
             ));
-            msg.add_text(text);
+            msg.add_synthetic_text(text);
         }
 
         msg.add_file(raw_url.to_string(), filename.to_string(), mime.to_string());
@@ -738,11 +776,11 @@ impl SessionPrompt {
 
         if metadata.is_dir() {
             let listing = Self::read_directory_preview(&file_path).await;
-            msg.add_text(format!(
+            msg.add_synthetic_text(format!(
                 "Called the Read tool with the following input: {}",
                 serde_json::json!({ "filePath": file_path.display().to_string() })
             ));
-            msg.add_text(listing);
+            msg.add_synthetic_text(listing);
             msg.add_file(
                 raw_url.to_string(),
                 filename.to_string(),
@@ -792,11 +830,11 @@ impl SessionPrompt {
             }
         }
 
-        msg.add_text(format!(
+        msg.add_synthetic_text(format!(
             "Called the Read tool with the following input: {}",
             read_args
         ));
-        msg.add_text(text);
+        msg.add_synthetic_text(text);
         Self::inject_instruction_prompt(msg, &file_path, Path::new(project_root));
         msg.add_file(raw_url.to_string(), filename.to_string(), mime.to_string());
     }
@@ -818,7 +856,7 @@ impl SessionPrompt {
             return;
         }
 
-        msg.add_text(SystemPrompt::system_reminder(&prompt_chunks.join("\n\n")));
+        msg.add_synthetic_text(SystemPrompt::system_reminder(&prompt_chunks.join("\n\n")));
         Self::store_loaded_instruction_paths(msg, loaded);
     }
 
@@ -1334,6 +1372,11 @@ impl SessionPrompt {
         queue_handoff: Option<QueueHandoff>,
     ) -> anyhow::Result<()> {
         let mut step = 0u32;
+        let mut repetition_guard = RepetitionGuard::default();
+        // FUTURE-PROOFING-019: resolve the temporary Qwen tool-reliability shim
+        // activation once per turn. The repetition guard is universal; the
+        // schema-flatten and repair shims are gated on the `qwen*` model class.
+        let shim_activation = opencode_tool::shims::activation_for(&provider_id, &model_id);
         let provider_type = ProviderType::from_provider_id(&provider_id);
         let mut post_first_step_ran = false;
         let loaded_instructions = opencode_tool::LoadedInstructions::new();
@@ -1576,8 +1619,14 @@ impl SessionPrompt {
             )?;
 
             apply_caching(&mut chat_messages, provider_type);
-            let resolved_tools =
+            let mut resolved_tools =
                 merge_tool_definitions(tools.clone(), Self::mcp_tools_from_session(session));
+            if shim_activation.skill_schema_flatten {
+                for tool in &mut resolved_tools {
+                    opencode_tool::shims::flatten_tool_schema(&mut tool.parameters);
+                }
+                opencode_tool::shims::record_firing(opencode_tool::shims::Shim::SkillSchemaFlatten);
+            }
 
             let mut provider_options = std::collections::HashMap::new();
             opencode_provider::inject_session_headers(
@@ -2028,6 +2077,57 @@ impl SessionPrompt {
             if has_tool_calls {
                 tracing::info!("Processing tool calls for session {}", session_id);
 
+                // BUG-096: trip before executing when the model repeats the
+                // same completed `(tool, canonical input)` across steps. The
+                // guard is universal across model classes, but keeps the
+                // operator kill switch.
+                if shim_activation.repetition_guard {
+                    let step_calls: Vec<(String, serde_json::Value)> = session
+                        .messages
+                        .get(assistant_index)
+                        .map(|message| {
+                            message
+                                .parts
+                                .iter()
+                                .filter_map(|part| match &part.part_type {
+                                    PartType::ToolCall { name, input, .. } => {
+                                        Some((name.clone(), input.clone()))
+                                    }
+                                    _ => None,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let mut tripped: Option<(String, serde_json::Value)> = None;
+                    for (tool_name, input) in &step_calls {
+                        if repetition_guard.observe(tool_name, input) {
+                            tripped = Some((tool_name.clone(), input.clone()));
+                        }
+                    }
+                    if let Some((tool_name, input)) = tripped {
+                        let canonical = canonical_tool_input(&input);
+                        opencode_tool::shims::record_firing(
+                            opencode_tool::shims::Shim::RepetitionGuard,
+                        );
+                        tracing::warn!(
+                            session = %session_id,
+                            tool = %tool_name,
+                            input = %canonical,
+                            threshold = REPETITION_GUARD_THRESHOLD,
+                            "Repetition guard tripped: identical tool call repeated"
+                        );
+                        let error = format!(
+                            "repetition guard stopped the turn: `{tool_name}` was called {REPETITION_GUARD_THRESHOLD} times in a row with identical arguments ({canonical})"
+                        );
+                        if let Some(assistant) = session.messages.get_mut(assistant_index) {
+                            assistant.add_text(error.clone());
+                        }
+                        Self::finalize_incomplete_turn(session, "repetition-guard", &error);
+                        Self::emit_session_update(update_hook.as_ref(), session);
+                        break;
+                    }
+                }
+
                 let plan_path = session_plan_reminder(session).path.display().to_string();
                 let mut tool_context = opencode_tool::ToolContext::new(
                     session_id.clone(),
@@ -2042,6 +2142,10 @@ impl SessionPrompt {
                 .with_abort(token.clone())
                 .with_plan_path(Some(plan_path))
                 .with_loaded_instructions(loaded_instructions.clone());
+                tool_context.extra.insert(
+                    opencode_tool::shims::TOOL_CALL_REPAIR_CONTEXT_KEY.to_string(),
+                    serde_json::json!(shim_activation.tool_call_repair),
+                );
 
                 if let Some(lsp_registry) = lsp_registry.as_ref() {
                     tool_context = tool_context.with_lsp_registry(lsp_registry.clone());
@@ -6025,6 +6129,36 @@ mod tests {
             .join("\n");
 
         assert!(text.contains("Hello"));
+
+        let synthetic = message
+            .parts
+            .iter()
+            .filter_map(|part| match &part.part_type {
+                PartType::Text {
+                    text,
+                    synthetic: Some(true),
+                    ..
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            synthetic
+                .iter()
+                .any(|text| text.starts_with("Called the Read tool")),
+            "data-url attachment header must be synthetic"
+        );
+        assert!(
+            synthetic.iter().any(|text| text.contains("Hello")),
+            "data-url attachment body must be synthetic"
+        );
+        assert!(
+            message
+                .parts
+                .iter()
+                .any(|part| matches!(part.part_type, PartType::File { .. })),
+            "the attachment badge part must remain"
+        );
     }
 
     #[tokio::test]
@@ -6139,6 +6273,68 @@ mod tests {
         assert!(text.contains("<system-reminder>"));
         assert!(text.contains("Instructions from:"));
         assert!(text.contains("Prefer immutable updates"));
+
+        let header = message
+            .parts
+            .iter()
+            .find(|part| {
+                matches!(&part.part_type, PartType::Text { text, .. }
+                    if text.starts_with("Called the Read tool"))
+            })
+            .expect("read header part");
+        assert!(
+            matches!(
+                &header.part_type,
+                PartType::Text {
+                    synthetic: Some(true),
+                    ..
+                }
+            ),
+            "read header must be synthetic so the transcript hides it"
+        );
+        let body = message
+            .parts
+            .iter()
+            .find(|part| {
+                matches!(&part.part_type, PartType::Text { text, .. }
+                    if text.contains("fn main()"))
+            })
+            .expect("file body part");
+        assert!(
+            matches!(
+                &body.part_type,
+                PartType::Text {
+                    synthetic: Some(true),
+                    ..
+                }
+            ),
+            "attached file body must be synthetic"
+        );
+        let instructions = message
+            .parts
+            .iter()
+            .find(|part| {
+                matches!(&part.part_type, PartType::Text { text, .. }
+                    if text.contains("Instructions from:"))
+            })
+            .expect("instruction part");
+        assert!(
+            matches!(
+                &instructions.part_type,
+                PartType::Text {
+                    synthetic: Some(true),
+                    ..
+                }
+            ),
+            "AGENTS.md reminder must be synthetic"
+        );
+        assert!(
+            message
+                .parts
+                .iter()
+                .any(|part| matches!(part.part_type, PartType::File { .. })),
+            "the attachment badge part must remain"
+        );
     }
 
     #[tokio::test]
@@ -7093,6 +7289,90 @@ mod tests {
         }
 
         async fn chat_stream(&self, _request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            let (call_id, iteration) = {
+                let mut calls = self.calls.lock().expect("calls lock should not poison");
+                *calls += 1;
+                (format!("call_{}", *calls), *calls)
+            };
+            let events = vec![
+                StreamEvent::Start,
+                StreamEvent::ToolCallEnd {
+                    id: call_id,
+                    name: "definitely_not_a_tool".to_string(),
+                    // Distinct inputs keep this provider exercising the
+                    // max-steps budget instead of the repetition guard.
+                    input: serde_json::json!({ "iteration": iteration }),
+                },
+                StreamEvent::FinishStep {
+                    finish_reason: Some("tool-calls".to_string()),
+                    usage: StreamUsage::default(),
+                    provider_metadata: None,
+                },
+                StreamEvent::Done,
+            ];
+            Ok(Box::pin(stream::iter(
+                events
+                    .into_iter()
+                    .map(Result::<StreamEvent, ProviderError>::Ok),
+            )))
+        }
+    }
+
+    /// Always emits the same `skill {}` call, reproducing the recorded runaway
+    /// pattern the repetition guard must terminate (BUG-096).
+    struct RepetitionLoopProvider {
+        model: ModelInfo,
+        calls: Arc<StdMutex<u32>>,
+    }
+
+    impl RepetitionLoopProvider {
+        fn new(model_id: &str) -> Self {
+            Self {
+                model: ModelInfo {
+                    id: model_id.to_string(),
+                    name: "Repetition Loop Model".to_string(),
+                    provider: "mock".to_string(),
+                    context_window: 8192,
+                    max_output_tokens: 1024,
+                    supports_vision: false,
+                    supports_tools: true,
+                    cost_per_million_input: 0.0,
+                    cost_per_million_output: 0.0,
+                },
+                calls: Arc::new(StdMutex::new(0)),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Provider for RepetitionLoopProvider {
+        fn id(&self) -> &str {
+            "mock"
+        }
+
+        fn name(&self) -> &str {
+            "Mock"
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![self.model.clone()]
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            if self.model.id == id {
+                Some(&self.model)
+            } else {
+                None
+            }
+        }
+
+        async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ProviderError> {
+            Err(ProviderError::InvalidRequest(
+                "chat() not used in this test".to_string(),
+            ))
+        }
+
+        async fn chat_stream(&self, _request: ChatRequest) -> Result<StreamResult, ProviderError> {
             let call_id = {
                 let mut calls = self.calls.lock().expect("calls lock should not poison");
                 *calls += 1;
@@ -7102,7 +7382,7 @@ mod tests {
                 StreamEvent::Start,
                 StreamEvent::ToolCallEnd {
                     id: call_id,
-                    name: "definitely_not_a_tool".to_string(),
+                    name: "skill".to_string(),
                     input: serde_json::json!({}),
                 },
                 StreamEvent::FinishStep {
@@ -7243,6 +7523,83 @@ mod tests {
             last_assistant.get_text().contains("step budget reached"),
             "the terminal message should be visible, got {:?}",
             last_assistant.get_text()
+        );
+    }
+
+    /// BUG-096: three identical `(tool, {})` calls end the turn visibly instead
+    /// of running unbounded.
+    #[tokio::test]
+    async fn repetition_guard_trips_on_three_identical_calls() {
+        let prompt = SessionPrompt::default();
+        let mut session = Session::new("proj", ".");
+        let provider = Arc::new(RepetitionLoopProvider::new("test-model"));
+        let before = repetition_guard_trips();
+
+        prompt
+            .prompt_with_update_hook(
+                test_prompt_input(&session.id, "loop forever"),
+                &mut session,
+                provider,
+                None,
+                None,
+                Vec::new(),
+                AgentParams::default(),
+                None,
+            )
+            .await
+            .expect("prompt should complete");
+
+        let tool_calls = session
+            .messages
+            .iter()
+            .flat_map(|message| message.parts.iter())
+            .filter(|part| matches!(part.part_type, PartType::ToolCall { .. }))
+            .count();
+        assert_eq!(
+            tool_calls, REPETITION_GUARD_THRESHOLD,
+            "the guard should stop exactly at the threshold"
+        );
+
+        let terminal = session
+            .messages
+            .iter()
+            .find(|message| {
+                message.metadata.get("finish_reason")
+                    == Some(&serde_json::json!("repetition-guard"))
+            })
+            .expect("a repetition-guard terminal message should be recorded");
+        assert!(
+            terminal.get_text().contains("repetition guard"),
+            "the terminal message should be visible, got {:?}",
+            terminal.get_text()
+        );
+        assert!(
+            repetition_guard_trips() > before,
+            "the guard firing counter should increment"
+        );
+    }
+
+    #[test]
+    fn repetition_guard_trips_only_on_identical_calls() {
+        let mut guard = RepetitionGuard::default();
+        let writes = [
+            serde_json::json!({"path": "a.txt", "content": "a"}),
+            serde_json::json!({"path": "b.txt", "content": "b"}),
+            serde_json::json!({"path": "c.txt", "content": "c"}),
+        ];
+        for input in &writes {
+            assert!(
+                !guard.observe("write", input),
+                "distinct inputs must not trip the guard"
+            );
+        }
+
+        let mut guard = RepetitionGuard::default();
+        assert!(!guard.observe("skill", &serde_json::json!({})));
+        assert!(!guard.observe("skill", &serde_json::json!({})));
+        assert!(
+            guard.observe("skill", &serde_json::json!({})),
+            "three identical calls must trip the guard"
         );
     }
 

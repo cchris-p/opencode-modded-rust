@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "qa"
+status: "done"
 created: "2026-12-11"
 updated: "2026-12-11"
 ---
@@ -94,3 +94,24 @@ selected style.
 - `ort-build` -> `Finished dev profile` (binary rebuilt from `development`).
 - Visual confirmation on the running TUI by the owner is still pending; the card
   holds in `qa` until that pass.
+
+## QA Steps — v0.1.14 (2026-12-11)
+
+Run on the released build (`opencode --version` -> `0.1.14`):
+
+1. Open `Settings > Provider`; select a provider with a long model list (`openai` or `ollama`).
+   - The Models panel title shows a visible range (e.g. `3-12/40`) when the list overflows.
+   - `Up`/`Down`/`Left`/`Right` keep the selected row on screen (the list scrolls).
+2. Confirm the selected row is unmistakable: high-contrast full-row background plus the `▸`
+   marker, and the active provider/model still shows `●`/`active`.
+3. Repeat in the `Ctrl+M` "Select Model" dialog: it scrolls and uses the same high-contrast `▸`
+   selection.
+4. Check a light theme as well as a dark theme for readable contrast.
+
+Mark the card `done` once the owner confirms scroll + highlight on the released build, with a
+screenshot of the scrolled selection attached.
+
+## Owner QA — 2026-12-11 (v0.1.14)
+
+- Owner visual pass on `0.1.14`: the selection highlight and scrolling are confirmed much improved
+  ("much more improved ... I consider it a pass"). Closing as `done`.
