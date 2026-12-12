@@ -1435,11 +1435,45 @@ impl OpenAIResponsesLanguageModel {
                     })
                     .await?;
                 if response.status >= 400 {
-                    return Err(ProviderError::ApiErrorWithStatus {
-                        message: format!(
+                    // BUG-098: surface the upstream error body instead of an opaque
+                    // "status 400". Drain the proxy stream (bounded) so the Codex
+                    // backend's reason (e.g. unsupported model) reaches the user.
+                    const MAX_ERROR_BODY: usize = 4096;
+                    let mut body = String::new();
+                    let mut error_stream = response.stream;
+                    while body.len() < MAX_ERROR_BODY {
+                        let Some(chunk) = error_stream.next().await else {
+                            break;
+                        };
+                        let Ok(text) = chunk else {
+                            break;
+                        };
+                        let remaining = MAX_ERROR_BODY - body.len();
+                        if text.len() <= remaining {
+                            body.push_str(&text);
+                        } else {
+                            let mut cut = remaining;
+                            while cut > 0 && !text.is_char_boundary(cut) {
+                                cut -= 1;
+                            }
+                            body.push_str(&text[..cut]);
+                            break;
+                        }
+                    }
+                    let body = body.trim();
+                    let message = if body.is_empty() {
+                        format!(
                             "custom fetch stream request failed with status {}",
                             response.status
-                        ),
+                        )
+                    } else {
+                        format!(
+                            "custom fetch stream request failed with status {}: {}",
+                            response.status, body
+                        )
+                    };
+                    return Err(ProviderError::ApiErrorWithStatus {
+                        message,
                         status_code: response.status,
                     });
                 }
@@ -2783,5 +2817,88 @@ mod runtime_tests {
             .any(|event| matches!(event, Ok(StreamEvent::Done))));
 
         unregister_custom_fetch_proxy("test-provider-stream");
+    }
+
+    struct FakeErrorProxy {
+        status: u16,
+        body: String,
+    }
+
+    #[async_trait]
+    impl CustomFetchProxy for FakeErrorProxy {
+        async fn fetch(
+            &self,
+            _request: CustomFetchRequest,
+        ) -> Result<CustomFetchResponse, ProviderError> {
+            Ok(CustomFetchResponse {
+                status: self.status,
+                headers: HashMap::new(),
+                body: self.body.clone(),
+            })
+        }
+
+        async fn fetch_stream(
+            &self,
+            _request: CustomFetchRequest,
+        ) -> Result<CustomFetchStreamResponse, ProviderError> {
+            Ok(CustomFetchStreamResponse {
+                status: self.status,
+                headers: HashMap::new(),
+                stream: Box::pin(stream::iter(vec![Ok(self.body.clone())])),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_do_stream_custom_fetch_400_surfaces_body() {
+        let provider = "test-provider-error-body";
+        register_custom_fetch_proxy(
+            provider,
+            Arc::new(FakeErrorProxy {
+                status: 400,
+                body: "{\"error\":{\"message\":\"The model gpt-5.6 does not exist\"}}"
+                    .to_string(),
+            }),
+        );
+
+        let model = OpenAIResponsesLanguageModel::new(
+            "gpt-5.6",
+            OpenAIResponsesConfig {
+                provider: provider.to_string(),
+                ..Default::default()
+            },
+        );
+        let err = match model
+            .do_stream(StreamOptions {
+                generate: GenerateOptions {
+                    prompt: vec![Message::user("hello".to_string())],
+                    ..Default::default()
+                },
+            })
+            .await
+        {
+            Ok(_) => panic!("400 via custom fetch should be an error"),
+            Err(err) => err,
+        };
+
+        match err {
+            ProviderError::ApiErrorWithStatus {
+                message,
+                status_code,
+            } => {
+                assert_eq!(status_code, 400);
+                assert!(
+                    message.contains("status 400"),
+                    "message should keep the status: {message}"
+                );
+                assert!(
+                    message.contains("does not exist"),
+                    "message should include the upstream body: {message}"
+                );
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+
+        unregister_custom_fetch_proxy(provider);
     }
 }
