@@ -152,3 +152,25 @@ is planning-only; it does not execute the work.
 - Phase 2 `BUG-096` -> PR #252 merged.
 - Phase 3 `FUTURE-PROOFING-019` -> PR #256 merged.
 - All three cards are in `qa` with PR + self-QA evidence (`scripts/qa/ort-qa.sh all` passed).
+
+## Next Agent Instructions
+
+**Current state:** Phases 1-3 are merged on `development` at `c16ca67`; `BUG-095`, `BUG-096`, and `FUTURE-PROOFING-019` are in `qa` with PR and self-QA evidence. Code, docs, and invariants are pushed.
+
+**Start here:** read the three cards in `boards/qa/` and `crates/opencode-tool/src/shims.rs`.
+
+**Verify:**
+- `cargo test -p opencode-tool`
+- `cargo test -p opencode-session`
+- `cargo test -p opencode-agent`
+- `cargo fmt --all -- --check`
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo clippy --workspace --all-targets`
+- `QA_BIN="$PWD/target/debug/opencode-modded-rust" scripts/qa/ort-qa.sh all`
+
+**Known issues:** `skill-schema-flatten` is a registered no-op after BUG-095 flattened the source schema; it remains as a guard for any future top-level union on the Qwen class. The QA binary needs a native bundle, e.g. `SCOPEMUX_PREBUILT_DIR=~/.cache/opencode-modded-rust/native/<hash>` because `third_party/scopemux-core` is absent in this checkout.
+
+**Gates:** owner QA/playtest on the merged `development` build before promoting any of the three cards to `done`.
+
+**Do not:** touch `main`; commit unrelated worktree changes (a concurrent session is editing `crates/opencode-provider/src/bootstrap.rs` and `crates/opencode-server/src/routes.rs`); discard or stash those files.
+
+**References:** `handoffs/H-028-qwen-tool-reliability-shim-set-handoff.md`; PRs #251, #252, #256; `invariants/providers.md`; `invariants/future-proofing.md`; `wiki/harness-substrate.md`.
