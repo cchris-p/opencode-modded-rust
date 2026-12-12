@@ -1,7 +1,7 @@
 ---
 id: "H-028"
 title: "Qwen tool-reliability shim set (skill schema/repair + repetition guard) - Handoff"
-status: "open"
+status: "qa"
 created: "2026-12-11"
 updated: "2026-12-11"
 owner: ""
@@ -144,3 +144,11 @@ switch, counter; docs updated.
 
 Use `board-item-to-pr` per item for the branch/PR/merge mechanics. This handoff
 is planning-only; it does not execute the work.
+
+
+## Execution status (2026-12-11)
+
+- Phase 1 `BUG-095` -> PR #251 merged.
+- Phase 2 `BUG-096` -> PR #252 merged.
+- Phase 3 `FUTURE-PROOFING-019` -> PR #256 merged.
+- All three cards are in `qa` with PR + self-QA evidence (`scripts/qa/ort-qa.sh all` passed).
