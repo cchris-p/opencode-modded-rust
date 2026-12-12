@@ -170,21 +170,37 @@ impl PluginSubprocess {
         // via `std::process::exit` never runs destructors, so the plugin host
         // outlives its owner. On Linux, ask the kernel to deliver SIGKILL to the
         // child when its parent dies (PR_SET_PDEATHSIG).
-        #[cfg(target_os = "linux")]
+        //
+        // BUG-103: also carry the per-session memory bound into every child via
+        // `RLIMIT_AS` so plugin hosts are bounded too (per-process; Linux's
+        // primary aggregate bound is the systemd scope around the server).
+        #[cfg(unix)]
         {
             let parent_pid = std::process::id() as libc::pid_t;
+            let memory_limit = crate::memory::session_memory_max_bytes();
             // SAFETY: `pre_exec` runs in the forked child before `exec`. The
-            // closure only makes async-signal-safe `prctl`/`getppid` calls.
+            // closure only makes async-signal-safe `prctl`/`getppid`/`setrlimit`
+            // calls.
             unsafe {
                 cmd.pre_exec(move || {
-                    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } == -1 {
-                        return Err(std::io::Error::last_os_error());
+                    #[cfg(target_os = "linux")]
+                    {
+                        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        // Close the fork/prctl race: if the parent already exited
+                        // before we armed PDEATHSIG, the signal will never fire,
+                        // so abort the exec instead of leaking an orphan.
+                        if libc::getppid() != parent_pid {
+                            return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                        }
                     }
-                    // Close the fork/prctl race: if the parent already exited
-                    // before we armed PDEATHSIG, the signal will never fire, so
-                    // abort the exec instead of leaking an orphan.
-                    if unsafe { libc::getppid() } != parent_pid {
-                        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        let _ = parent_pid;
+                    }
+                    if let Some(bytes) = memory_limit {
+                        crate::memory::set_address_space_limit(bytes)?;
                     }
                     Ok(())
                 });

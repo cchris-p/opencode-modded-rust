@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "todo"
+status: "qa"
 created: "2026-12-12"
 updated: "2026-12-12"
 ---
@@ -92,3 +92,61 @@ output, plugin-host children, provider buffers) before fixing.
 ## Disposition
 
 Open — filed from host-capacity analysis 2026-12-12.
+## Measurement (Step 0, 2026-12-12, mb1)
+
+Timeboxed attribution against the live mb1 host:
+
+- Kernel OOM (journal, 2026-12-11 11:39:10): `Out of memory: Killed process 798307
+  (opencode-modded) total-vm:35100568kB, anon-rss:30262156kB`, `constraint=CONSTRAINT_NONE`,
+  `global_oom`, invoked by `redis-server`. Confirms one server process reached ~30 GB
+  anon RSS and the OOM was global.
+- Live sessions (2026-12-12 21:09-21:11): three servers at VmRSS 1.53 GB, 0.43 GB, and
+  0.32 GB, each with 6 `plugin-host.ts` children (~40-48 MB each). A 75 s idle sample of
+  the largest (pid 2185712) held `VmRSS 1,531,852 kB` / smaps_rollup `Rss 1,533,076 kB`
+  flat (no growth while idle), `Anonymous 1,503,184 kB`.
+- 8 orphaned `plugin-host.ts` children at PPID 1 totalling ~260 MB RSS were also present
+  (BUG-102; its fix is not yet deployed on mb1).
+
+Finding: the ~30 GB was the **server process's own anon RSS**, not plugin children
+(children are separate processes, ~260 MB for eight). No growth reproduced in the short
+idle window, so no standalone leak was proven in the timebox. The 30 GB case is
+consistent with active-session accumulation (context/tool output/provider buffers)
+growing the server heap; the bound is defense-in-depth and the host-OOM containment fix.
+No separate leak card filed: a leak is not proven, and abort-on-limit is the required
+safety property.
+
+## Fix Implemented (2026-12-12)
+
+- **Env:** `OPENCODE_SESSION_MEMORY_MAX_MB` (0/unset disabled), parsed once in
+  `opencode_plugin::memory` and shared by the CLI and plugin crates.
+- **Linux primary:** when set and a user manager is reachable, the server is spawned as a
+  transient `systemd-run --user --scope --unit=ort-session-<port>.scope
+  -p MemoryMax=<N>M -p MemorySwapMax=0 -- <exe> serve ...`, bounding the whole tree
+  (server + plugin children). `LocalTuiServer` tracks the unit; `stop()`/`Drop` run
+  `systemctl --user stop <unit>` (not just kill `systemd-run`'s pid). `/detach` leaves the
+  scope running and skips the SIGUSR1 parent-liveness handshake, because under a scope the
+  server's PPID is `systemd-run`, not the TUI.
+- **Fallback / macOS:** direct spawn applies `RLIMIT_AS` via `pre_exec` in
+  `spawn_detached_tui_server`; `PluginSubprocess::spawn` applies the same per-process
+  `RLIMIT_AS` to every plugin child (documented as per-process, not aggregate).
+- **Resume:** unchanged — a killed/limited server surfaces `TuiExit::ServerLost`, which
+  already prints `ort --session <id>` (FEAT-090). No second resume path added.
+- **Default:** ORT leaves it at 0; the standards `ort()` launcher supplies the per-host
+  value from `opencode/host-limits.json` (cross-link only; launcher change is out of scope).
+
+## Verification (Gate 2)
+
+- `cargo fmt --all --check` — pass.
+- `cargo clippy -p opencode-cli -p opencode-tui --all-targets` — pass (hard errors; repo
+  has not adopted `-D warnings`).
+- `cargo test -p opencode-plugin --lib` — 5 passed (incl. limit parsing).
+- `cargo test -p opencode-cli` — 50 passed with `--test-threads=1` (incl. scope argv,
+  unit-name, and parse tests). The only parallel failure remains the pre-existing
+  ephemeral-port test.
+- Not run in this environment: the interactive mb1 run with
+  `OPENCODE_SESSION_MEMORY_MAX_MB=2048` (co-located services survive + resume hint
+  prints). Pending QA on the merged `development` Linux build.
+
+## PR / Merge
+
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/266
