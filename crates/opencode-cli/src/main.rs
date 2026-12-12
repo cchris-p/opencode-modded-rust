@@ -1231,6 +1231,10 @@ async fn prepare_local_tui_server(
     for pid in server_lifecycle::reap_orphaned_servers(&cwd) {
         eprintln!("Reaped orphaned TUI server pid {}", pid);
     }
+    // BUG-102: also sweep `plugin-host.ts` children whose owning server is gone.
+    for pid in server_lifecycle::reap_orphaned_plugin_hosts() {
+        eprintln!("Reaped orphaned plugin host pid {}", pid);
+    }
     let bind_host = if mdns && hostname == "127.0.0.1" {
         "0.0.0.0".to_string()
     } else {
@@ -2591,8 +2595,46 @@ async fn run_server_command(
     } else {
         println!("Starting opencode-modded-rust {} server on {}", mode, addr);
     }
-    opencode_server::run_server(addr).await?;
-    Ok(())
+    let result = run_server_until_shutdown(addr).await;
+    // BUG-102: shut down plugin hosts on every exit path (normal return and
+    // SIGTERM/Ctrl-C) so their `plugin-host.ts` children do not outlive us.
+    opencode_server::shutdown_plugins().await;
+    result
+}
+
+/// Run the server until it exits or the process receives SIGTERM / Ctrl-C, then
+/// return so the caller can shut plugin hosts down.
+async fn run_server_until_shutdown(addr: SocketAddr) -> anyhow::Result<()> {
+    let server = opencode_server::run_server(addr);
+    tokio::pin!(server);
+    tokio::select! {
+        result = &mut server => result,
+        _ = wait_for_shutdown_signal() => Ok(()),
+    }
+}
+
+/// Resolve when the process is asked to terminate (SIGTERM on Unix, or Ctrl-C).
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 fn server_startup_event(
@@ -5698,6 +5740,15 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                 } else {
                     let pids: Vec<String> = reaped.iter().map(|pid| pid.to_string()).collect();
                     println!("Reaped orphaned servers: {}", pids.join(", "));
+                }
+                // BUG-102: also clear orphaned `plugin-host.ts` children.
+                let plugin_hosts = server_lifecycle::reap_orphaned_plugin_hosts();
+                if plugin_hosts.is_empty() {
+                    println!("No orphaned plugin hosts to reap.");
+                } else {
+                    let pids: Vec<String> =
+                        plugin_hosts.iter().map(|pid| pid.to_string()).collect();
+                    println!("Reaped orphaned plugin hosts: {}", pids.join(", "));
                 }
             }
         }
