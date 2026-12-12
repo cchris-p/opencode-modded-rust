@@ -105,3 +105,13 @@ Root cause:
 - Branch `bug/BUG-099-continue-session-model` deleted locally and remotely.
 - QA runs on the merged `development` build; card stays in `qa` until a QA pass
   is recorded or the owner marks it done.
+
+## Next Agent Instructions
+
+**Current state:** Fixed and merged into `development` via PR #260 (`5272492`); no open branch.
+**Start here:** `boards/qa/BUG-099-continue-session-does-not-preserve-model.md` and `crates/opencode-tui/src/app/app.rs` (`apply_session_model`).
+**Verify:** `cargo test -p opencode-tui -p opencode-server`; then run the Manual QA checklist above on the merged `development` build.
+**Known issues:** A local profile's provider endpoint must still be registered (launch through `ortii`) when the restored model is an Ollama remote; the model id itself is restored regardless.
+**Gates:** Owner QA / playtest on the merged `development` build. Do not promote to `done` without recorded QA or explicit owner direction.
+**Do not:** touch `main`; change FEAT-015 in-TUI session-switch behavior without owner direction.
+**References:** PR #260, `docs/provider-setup.md`.
