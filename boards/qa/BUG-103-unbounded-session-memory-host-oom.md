@@ -149,4 +149,4 @@ safety property.
 
 ## PR / Merge
 
-- PR: https://github.com/cchris-p/opencode-modded-rust/pull/266
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/266- Merge commit: `030e63f` (PR #266, merged into `development`).
