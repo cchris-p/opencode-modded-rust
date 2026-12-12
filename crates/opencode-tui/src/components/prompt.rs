@@ -246,6 +246,7 @@ impl Prompt {
                 "/unshare".to_string(),
                 "/rename".to_string(),
                 "/fork".to_string(),
+                "/actions".to_string(),
                 "/compact".to_string(),
                 "/timeline".to_string(),
                 "/undo".to_string(),

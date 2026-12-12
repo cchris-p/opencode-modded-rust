@@ -40,10 +40,11 @@ pub const SELECTION_MARKER: &str = "▸ ";
 pub use dialog::Dialog;
 pub use dialogs::{
     Agent, AgentSelectDialog, AlertDialog, CommandPalette, ForkDialog, ForkEntry, HelpDialog,
-    McpDialog, McpItem, Model, ModelSelectDialog, PromptStashDialog, Provider, ProviderDialog,
-    ProviderStatus, SessionDeleteState, SessionExportDialog, SessionItem, SessionListDialog,
-    SessionRenameDialog, SkillListDialog, StashItem, StatusDialog, StatusLine, Tag, TagDialog,
-    ThemeListDialog, ThemeOption, TimelineDialog, TimelineEntry, UpdateDialog,
+    McpDialog, McpItem, MessageAction, MessageActionItem, MessageActionsDialog, Model,
+    ModelSelectDialog, PromptStashDialog, Provider, ProviderDialog, ProviderStatus,
+    SessionDeleteState, SessionExportDialog, SessionItem, SessionListDialog, SessionRenameDialog,
+    SkillListDialog, StashItem, StatusDialog, StatusLine, Tag, TagDialog, ThemeListDialog,
+    ThemeOption, TimelineDialog, TimelineEntry, UpdateDialog,
 };
 pub use diff::{DiffLine, DiffLineType, DiffMode, DiffView};
 pub use home::HomeView;
