@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "docs/opencode-tui.md"
-status: "todo"
+status: "doing"
 created: "2026-12-06"
 updated: "2026-12-06"
 ---
@@ -99,3 +99,19 @@ The installed artifact on this host reports `opencode-modded-rust 0.1.9` from
 - `FEAT-013` Model capability gating and deprecated model surfacing - adjacent
   settings/identity surface work.
 - `START-003` Standardize product name - established `omr` / product naming.
+## Dev Notes
+
+- 2026-12-12: Implemented on branch `bug/BUG-090-running-version`.
+- Replaced the hardcoded `APP_VERSION_DATE` constant in `crates/opencode-tui/src/branding.rs`
+  with `APP_VERSION: &str = env!("CARGO_PKG_VERSION")`, so the rendered identity
+  tracks the version the binary was compiled as.
+- Home footer (`components/home.rs`) now renders `omr <version>` and the sidebar
+  (`components/sidebar.rs`) renders `opencode-modded-rust (omr) <version>`.
+- Added `footer_shows_running_package_version_not_hardcoded_date` in
+  `components/home.rs`, which renders the home screen via `TestBackend` and
+  asserts it contains `omr <CARGO_PKG_VERSION>` and does not contain
+  `2026.02.23`.
+- Updated `docs/opencode-tui.md` branding section to document `APP_VERSION`.
+- Verification: `cargo test -p opencode-tui --lib` (300 passed),
+  `cargo fmt --all -- --check`, and `cargo clippy -p opencode-tui --all-targets`
+  all pass (clippy warnings are pre-existing).
