@@ -150,3 +150,13 @@ safety property.
 ## PR / Merge
 
 - PR: https://github.com/cchris-p/opencode-modded-rust/pull/266- Merge commit: `030e63f` (PR #266, merged into `development`).
+
+## QA (ort-self-qa, 2026-12-12)
+
+- Profile: `.opencode/skills/ort-self-qa` + `invariants/qa/README.md`.
+- Integrated: `scripts/qa/ort-qa.sh interrupt` and `tui-interrupt` PASSED at default
+  (unset) env, confirming vanilla parity — no scope and no RLIMIT when unset.
+- Not run: the interactive mb1 run with `OPENCODE_SESSION_MEMORY_MAX_MB=2048`
+  (transient user scope with `MemorySwapMax=0`, co-located services survive, TUI
+  prints the resume hint). This is Linux-primary behavior and must run on mb1 against
+  the merged `development` build. Card stays in `qa`.

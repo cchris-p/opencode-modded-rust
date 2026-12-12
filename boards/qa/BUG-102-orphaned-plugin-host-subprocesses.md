@@ -156,3 +156,18 @@ and `SIGKILL` the `serve` process, then `pgrep -af plugin-host.ts` on mb1).
 ## PR / Merge
 
 - PR: https://github.com/cchris-p/opencode-modded-rust/pull/265- Merge commit: `ff09c74` (PR #265, merged into `development`).
+
+## QA (ort-self-qa, 2026-12-12)
+
+- Profile: `.opencode/skills/ort-self-qa` + `invariants/qa/README.md`; focused gates
+  above.
+- Integrated: `scripts/qa/ort-qa.sh interrupt` PASSED (server) and `tui-interrupt`
+  PASSED (real TUI Esc-Esc), exercising the modified spawn/exit path at default
+  (unset) env.
+- Runtime (macOS): started `serve` (6 `plugin-host.ts` children), sent SIGTERM ->
+  process exit 0 and all 6 children gone (graceful `shutdown_plugins` path).
+- Runtime (macOS): SIGKILLed `serve`; the child did not survive, and
+  `debug servers --clean` reaped genuine PPID-1 plugin-host orphans (incl. pid 93847).
+- Linux PDEATHSIG plus the mb1 `pgrep plugin-host.ts` check after normal quit and a
+  SIGKILLed serve remain pending on the merged `development` Linux build (not
+  executable from this macOS session). Card stays in `qa`.

@@ -55,3 +55,15 @@ evidence-backed.
 - Any defect report inside the window supersedes the auto-close: fix and record it
   on the same card before closing.
 
+
+## Session Resource Containment (BUG-102 / BUG-103)
+
+- Plugin-host lifecycle: start `serve` in a scratch dir and confirm `plugin-host.ts`
+  children exist; `SIGTERM` the server and assert exit 0 with no surviving children.
+  `SIGKILL` the server and assert the next `debug servers --clean` reaps any PPID-1
+  `plugin-host.ts` orphan (it matches only `<cache>/opencode/plugin-host.ts`).
+- Session memory bound: run with `OPENCODE_SESSION_MEMORY_MAX_MB=<N>`. On Linux the
+  server must run under a transient `ort-session-<port>.scope` with `MemoryMax=<N>M`
+  and `MemorySwapMax=0`; co-located services must survive and the TUI must print the
+  `ort --session <id>` resume hint when the bound trips. Unset must behave as before
+  (no scope, no `RLIMIT_AS`).
