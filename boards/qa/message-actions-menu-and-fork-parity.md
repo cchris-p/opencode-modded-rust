@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "wiki/v1.md"
-status: "doing"
+status: "qa"
 predecessors: ""
 created: "2026-12-12"
 updated: "2026-12-12"
@@ -235,3 +235,6 @@ Jump to -> Revert -> Copy -> Fork), #60208 (More actions menu), #65903
   `cargo test -p opencode-server --lib` (95 passed).
 - Remaining: runtime/TUI QA of the exact flows in "Recommended verification"
   (clicking earlier messages, timeline `a`, fork prefill, revert recovery).
+- Merged in PR #264 (`35a98fa`) into `development`. CI `fmt`, `clippy`, and
+  `check` passed; the native and test jobs were still running at merge time.
+  Card moved to `qa`; promote to `done` only after the manual runtime QA above.
