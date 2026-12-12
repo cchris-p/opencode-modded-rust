@@ -1435,11 +1435,31 @@ impl OpenAIResponsesLanguageModel {
                     })
                     .await?;
                 if response.status >= 400 {
-                    return Err(ProviderError::ApiErrorWithStatus {
-                        message: format!(
+                    let mut error_stream = response.stream;
+                    let mut body = String::new();
+                    while let Some(chunk) = error_stream.next().await {
+                        match chunk {
+                            Ok(text) => {
+                                if body.len() < 4096 {
+                                    body.push_str(&text);
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let message = if body.trim().is_empty() {
+                        format!(
                             "custom fetch stream request failed with status {}",
                             response.status
-                        ),
+                        )
+                    } else {
+                        format!(
+                            "custom fetch stream request failed with status {}: {}",
+                            response.status, body
+                        )
+                    };
+                    return Err(ProviderError::ApiErrorWithStatus {
+                        message,
                         status_code: response.status,
                     });
                 }
@@ -2512,6 +2532,79 @@ mod runtime_tests {
                 stream: Box::pin(stream::iter(frames.into_iter().map(Ok))),
             })
         }
+    }
+
+    struct FailingCustomFetchProxy {
+        status: u16,
+        body: String,
+    }
+
+    #[async_trait]
+    impl CustomFetchProxy for FailingCustomFetchProxy {
+        async fn fetch(
+            &self,
+            _request: CustomFetchRequest,
+        ) -> Result<CustomFetchResponse, ProviderError> {
+            Ok(CustomFetchResponse {
+                status: self.status,
+                headers: HashMap::new(),
+                body: self.body.clone(),
+            })
+        }
+
+        async fn fetch_stream(
+            &self,
+            _request: CustomFetchRequest,
+        ) -> Result<CustomFetchStreamResponse, ProviderError> {
+            Ok(CustomFetchStreamResponse {
+                status: self.status,
+                headers: HashMap::new(),
+                stream: Box::pin(stream::iter(vec![Ok(self.body.clone())])),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_do_stream_proxy_error_includes_upstream_body() {
+        let body =
+            r#"{"error":{"message":"Unsupported model gpt-5.6","type":"invalid_request_error"}}"#
+                .to_string();
+        register_custom_fetch_proxy(
+            "test-provider-stream-error",
+            Arc::new(FailingCustomFetchProxy {
+                status: 400,
+                body: body.clone(),
+            }),
+        );
+
+        let model = OpenAIResponsesLanguageModel::new(
+            "gpt-5.6",
+            OpenAIResponsesConfig {
+                provider: "test-provider-stream-error".to_string(),
+                ..Default::default()
+            },
+        );
+        let result = model
+            .do_stream(StreamOptions {
+                generate: GenerateOptions {
+                    prompt: vec![Message::user("hello".to_string())],
+                    ..Default::default()
+                },
+            })
+            .await;
+
+        unregister_custom_fetch_proxy("test-provider-stream-error");
+
+        let err = match result {
+            Ok(_) => panic!("stream proxy 400 should be an error"),
+            Err(err) => err,
+        };
+        let message = err.to_string();
+        assert!(message.contains("status 400"), "message was: {message}");
+        assert!(
+            message.contains("Unsupported model gpt-5.6"),
+            "message was: {message}"
+        );
     }
 
     #[test]

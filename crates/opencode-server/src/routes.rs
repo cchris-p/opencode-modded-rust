@@ -262,6 +262,29 @@ fn session_to_info(session: &opencode_session::Session) -> SessionInfo {
     }
 }
 
+/// The provider/model a session last ran on, from the newest turn that recorded
+/// one. Assistant turns persist `model_provider`/`model_id` in their metadata,
+/// so this survives a server restart and is the durable source of truth for a
+/// resumed session that did not pass an explicit model.
+fn session_recorded_model(session: &opencode_session::Session) -> Option<String> {
+    session.messages.iter().rev().find_map(|message| {
+        let provider = message
+            .metadata
+            .get("model_provider")
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.is_empty());
+        let model = message
+            .metadata
+            .get("model_id")
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.is_empty())?;
+        Some(match provider {
+            Some(provider) => format!("{provider}/{model}"),
+            None => model.to_string(),
+        })
+    })
+}
+
 async fn persist_sessions_if_enabled(state: &Arc<ServerState>) {
     if let Err(err) = state.sync_sessions_to_storage().await {
         tracing::error!("failed to sync sessions to storage: {}", err);
@@ -3103,17 +3126,22 @@ async fn session_prompt(
         joined
     };
 
-    {
+    let recorded_model = {
         let sessions = state.sessions.lock().await;
-        if sessions.get(&id).is_none() {
+        let Some(session) = sessions.get(&id) else {
             return Err(ApiError::SessionNotFound(id));
-        }
-    }
+        };
+        session_recorded_model(session)
+    };
 
     let config = CONFIG_STATE.read().await;
+    // A resumed session must continue on the model it last ran on. Clients that
+    // pass an explicit model (the TUI, `run --model`) still win; when a client
+    // omits it (for example `run --continue`), fall back to the session's own
+    // recorded model before the workspace/config default.
+    let requested_model = req.model.as_deref().or(recorded_model.as_deref());
     let (provider, provider_id, model_id) =
-        resolve_provider_and_model(&state, req.model.as_deref(), config.model.as_deref(), None)
-            .await?;
+        resolve_provider_and_model(&state, requested_model, config.model.as_deref(), None).await?;
     drop(config);
 
     let accepted = accept_prompt_with_parts(
@@ -10550,5 +10578,58 @@ mod variant_listing_tests {
             synthetic_variant_names("opencode-go", &reasoning_model("gpt-5.5")),
             vec!["low", "medium", "high"]
         );
+    }
+}
+
+#[cfg(test)]
+mod session_recorded_model_tests {
+    use super::*;
+
+    fn assistant_with_model(
+        session_id: &str,
+        provider: &str,
+        model: &str,
+    ) -> opencode_session::SessionMessage {
+        let mut message = opencode_session::SessionMessage::assistant(session_id);
+        message
+            .metadata
+            .insert("model_provider".to_string(), serde_json::json!(provider));
+        message
+            .metadata
+            .insert("model_id".to_string(), serde_json::json!(model));
+        message
+    }
+
+    #[test]
+    fn uses_the_newest_recorded_turn() {
+        let mut session = opencode_session::Session::new("p", ".");
+        session.messages.push(assistant_with_model(
+            &session.id,
+            "ollama",
+            "inkling-2-mini:latest",
+        ));
+        // Tool-output assistant messages carry no model and must be skipped.
+        session
+            .messages
+            .push(opencode_session::SessionMessage::assistant(&session.id));
+        session.messages.push(assistant_with_model(
+            &session.id,
+            "opencode-go",
+            "deepseek-v4.1-flash",
+        ));
+
+        assert_eq!(
+            session_recorded_model(&session).as_deref(),
+            Some("opencode-go/deepseek-v4.1-flash")
+        );
+    }
+
+    #[test]
+    fn returns_none_when_no_turn_recorded_a_model() {
+        let mut session = opencode_session::Session::new("p", ".");
+        session
+            .messages
+            .push(opencode_session::SessionMessage::user(&session.id, "hi"));
+        assert_eq!(session_recorded_model(&session), None);
     }
 }

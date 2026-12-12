@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "QA"
 spec: "invariants/coding-session-behavior.md"
-status: "qa"
+status: "done"
 created: "2026-12-11"
 updated: "2026-12-12"
 ---
@@ -101,3 +101,16 @@ env -u SAIL_RESEARCH_API_KEY -u SAIL_API_KEY scripts/qa/sail-smoke.sh
 ```
 
 Result: pass. `cargo fmt --all` clean; the change is a shell script plus docs.
+
+## QA Verification addendum (2026-12-12, macOS aarch64)
+
+Re-ran the smoke on macOS (aarch64) from `development` @ `e25c75e`, binary built
+with the published native bundle. Key injected from OpenBao `secret/env/shared`
+via `openbao-secret-exec` (never printed):
+
+```sh
+SAIL_MODEL=sail/deepseek-ai/DeepSeek-V4.1-Flash-1017 scripts/qa/sail-smoke.sh
+# sail-smoke: PASSED (text + tool turn on sail/deepseek-ai/DeepSeek-V4.1-Flash-1017)  (exit 0)
+```
+
+Skip path with both key vars unset -> exit 0 with the skip message.

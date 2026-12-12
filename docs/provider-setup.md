@@ -19,13 +19,15 @@ The provider screen shows the effective provider, effective model, selection sou
 
 When you press `Enter` on a highlighted model in `Settings > Provider`, the selection is written to the project-local runtime config (`<workspace>/opencode.json`, which this repo gitignores) and becomes the default for new sessions and future runs. The same persistence applies when a model is chosen from the model-cycle dialog. Press `d` in `Settings > Provider` to clear the saved selection so the product default (`opencode-go/deepseek-v4.1-flash`) is effective again.
 
+Resuming a stored session (`--continue` / `--session`, or attaching to it) restores the provider/model that session last ran on instead of reverting to the current default. The newest assistant turn persists `model_provider`/`model_id`, so the model survives quitting the TUI and restarting the local server. An explicit `--model` still wins, which lets a profile launcher such as `ortii` move a resumed session to a different model on purpose. The same fallback is applied server-side for clients that omit `model` (for example `run --continue`).
+
 `opencode-go` is the fleet-default provider and is listed in `Settings > Provider`, `GET /provider`, `GET /config/providers`, and `auth list`. Its credential is the stored OpenCode Go connection (from `utilities/opencode-connect-go`); `OPENCODE_API_KEY` is shown as its environment credential. An env-only `OPENCODE_API_KEY` does not activate `opencode-go` on vanilla OpenCode, so the stored connection is what makes it usable.
 
 Do not pin a workspace `model` to a superseded default: a project `opencode.json{,c}` `model` outranks the product/fleet default, so a stale pin (historically `deepseek/deepseek-flash`) silently keeps the effective model off `opencode-go/deepseek-v4.1-flash`. Leave `model` unset in workspace config unless the workspace intentionally selects a different provider.
 
 Manual selection is **project-level**: it is stored in the workspace's own `opencode.json` and applies to that workspace, not to every workspace on the machine. The product default only applies while no manual selection exists, or after a reset.
 
-ORT does **not** read vanilla OpenCode's `~/.local/state/opencode/model.json`; that file is vanilla state and has no effect on this product. ORT resolves the model as: `OPENCODE_TUI_MODEL` (TUI `--model` / profile launcher) -> workspace `opencode.json`, then `opencode.jsonc` -> product default `opencode-go/deepseek-v4.1-flash`.
+ORT does **not** read vanilla OpenCode's `~/.local/state/opencode/model.json`; that file is vanilla state and has no effect on this product. ORT resolves the model as: `OPENCODE_TUI_MODEL` (TUI `--model` / profile launcher) -> the resumed session's recorded model (when a session is continued) -> workspace `opencode.json`, then `opencode.jsonc` -> product default `opencode-go/deepseek-v4.1-flash`.
 
 When Ollama is highlighted, press `u` to edit the Ollama host/base URL from the same screen.
 
@@ -118,6 +120,21 @@ Intentional deviations from vanilla OpenCode:
 - Refreshed OAuth access tokens are refreshed in the plugin host for the lifetime of the session; the refreshed token is not written back to the stored credential. The stored refresh token remains valid and is used on the next session.
 
 Verify auth state with `GET /auth/openai`: an OAuth login reports `auth_type: "oauth"`, and an API key reports `auth_type: "api"`.
+
+### Model availability with ChatGPT/Codex OAuth
+
+The OAuth plugin routes requests to the Codex backend
+(`https://chatgpt.com/backend-api/codex/responses`) and rewrites **both**
+`/responses` and `/chat/completions` to that endpoint. Two consequences:
+
+- The chat-completions fallback cannot succeed under OAuth — a chat-completions
+  body would be sent to the Responses endpoint — so the provider intentionally
+  skips it while the custom fetch proxy is active.
+- The Codex backend serves Codex-family models (for example `gpt-5.3-codex`),
+  not the wider OpenAI catalog. Selecting a non-Codex model such as `gpt-5.6` or
+  `gpt-5.6-luna` with an OAuth credential now fails fast with an actionable
+  error naming the model and explaining that an OpenAI API key is required,
+  instead of an opaque `status 400`.
 
 ## Model catalog freshness
 

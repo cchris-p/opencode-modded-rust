@@ -11,7 +11,7 @@ use ratatui::{
 };
 
 use super::context_usage;
-use crate::branding::{APP_NAME, APP_SHORT_NAME, APP_VERSION_DATE};
+use crate::branding::{APP_NAME, APP_SHORT_NAME, APP_VERSION};
 use crate::context::{AppContext, LspConnectionStatus, McpConnectionStatus, TodoStatus};
 use crate::theme::Theme;
 
@@ -540,7 +540,7 @@ impl Sidebar {
                     format!("{} ({}) ", APP_NAME, APP_SHORT_NAME),
                     Style::default().fg(theme.text).bold(),
                 ),
-                Span::styled(APP_VERSION_DATE, Style::default().fg(theme.text_muted)),
+                Span::styled(APP_VERSION, Style::default().fg(theme.text_muted)),
             ]),
         ];
 

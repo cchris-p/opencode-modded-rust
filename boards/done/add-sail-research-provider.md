@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "invariants/providers.md"
-status: "qa"
+status: "done"
 created: "2026-12-11"
 updated: "2026-12-12"
 ---
@@ -235,3 +235,38 @@ Live checks (key sourced from `~/.config/opencode/.env`, never printed):
 Note: the live runs also print a pre-existing "Ollama endpoint connection failed"
 probe warning because `OLLAMA_REMOTE_HOST` points at an unreachable host in this
 environment. It is unrelated to Sail and does not affect the Sail response.
+
+## QA Verification (2026-12-12, macOS aarch64)
+
+Machine: this checkout (`/Users/cchrisleepyles/apps/opencode-modded-rust`),
+`development` @ `e25c75e`, built on macOS (aarch64) with the published prebuilt
+native bundle (`macos-aarch64-2a642c10534f`) via `SCOPEMUX_PREBUILT_DIR`.
+Binary: `target/debug/opencode-modded-rust` (fresh `cargo build -p opencode-cli`).
+
+Surfaces (Sail key injected from OpenBao `secret/env/shared` via
+`openbao-secret-exec`; never printed):
+
+- `auth list` -> `sail  SAIL_RESEARCH_API_KEY  set`.
+- `models` -> `Provider: Sail Research (sail)` lists all 10 models with non-zero
+  Context/Output, including `deepseek-ai/DeepSeek-V4.1-Flash-1017` (1.0M / 384K)
+  and `deepseek-ai/DeepSeek-V4-Flash-0731` (1.0M / 1.0M).
+- With the key unset: `auth list` -> `sail  SAIL_RESEARCH_API_KEY  not set`; a
+  `run -m sail/...` fails cleanly with
+  `Set SAIL_RESEARCH_API_KEY or SAIL_API_KEY ...` and does not panic.
+
+Live (DeepSeek via Sail):
+
+```sh
+SAIL_MODEL=sail/deepseek-ai/DeepSeek-V4.1-Flash-1017 scripts/qa/sail-smoke.sh
+# sail-smoke: PASSED (text + tool turn on sail/deepseek-ai/DeepSeek-V4.1-Flash-1017)  (exit 0)
+```
+
+Tools:
+
+- `cargo fmt --all -- --check` clean.
+- `cargo test -p opencode-provider -p opencode-server -p opencode-tui -p opencode-cli`
+  -> all green (626 passed, 0 failed). One prior run hit a transient port flake in
+  `find_available_port_returns_base_when_free` (ports 64364/64365 briefly busy); it
+  passed on re-run and the full suite is green.
+
+Result: PASS. Sail provider verified on macOS against the live endpoint.

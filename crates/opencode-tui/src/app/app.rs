@@ -173,6 +173,10 @@ pub struct App {
     available_models: HashSet<String>,
     model_variants: HashMap<String, Vec<String>>,
     model_variant_selection: HashMap<String, Option<String>>,
+    /// True when the model was set explicitly for this launch (`--model` /
+    /// `OPENCODE_TUI_MODEL`). An explicit choice always wins over the model a
+    /// resumed session recorded, so `--model` keeps working as an override.
+    explicit_model_override: bool,
     pending_question_flow: Option<PendingQuestionFlow>,
     pending_initial_submit: bool,
     pending_session_sync: Option<String>,
@@ -203,6 +207,7 @@ impl App {
             .with_placeholder("Ask anything... \"Fix a TODO in the codebase\"");
         let mut pending_initial_submit = false;
         let mut initial_session_id: Option<String> = None;
+        let mut explicit_model_override = false;
 
         let workspace_identity = context.directory.read().clone();
 
@@ -222,6 +227,7 @@ impl App {
             if !model.is_empty() {
                 context.set_model_selection(model.to_string(), provider_from_model(model));
                 context.set_model_variant(None);
+                explicit_model_override = true;
             }
         }
         if let Ok(session_id) = std::env::var("OPENCODE_TUI_SESSION") {
@@ -340,6 +346,7 @@ impl App {
             available_models: HashSet::new(),
             model_variants: HashMap::new(),
             model_variant_selection: HashMap::new(),
+            explicit_model_override,
             pending_question_flow: None,
             pending_initial_submit,
             pending_session_sync: None,
@@ -401,6 +408,9 @@ impl App {
                 let _ = terminal::restore();
                 return Err(err);
             }
+            // The messages are already loaded, so restore the session's model
+            // before the first draw instead of waiting for the next sync tick.
+            app.apply_session_model(&session_id);
         }
         app.sync_prompt_spinner_style();
         app.sync_prompt_spinner_state();
@@ -4644,6 +4654,40 @@ impl App {
         Ok(())
     }
 
+    /// Restore the provider/model a resumed session last ran on.
+    ///
+    /// `--continue` and `--session` reopen a stored session, but without this
+    /// the first turn silently reverted to the workspace/config default. Each
+    /// assistant turn persists `model_provider`/`model_id`, so the newest
+    /// recorded model is the durable source of truth for the session.
+    ///
+    /// An explicit `--model` / `OPENCODE_TUI_MODEL` always wins, so a resumed
+    /// session can still be deliberately moved to a different model.
+    fn apply_session_model(&mut self, session_id: &str) {
+        if self.explicit_model_override {
+            return;
+        }
+        let recorded = {
+            let session_ctx = self.context.session.read();
+            session_ctx
+                .messages
+                .get(session_id)
+                .and_then(|messages| session_model_from_messages(messages))
+        };
+        let Some(model_ref) = recorded else {
+            // A brand-new session has no recorded turn; keep the current choice.
+            return;
+        };
+        if self.context.current_model.read().as_deref() == Some(model_ref.as_str()) {
+            return;
+        }
+        // The session's own model is authoritative even if the current provider
+        // setup no longer lists it: silently moving the session to a different
+        // model is the bug this fixes. If the model is genuinely unavailable the
+        // send path reports it instead of hiding the change.
+        self.set_active_model_selection(model_ref.clone(), provider_from_model(&model_ref));
+    }
+
     /// Persist a manually selected provider/model to the project-local runtime
     /// config so it becomes the default for new sessions and future runs, then
     /// make it the active in-memory selection.
@@ -6006,6 +6050,20 @@ fn provider_from_model(model: &str) -> Option<String> {
     Some(provider.to_string())
 }
 
+/// The provider/model a session last ran on, taken from the newest turn that
+/// recorded one. Assistant messages persist `model_provider`/`model_id` in
+/// their metadata, so this survives a server restart and a fresh resume.
+fn session_model_from_messages(messages: &[Message]) -> Option<String> {
+    messages.iter().rev().find_map(|message| {
+        message
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(str::to_string)
+    })
+}
+
 fn resolve_tui_base_url() -> String {
     if let Ok(value) = std::env::var("OPENCODE_TUI_BASE_URL") {
         let trimmed = value.trim();
@@ -6478,6 +6536,28 @@ mod tests {
         assert!(input_command_action("update").is_none());
         assert!(input_command_action("/help").is_none());
         assert!(input_command_action("please /update").is_none());
+    }
+
+    #[test]
+    fn session_model_from_messages_uses_the_newest_recorded_model() {
+        let user = message_with_role("msg_user", MessageRole::User, "hello");
+        let mut first = assistant_message(Vec::new());
+        first.model = Some("ollama/inkling-2-mini:latest".to_string());
+        let tool_output = message_with_role("msg_tool", MessageRole::Assistant, "tool output");
+        let mut second = assistant_message(Vec::new());
+        second.model = Some("opencode-go/deepseek-v4.1-flash".to_string());
+
+        assert_eq!(
+            session_model_from_messages(&[user, first, tool_output, second]).as_deref(),
+            Some("opencode-go/deepseek-v4.1-flash")
+        );
+    }
+
+    #[test]
+    fn session_model_from_messages_ignores_turns_without_a_model() {
+        let user = message_with_role("msg_user", MessageRole::User, "hello");
+        assert_eq!(session_model_from_messages(&[]), None);
+        assert_eq!(session_model_from_messages(&[user]), None);
     }
 
     #[test]

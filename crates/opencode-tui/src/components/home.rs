@@ -8,7 +8,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::branding::{APP_SHORT_NAME, APP_VERSION_DATE};
+use crate::branding::{APP_SHORT_NAME, APP_VERSION};
 use crate::components::Prompt;
 use crate::context::{AppContext, McpConnectionStatus};
 use crate::ui::workspace_location_label;
@@ -230,7 +230,7 @@ impl HomeView {
         };
 
         // Right: branding + date version
-        let version_text = format!("{} {}", APP_SHORT_NAME, APP_VERSION_DATE);
+        let version_text = format!("{} {}", APP_SHORT_NAME, APP_VERSION);
 
         // Calculate padding
         let left_len = dir_text.len();
@@ -337,6 +337,7 @@ fn parse_tip_highlights(tip: &str, theme: &crate::theme::Theme) -> Vec<Span<'sta
 #[cfg(test)]
 mod tests {
     use super::{tips_visible, HomeView};
+    use crate::branding::{APP_SHORT_NAME, APP_VERSION};
     use crate::components::Prompt;
     use crate::context::AppContext;
     use ratatui::layout::Rect;
@@ -387,5 +388,45 @@ mod tests {
             "visible home prompt must reserve a render area"
         );
         assert_eq!(draft, "pending draft");
+    }
+
+    fn draw_home_text() -> String {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        let prompt = Prompt::new(context.clone());
+        let home = HomeView::new(context.clone());
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                home.render_with_prompt(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+
+        let buffer = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                text.push_str(buffer.get(x, y).symbol());
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    #[test]
+    fn footer_shows_running_package_version_not_hardcoded_date() {
+        let expected = format!("{} {}", APP_SHORT_NAME, APP_VERSION);
+        let text = draw_home_text();
+        assert!(
+            text.contains(&expected),
+            "home footer should render {expected:?}, got:\n{text}"
+        );
+        assert!(
+            !text.contains("2026.02.23"),
+            "home footer must not render the retired hardcoded date, got:\n{text}"
+        );
     }
 }

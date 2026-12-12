@@ -6,7 +6,7 @@
 
 - `APP_NAME`: `opencode-modded-rust`
 - `APP_SHORT_NAME`: `omr`
-- `APP_VERSION_DATE`: `2026.02.23`
+- `APP_VERSION`: the running binary's package version (`env!("CARGO_PKG_VERSION")`)
 
 Defined in: `crates/opencode-tui/src/branding.rs`
 
