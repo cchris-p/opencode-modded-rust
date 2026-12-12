@@ -732,7 +732,13 @@ async fn get_session_todos(
 
 #[derive(Debug, Deserialize)]
 pub struct ForkSessionRequest {
+    #[serde(default)]
     pub message_id: Option<String>,
+    /// Vanilla-explicit boundary: `"through"` copies the whole session,
+    /// `"before"` copies messages strictly before `message_id`. When absent,
+    /// the legacy `Option<message_id>` behaviour is preserved.
+    #[serde(default, rename = "type")]
+    pub boundary: Option<String>,
 }
 
 async fn fork_session(
@@ -740,11 +746,16 @@ async fn fork_session(
     Path(id): Path<String>,
     Json(req): Json<ForkSessionRequest>,
 ) -> Result<Json<SessionInfo>> {
+    let message_id = match req.boundary.as_deref() {
+        Some("through") => None,
+        Some("before") => req.message_id.clone(),
+        _ => req.message_id.clone(),
+    };
     let forked = state
         .sessions
         .lock()
         .await
-        .fork(&id, req.message_id.as_deref())
+        .fork(&id, message_id.as_deref())
         .ok_or_else(|| ApiError::SessionNotFound(id))?;
     persist_sessions_if_enabled(&state).await;
     Ok(Json(session_to_info(&forked)))
@@ -1544,6 +1555,56 @@ mod session_queue_tests {
             .await
             .create("default", "/tmp/gate001-queue-test");
         (state, session.id)
+    }
+
+    #[tokio::test]
+    async fn fork_boundary_through_copies_all_and_before_excludes_target() {
+        let (state, session_id) = test_state_with_session().await;
+        let (first_id, second_id) = {
+            let mut sessions = state.sessions.lock().await;
+            let session = sessions.get_mut(&session_id).unwrap();
+            let first = opencode_session::SessionMessage::user(&session_id, "one");
+            let second = opencode_session::SessionMessage::user(&session_id, "two");
+            session.messages.push(first.clone());
+            session.messages.push(second.clone());
+            (first.id, second.id)
+        };
+
+        let through = fork_session(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(ForkSessionRequest {
+                message_id: None,
+                boundary: Some("through".to_string()),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+
+        let before = fork_session(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(ForkSessionRequest {
+                message_id: Some(second_id.clone()),
+                boundary: Some("before".to_string()),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+
+        let sessions = state.sessions.lock().await;
+        let through_messages = &sessions.get(&through.id).unwrap().messages;
+        let before_messages = &sessions.get(&before.id).unwrap().messages;
+        assert_eq!(through_messages.len(), 2, "through keeps the whole session");
+        assert_eq!(
+            before_messages.len(),
+            1,
+            "before excludes the target message"
+        );
+        assert_eq!(before_messages[0].id, first_id);
+        assert!(!before_messages.iter().any(|m| m.id == second_id));
     }
 
     /// Pretend a run already owns the session so `accept_prompt` never starts a

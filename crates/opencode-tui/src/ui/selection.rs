@@ -66,6 +66,13 @@ impl Selection {
         self.dragging
     }
 
+    /// True when anchor and cursor coincide, i.e. the gesture was a click and
+    /// not a drag. Used to distinguish "open message actions" from selecting
+    /// transcript text.
+    pub fn is_click(&self) -> bool {
+        matches!((self.anchor, self.cursor), (Some(a), Some(b)) if a == b)
+    }
+
     /// Returns the normalized range: (top-left, bottom-right) in reading order.
     fn range(&self) -> Option<((u16, u16), (u16, u16))> {
         match (self.anchor, self.cursor) {
