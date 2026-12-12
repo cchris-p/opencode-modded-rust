@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "todo"
+status: "qa"
 created: "2026-12-12"
 updated: "2026-12-12"
 ---
@@ -116,3 +116,43 @@ Expected: no plugin-host child outlives the server/session that spawned it.
 ## Disposition
 
 Open — filed from host-capacity analysis 2026-12-12.
+## Fix Implemented (2026-12-12)
+
+- **Graceful shutdown wired.** `opencode_server::routes::shutdown_plugins()` (idempotent
+  via an atomic guard) calls `PluginLoader::shutdown_all()`. Invoked from
+  `run_server_command` after the serve future returns and from a combined
+  SIGTERM/Ctrl-C handler (`run_server_until_shutdown` / `wait_for_shutdown_signal`).
+- **Linux parent-death coupling.** `PluginSubprocess::spawn` installs `pre_exec` ->
+  `prctl(PR_SET_PDEATHSIG, SIGKILL)` and re-checks `getppid()` against the recorded
+  parent to close the fork/prctl race (aborts exec if the parent already died). This
+  covers SIGKILL/OOM-killed servers that never run Drop.
+- **Cross-platform reaper.** `server_lifecycle::reap_orphaned_plugin_hosts()` matches
+  only args naming `<cache>/opencode/plugin-host.ts` (exact path, `file://` form, or an
+  `opencode/plugin-host.ts` suffix), reuses the orphan predicate (`ppid<=1` or dead
+  parent), and reads `/proc` on Linux or `ps -ww -Ao pid=,ppid=,command=` on macOS.
+  Called from `prepare_local_tui_server` after `reap_orphaned_servers`, and from
+  `debug servers --clean`.
+- **Tests.** Matcher accepts the loader script and `file://` form and rejects unrelated
+  bun/node scripts; the `ps` parser keeps only plugin hosts and skips self; the orphan
+  predicate flags PID 1 / dead parents and spares live parents.
+
+## Verification (Gate 1)
+
+- `cargo fmt --all --check` — pass.
+- `cargo clippy -p opencode-plugin -p opencode-cli --all-targets` — pass (hard errors).
+  The repo has not adopted `-D warnings`; adding it trips pre-existing
+  `derivable_impls` lints in `opencode-types`, which this change does not touch.
+- `cargo test -p opencode-plugin --lib` — 4 passed.
+- `cargo test -p opencode-cli` (bin target; the crate has no `--lib` target) — 47 passed
+  with `--test-threads=1`. The only parallel failure is the pre-existing
+  `find_available_port_returns_base_when_free` ephemeral-port race, unrelated to this change.
+- Manual macOS reaper check with a real orphan present: `debug servers --clean` reaped
+  the two PPID-1 plugin hosts (a genuine `bun` orphan, pid 93847, plus a synthetic one)
+  and left every live-parent plugin host running.
+
+Pending QA on the merged `development` build: the Linux-only PDEATHSIG path (normal quit
+and `SIGKILL` the `serve` process, then `pgrep -af plugin-host.ts` on mb1).
+
+## PR / Merge
+
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/265

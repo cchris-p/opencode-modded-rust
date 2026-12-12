@@ -43,6 +43,14 @@ pub struct ServeProcess {
     pub args: Vec<String>,
 }
 
+/// A `plugin-host.ts` subprocess discovered on the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginHostProcess {
+    pub pid: u32,
+    pub ppid: u32,
+    pub args: Vec<String>,
+}
+
 /// Install the parent-liveness watchdog in the current process.
 ///
 /// Only active when the TUI launched this process and set [`PARENT_PID_ENV`].
@@ -142,6 +150,22 @@ pub fn serve_processes() -> Vec<ServeProcess> {
     collect_serve_processes()
 }
 
+/// Reap orphaned `plugin-host.ts` children left behind by a dead server.
+///
+/// BUG-102: matches only processes whose arguments name the loader's own script
+/// (`<cache>/opencode/plugin-host.ts`), so unrelated bun/node processes are
+/// never touched. Works on Linux (`/proc`) and macOS (`ps`).
+pub fn reap_orphaned_plugin_hosts() -> Vec<u32> {
+    let mut reaped = Vec::new();
+    for process in collect_plugin_host_processes() {
+        if is_orphaned_ppid(process.ppid) {
+            terminate_process(process.pid);
+            reaped.push(process.pid);
+        }
+    }
+    reaped
+}
+
 /// True when `process` is a `serve` process of `current_exe` running in
 /// `workspace` whose owning parent is no longer alive.
 pub fn is_orphaned_serve(process: &ServeProcess, workspace: &Path, current_exe: &Path) -> bool {
@@ -159,17 +183,46 @@ pub fn is_orphaned_serve(process: &ServeProcess, workspace: &Path, current_exe: 
 
 /// True when the process has no live owner (reparented or owner gone).
 pub fn is_orphaned(process: &ServeProcess) -> bool {
+    is_orphaned_ppid(process.ppid)
+}
+
+/// True when a process with parent `ppid` has no live owner.
+pub fn is_orphaned_ppid(ppid: u32) -> bool {
     // PID 1 (or a subreaper) owns reparented processes.
-    if process.ppid <= 1 {
+    if ppid <= 1 {
         return true;
     }
-    !process_exists(process.ppid)
+    !process_exists(ppid)
 }
 
 // --- purity helpers (unit tested) -----------------------------------------
 
 fn is_serve_invocation(args: &[String]) -> bool {
     args.iter().skip(1).any(|arg| arg == "serve")
+}
+
+/// The script path the plugin loader writes and runs.
+fn expected_plugin_host_script() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("opencode")
+        .join("plugin-host.ts")
+}
+
+/// True when `arg` names the plugin-host script.
+///
+/// Matches the exact cache path the loader writes or any `file://`-prefixed
+/// form of it, plus the same `opencode/plugin-host.ts` suffix under a different
+/// cache root. Component-aware, so a bare `bun`/`node` process is never matched.
+fn is_plugin_host_script(arg: &str, expected: &Path) -> bool {
+    let raw = arg.strip_prefix("file://").unwrap_or(arg);
+    let path = Path::new(raw);
+    path == expected || path.ends_with("opencode/plugin-host.ts")
+}
+
+fn is_plugin_host_invocation(args: &[String]) -> bool {
+    let expected = expected_plugin_host_script();
+    args.iter().any(|arg| is_plugin_host_script(arg, &expected))
 }
 
 fn same_exe(candidate: &Path, current: &Path) -> bool {
@@ -374,6 +427,81 @@ fn parse_lsof_cwd_output(text: &str) -> std::collections::HashMap<u32, PathBuf> 
         }
     }
     cwds
+}
+
+// --- plugin-host process inspection ---------------------------------------
+
+#[cfg(target_os = "linux")]
+fn collect_plugin_host_processes() -> Vec<PluginHostProcess> {
+    use std::fs;
+
+    let self_pid = std::process::id();
+    let mut processes = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return processes;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid == self_pid {
+            continue;
+        }
+        let base = entry.path();
+        let Ok(cmdline) = fs::read(base.join("cmdline")) else {
+            continue;
+        };
+        let args = parse_cmdline(&cmdline);
+        if !is_plugin_host_invocation(&args) {
+            continue;
+        }
+        let ppid = fs::read_to_string(base.join("status"))
+            .ok()
+            .and_then(|status| parse_ppid(&status))
+            .unwrap_or(0);
+        processes.push(PluginHostProcess { pid, ppid, args });
+    }
+    processes
+}
+
+/// macOS has no procfs; enumerate plugin-host commands with `ps`. The script
+/// path is matched from the command line, so an empty cwd is not a problem.
+#[cfg(not(target_os = "linux"))]
+fn collect_plugin_host_processes() -> Vec<PluginHostProcess> {
+    let output = std::process::Command::new("ps")
+        .args(["-ww", "-Ao", "pid=,ppid=,command="])
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    parse_ps_plugin_host_output(&String::from_utf8_lossy(&output.stdout), std::process::id())
+}
+
+/// Parse `ps -Ao pid=,ppid=,command=` output into plugin-host processes.
+///
+/// Kept platform-independent so it can be unit tested on Linux CI even though
+/// only the non-Linux collector calls it.
+#[allow(dead_code)]
+fn parse_ps_plugin_host_output(text: &str, self_pid: u32) -> Vec<PluginHostProcess> {
+    let mut processes = Vec::new();
+    for line in text.lines() {
+        let Some((pid, ppid, command)) = split_ps_line(line) else {
+            continue;
+        };
+        if pid == self_pid {
+            continue;
+        }
+        let args: Vec<String> = command.split_whitespace().map(str::to_string).collect();
+        if !is_plugin_host_invocation(&args) {
+            continue;
+        }
+        processes.push(PluginHostProcess { pid, ppid, args });
+    }
+    processes
 }
 
 #[cfg(unix)]
@@ -636,5 +764,77 @@ n/Users/u/other
         let mut processes = collect_serve_processes_ps();
         enrich_cwds_with_lsof(&mut processes);
         assert!(!processes.iter().any(|p| p.pid == std::process::id()));
+    }
+
+    #[test]
+    fn plugin_host_matcher_accepts_loader_script() {
+        let script = expected_plugin_host_script();
+        let args = vec![
+            "/usr/bin/bun".to_string(),
+            "run".to_string(),
+            script.display().to_string(),
+        ];
+        assert!(is_plugin_host_invocation(&args));
+    }
+
+    #[test]
+    fn plugin_host_matcher_accepts_file_url() {
+        let script = expected_plugin_host_script();
+        let args = vec![
+            "/usr/bin/node".to_string(),
+            format!("file://{}", script.display()),
+        ];
+        assert!(is_plugin_host_invocation(&args));
+    }
+
+    #[test]
+    fn plugin_host_matcher_rejects_unrelated_runtimes() {
+        assert!(!is_plugin_host_invocation(&[
+            "/usr/bin/bun".to_string(),
+            "run".to_string(),
+            "/home/u/project/other.ts".to_string(),
+        ]));
+        assert!(!is_plugin_host_invocation(&[
+            "/usr/bin/node".to_string(),
+            "server.js".to_string(),
+        ]));
+        // Same script name outside an `opencode` directory is not the loader's.
+        assert!(!is_plugin_host_invocation(&[
+            "/usr/bin/bun".to_string(),
+            "run".to_string(),
+            "/tmp/plugin-host.ts".to_string(),
+        ]));
+    }
+
+    #[test]
+    fn ps_plugin_host_output_keeps_only_plugin_hosts() {
+        let script = expected_plugin_host_script();
+        let text = format!(
+            "\
+  100     1 /usr/bin/bun run {}
+  200   100 /usr/bin/bun run /home/u/project/other.ts
+  300     1 /usr/bin/node server.js
+",
+            script.display()
+        );
+        let processes = parse_ps_plugin_host_output(&text, 999);
+        assert_eq!(processes.len(), 1);
+        assert_eq!(processes[0].pid, 100);
+        assert_eq!(processes[0].ppid, 1);
+    }
+
+    #[test]
+    fn ps_plugin_host_output_skips_self() {
+        let script = expected_plugin_host_script();
+        let text = format!("  42     1 /usr/bin/bun run {}\n", script.display());
+        assert!(parse_ps_plugin_host_output(&text, 42).is_empty());
+    }
+
+    #[test]
+    fn orphaned_ppid_predicate_flags_init_and_dead_parents() {
+        assert!(is_orphaned_ppid(0));
+        assert!(is_orphaned_ppid(1));
+        // The current process is alive, so its children are owned.
+        assert!(!is_orphaned_ppid(std::process::id()));
     }
 }

@@ -9706,10 +9706,29 @@ fn parse_auth_info_payload(payload: serde_json::Value) -> Option<AuthInfo> {
 
 static PLUGIN_LOADER: std::sync::OnceLock<Arc<PluginLoader>> = std::sync::OnceLock::new();
 
+/// Guards [`shutdown_plugins`] so the normal exit path and the SIGTERM/Ctrl-C
+/// handler cannot both drive `PluginLoader::shutdown_all`.
+static PLUGINS_SHUT_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Register the global PluginLoader so routes can access auth bridges.
 /// Called once during server startup after plugins are loaded.
 pub fn set_plugin_loader(loader: Arc<PluginLoader>) {
     let _ = PLUGIN_LOADER.set(loader);
+}
+
+/// Gracefully shut down every loaded plugin host.
+///
+/// BUG-102: `PluginLoader::shutdown_all` had no call sites, so even a clean
+/// server shutdown left `plugin-host.ts` children running. Call this from the
+/// server's normal exit path and from the SIGTERM/Ctrl-C handler. Idempotent:
+/// only the first invocation reaches the loader.
+pub async fn shutdown_plugins() {
+    if PLUGINS_SHUT_DOWN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    if let Some(loader) = get_plugin_loader() {
+        loader.shutdown_all().await;
+    }
 }
 
 fn get_plugin_loader() -> Option<&'static Arc<PluginLoader>> {
