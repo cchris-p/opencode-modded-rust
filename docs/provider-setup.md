@@ -121,6 +121,21 @@ Intentional deviations from vanilla OpenCode:
 
 Verify auth state with `GET /auth/openai`: an OAuth login reports `auth_type: "oauth"`, and an API key reports `auth_type: "api"`.
 
+### Model availability with ChatGPT/Codex OAuth
+
+The OAuth plugin routes requests to the Codex backend
+(`https://chatgpt.com/backend-api/codex/responses`) and rewrites **both**
+`/responses` and `/chat/completions` to that endpoint. Two consequences:
+
+- The chat-completions fallback cannot succeed under OAuth — a chat-completions
+  body would be sent to the Responses endpoint — so the provider intentionally
+  skips it while the custom fetch proxy is active.
+- The Codex backend serves Codex-family models (for example `gpt-5.3-codex`),
+  not the wider OpenAI catalog. Selecting a non-Codex model such as `gpt-5.6` or
+  `gpt-5.6-luna` with an OAuth credential now fails fast with an actionable
+  error naming the model and explaining that an OpenAI API key is required,
+  instead of an opaque `status 400`.
+
 ## Model catalog freshness
 
 Provider and model listings are backed by the vanilla `models.dev` catalog (`https://models.opencode.ai/api.json`), cached at `dirs::cache_dir()/opencode/models.json`. The cache is not frozen after the first fetch:
