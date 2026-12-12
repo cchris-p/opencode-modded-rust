@@ -1,11 +1,11 @@
 ---
-id: "BUG-098"
+id: "BUG-101"
 title: "OpenAI Codex OAuth path returns an opaque 400 for non-Codex model ids and skips the chat-completions fallback"
 priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "docs/provider-setup.md"
-status: "todo"
+status: "done"
 created: "2026-12-12"
 updated: "2026-12-12"
 ---
@@ -109,3 +109,20 @@ does not serve (including the `gpt-5.6*` ids used above) produces the 400.
   "status 400".
 - Confirm the working default path (`opencode-go/deepseek-v4.1-flash`) is
   unaffected.
+
+
+## Disposition
+
+- **Duplicate** — the defect (custom-fetch streaming `>= 400` discarding the
+  upstream body) was fixed directly on `development` in commit `de7f0e3` under
+  `BUG-100` (2026-12-12): `boards/qa/BUG-100-streaming-proxy-error-drops-upstream-body.md`.
+- Provenance correction: the reproduction here is real. Session
+  `ses_d33040524bd545008b82ca68a0e94ea2` lives in the ORT app DB
+  `~/Library/Application Support/opencode-ort/opencode.db`, directory
+  `/Users/lapis/standards`, with two assistant turns on `provider=openai`
+  (models `gpt-5.6-luna` and `gpt-5.6`), both `finish_reason=error` and
+  `error=API error (status 400): custom fetch stream request failed with status 400`.
+- Not covered by `BUG-100` (owner decision, not fixed): whether to keep skipping
+  the chat-completions fallback while the Codex custom-fetch proxy is active, and
+  whether to constrain the OpenAI model picker to models the active auth mode
+  actually serves.
