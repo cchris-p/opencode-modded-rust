@@ -90,3 +90,17 @@ custom-fetch error branch).
 **Verify:** `cargo test -p opencode-provider --lib responses::runtime_tests`.
 **Follow-up:** reproduce a Codex OAuth `gpt-5.6` 400 and file the actual upstream
 rejection (now readable) as its own card.
+
+
+## Related / provenance correction
+
+- `BUG-101` (`boards/done/BUG-101-openai-codex-oauth-400-opaque-and-no-chat-fallback.md`)
+  is the duplicate report filed from the originating session
+  `ses_d33040524bd545008b82ca68a0e94ea2` (`~/Library/Application Support/opencode-ort/opencode.db`,
+  dir `/Users/lapis/standards`): two failed turns on `provider=openai`, models
+  `gpt-5.6-luna` then `gpt-5.6`, both `finish_reason=error` and
+  `error=API error (status 400): custom fetch stream request failed with status 400`.
+- The provenance note above (session/card "do not exist") was a stale-checkout
+  artifact: the session and the card both exist. It also tracks the deferred
+  fallback/picker policy decision, which this card intentionally leaves out of
+  scope.
