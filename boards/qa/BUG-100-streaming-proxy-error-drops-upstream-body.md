@@ -1,6 +1,6 @@
 ---
 id: "BUG-100"
-title: "Custom-fetch (OAuth/Codex) streaming errors discard the upstream body, surfacing only \"status 400\""
+title: "OpenAI Codex OAuth: opaque streamed 400s, and non-Codex models fail without guidance"
 priority: "P2"
 type: "bug"
 area: "BUG"
@@ -36,11 +36,9 @@ Reported against Codex OAuth `gpt-5.6` / `gpt-5.6-luna` runs where `/responses`
 returned `400` and every turn failed with the bare status message. Auth was not
 the cause (an auth failure would be `401`, and the plugin bridge still loaded).
 
-Provenance note: the original report referenced a board card `BUG-098`, a commit
-`d60753f`, and a session `ses_d33040524…` in `/Users/lapis/standards`. None of
-those exist in this repository or this machine's session store; `BUG-098` is the
-unrelated Ollama-probe-noise card. This card was opened for the code defect that
-*is* real and reproducible in-tree. The upstream 400 root cause is still unknown.
+Provenance: the original report is recorded in `BUG-101` (the duplicate filed
+from session `ses_d33040524bd545008b82ca68a0e94ea2`). The stale-checkout note
+below is superseded by the `Related / provenance correction` section.
 
 ## Evidence / root cause
 
@@ -52,44 +50,68 @@ unrelated Ollama-probe-noise card. This card was opened for the code defect that
   exposes only `status`, `headers`, and a chunk `stream` — there is no `body`
   field, so the body must be drained from the stream on the error path.
 - `crates/opencode-provider/src/openai.rs` (`chat_stream`) intentionally skips the
-  chat-completions fallback while a custom fetch proxy is active. That is
-  correct for OAuth bridging (the legacy path uses the provider `api_key`, not
-  the bridged credential), so it is **not** changed here.
+  chat-completions fallback while a custom fetch proxy is active. This is
+  required, not incidental: the bundled `codex-auth.ts` plugin rewrites **both**
+  `/v1/responses` and `/chat/completions` to
+  `https://chatgpt.com/backend-api/codex/responses`. A chat-completions body sent
+  there would always 400, so fallback can never succeed under OAuth.
+- The Codex backend serves Codex-family models. The `models.dev` catalog lists
+  only `gpt-5.3-codex` in the `gpt-codex` family; `gpt-5.6` and `gpt-5.6-luna`
+  are `gpt-sol`/`gpt-luna` platform models that require an OpenAI API key. That
+  is the upstream `400`.
 
 ## Fix
 
-- On a proxied streaming `>=400`, drain up to 4 KiB of the error stream and
-  include it in the `ApiErrorWithStatus` message (falling back to the status-only
-  message when the body is empty).
-- Add `responses::runtime_tests::test_do_stream_proxy_error_includes_upstream_body`
-  covering a `400` proxy response with a JSON error body.
+Two parts, merged directly into `development`:
+
+1. **Surface the body** (`de7f0e3`). On a proxied streaming `>=400`, drain up to
+   4 KiB of the error stream and include it in the `ApiErrorWithStatus` message
+   (falling back to the status-only message when empty). Test:
+   `responses::runtime_tests::test_do_stream_proxy_error_includes_upstream_body`.
+2. **Fail fast with an actionable error** (`fca7acf`). When the OpenAI custom
+   fetch proxy is active, `chat`/`chat_stream` gate on `is_codex_served_model`:
+   a non-Codex id such as `gpt-5.6` is rejected before the request with a message
+   naming the model, explaining the Codex backend only serves Codex-family
+   models, and pointing at API-key auth. Gate: `codex_oauth_model_gate`; tested
+   by `openai::tests::oauth_gate_rejects_non_codex_model_only_when_proxy_active`.
+   `docs/provider-setup.md` documents the model-availability rule and why the
+   fallback is skipped.
 
 ## Verification
 
-- `cargo test -p opencode-provider --lib` -> 166 passed (includes the new test).
+- `cargo test -p opencode-provider --lib` -> 168 passed (includes both new
+  tests).
 - `cargo fmt --all -- --check` clean.
 
-## Not in scope
+## Out of scope
 
-- Diagnosing why the upstream `/responses` returns `400` for a given model. This
-  card only makes that answer visible instead of swallowing it.
-- Changing the OAuth fallback policy in `openai.rs`.
+- Making `gpt-5.6`/`gpt-5.6-luna` work over Codex OAuth. They are not served by
+  the Codex backend; the supported path is an OpenAI API key.
+- Re-enabling the chat-completions fallback: the OAuth plugin rewrite makes it
+  impossible, so this is a non-goal.
+- Picker-level filtering of non-Codex ids (the request-time gate is the
+  backstop; picker filtering can be a separate UX card).
 
 ## Completion
 
-- Merged directly into `development` (commit `de7f0e3`, 2026-12-12) at owner
-  request; no PR/branch.
-- Card stays in `qa` until a QA pass reproduces the proxied 400 and confirms the
-  upstream body now appears in the error.
+- `de7f0e3` — body surfaced; `fca7acf` — non-Codex models fail fast. Both merged
+  directly into `development` at owner request; no PR/branch.
+- Card stays in `qa` until a QA pass confirms (a) the actionable error for
+  `openai/gpt-5.6` under OAuth and (b) a Codex model (`gpt-5.3-codex`) still
+  reaches the backend with the body now visible on failure.
 
 ## Next Agent Instructions
 
-**Current state:** Fixed and merged into `development` (`de7f0e3`); card in `qa`.
-**Start here:** `crates/opencode-provider/src/responses.rs` (`do_stream`,
-custom-fetch error branch).
-**Verify:** `cargo test -p opencode-provider --lib responses::runtime_tests`.
-**Follow-up:** reproduce a Codex OAuth `gpt-5.6` 400 and file the actual upstream
-rejection (now readable) as its own card.
+**Current state:** Both fixes merged into `development` (`de7f0e3`, `fca7acf`); card in `qa`.
+**Start here:** `crates/opencode-provider/src/openai.rs` (`codex_oauth_model_gate`)
+and `crates/opencode-provider/src/responses.rs` (`do_stream` custom-fetch branch).
+**Verify:** `cargo test -p opencode-provider --lib`; then QA the OAuth path:
+`openai/gpt-5.6` must return the actionable error, `openai/gpt-5.3-codex` must
+reach the backend.
+**Follow-up:** if a Codex model also 400s, the surfaced body now shows the real
+reason; file that as its own card.
+**Do not:** re-enable the chat-completions fallback under OAuth or promote to
+`done` without recorded QA/owner direction.
 
 
 ## Related / provenance correction
