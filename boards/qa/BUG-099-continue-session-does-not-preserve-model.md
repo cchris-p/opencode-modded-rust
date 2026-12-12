@@ -94,3 +94,7 @@ Root cause:
   and `run --model` behavior unchanged.
 - `cargo fmt --all -- --check` clean; `cargo test -p opencode-tui` 299 passed;
   `cargo test -p opencode-server` 94 + 3 integration passed.
+
+## PR
+
+- https://github.com/cchris-p/opencode-modded-rust/pull/260 (`development` base)
