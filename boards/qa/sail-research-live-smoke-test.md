@@ -5,8 +5,9 @@ priority: "P2"
 type: "feature"
 area: "QA"
 spec: "invariants/coding-session-behavior.md"
-status: "hold"
+status: "qa"
 created: "2026-12-11"
+updated: "2026-12-12"
 ---
 
 # Add an env-gated live Sail Research smoke test
@@ -55,3 +56,48 @@ provider path is verified against the real endpoint, not just unit tests. Follow
 
 - `FEAT-094` Add Sail Research as a first-class ORT provider
 - `QA-001` `scripts/qa/stream-smoke.sh` precedent
+
+## Dev Notes (2026-12-12)
+
+- Blocked on `FEAT-094`, which merged to `development` as `ab686d2`
+  (PR #257). This card was promoted from `hold` and is implemented on
+  `qa/QA-004-sail-smoke-test` (commit `2f30d7a`).
+- `scripts/qa/sail-smoke.sh` is executable and:
+  - exits 0 with a skip message when neither `SAIL_RESEARCH_API_KEY` nor
+    `SAIL_API_KEY` is set;
+  - sources `scripts/qa/ort-qa-lib.sh` for an isolated `HOME`/XDG tree and DB,
+    so it never touches the operator store;
+  - starts a fresh isolated ORT server with the key passed only into the server
+    process environment (never printed or echoed);
+  - runs one text turn (`Reply with exactly: OK`) and asserts a completed,
+    error-free assistant reply with non-empty text;
+  - runs one tool turn (`List the files in this workspace using a tool.`) and
+    asserts a persisted `tool_result` with `is_error: false`, non-empty content,
+    and an idle run;
+  - reports only the model id and pass/fail.
+- `docs/provider-setup.md` documents the run command.
+
+## QA Verification (2026-12-12)
+
+Machine: `matrillobase1`. Model: `sail/zai-org/GLM-5.3` (default in the script).
+
+Live run (key sourced from `~/.config/opencode/.env`, never printed):
+
+```sh
+set -a; . ~/.config/opencode/.env; set +a
+scripts/qa/sail-smoke.sh
+# sail-smoke: starting isolated server on http://127.0.0.1:34137
+# sail-smoke: session=ses_c316a717b5f44973a60c334cce5ffe93 model=sail/zai-org/GLM-5.3
+# sail-smoke: text turn
+# sail-smoke: tool turn
+# sail-smoke: PASSED (text + tool turn on sail/zai-org/GLM-5.3)   (exit 0)
+```
+
+Skip path:
+
+```sh
+env -u SAIL_RESEARCH_API_KEY -u SAIL_API_KEY scripts/qa/sail-smoke.sh
+# sail-smoke: SAIL_RESEARCH_API_KEY/SAIL_API_KEY unset; skipping live smoke.  (exit 0)
+```
+
+Result: pass. `cargo fmt --all` clean; the change is a shell script plus docs.

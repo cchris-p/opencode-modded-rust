@@ -93,6 +93,15 @@ opencode-modded-rust run -m sail/zai-org/GLM-5.3 "Reply with exactly: OK"
 form after the provider prefix. Sail is not the product default and does not
 change `opencode-go/deepseek-v4.1-flash`.
 
+For a repeatable live check, run the env-gated smoke test. It starts an isolated
+server and DB, runs one text turn and one tool-bearing turn on a Sail model,
+skips cleanly when the key is absent, and never prints the key:
+
+```sh
+set -a; . ~/.config/opencode/.env; set +a
+scripts/qa/sail-smoke.sh
+```
+
 ## OpenAI / Codex authentication
 
 Selecting the `openai` provider and pressing `l` opens an auth-method chooser when the plugin reports more than one method. The Rust product mirrors vanilla OpenCode's OpenAI/Codex auth surface:
