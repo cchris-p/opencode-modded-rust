@@ -1,6 +1,6 @@
 ---
 id: "BUG-104"
-title: "OpenAI model catalog is inaccurate: Codex models are missing from the OAuth list and the API list drifts from what is actually supported"
+title: "OpenAI model catalog is inaccurate: Codex models missing, API list drifts, and deprecated models are hidden"
 priority: "P1"
 type: "bug"
 area: "BUG"
@@ -53,52 +53,61 @@ updated: "2026-12-12"
 - The gate only allows Codex ids:
   `crates/opencode-provider/src/openai.rs:1167` (`is_codex_served_model` ->
   id contains "codex") and `:1171` (`codex_oauth_model_gate`).
-- Deprecated models are already removed at bootstrap
-  (`bootstrap.rs:2343-2344`), so the mechanism to drop retired models exists; it
-  is just not applied as a per-auth-mode accuracy rule.
+- Deprecated models are currently **silently removed** at bootstrap
+  (`bootstrap.rs:2343-2344`). Per this card that is wrong: deprecated/unsupported
+  models must be listed but marked, for both Codex and API modes (`FEAT-013`).
 
 ## Root cause
 
 The OpenAI catalog is populated from `models.dev`, which does not carry the
 Codex-family ids the OAuth/Codex backend serves, and that catalog replaces the
-hardcoded Codex entries. There is no per-auth-mode model list: the same (models.dev)
-list is shown regardless of whether the active auth is OpenAI API key or
-ChatGPT/Codex OAuth, and it is not validated against what each backend actually
-serves.
+hardcoded Codex entries. There is no per-auth-mode model list: the same
+(models.dev) list is shown regardless of whether the active auth is OpenAI API
+key or ChatGPT/Codex OAuth, and it is not validated against what each backend
+actually serves. Separately, deprecated models are dropped rather than surfaced,
+so the list is both missing supported Codex ids and hiding retired ones.
 
 ## Required outcome (accurate list per auth mode)
 
-1. **OAuth / Codex backend**: the catalog must include exactly the Codex-family
-   models the backend serves - at minimum `gpt-5.3-codex` (and
-   `gpt-5.3-codex-spark` if served), plus any other genuinely Codex-served id -
-   and must not be dropped by the models.dev merge.
-2. **API-key auth**: the catalog must reflect OpenAI's currently supported API
-   model set (reconcile against `GET /v1/models` or an authoritative source),
-   dropping retired/unsupported ids rather than showing a stale models.dev list.
-3. **Merge, don't replace**: authoritative Codex entries must survive catalog
-   merges instead of being overwritten by models.dev.
+Accurate means **complete and correctly labeled**, not pruned: every model that
+exists for a mode is listed, and models that are no longer supported are still
+shown but marked deprecated (never silently dropped).
+
+1. **OAuth / Codex backend**: list the Codex-family models the backend serves -
+   at minimum `gpt-5.3-codex` (and `gpt-5.3-codex-spark` if served) - and surface
+   any deprecated/retired Codex ids too (marked), instead of the current empty
+   Codex section. Must survive the models.dev merge.
+2. **API-key auth**: list OpenAI's currently supported API models **and** any
+   deprecated/unsupported ids for that mode, clearly marked deprecated - not a
+   silently pruned or stale list. Reconcile against `GET /v1/models` plus a
+   deprecated list.
+3. **Merge, don't replace**: authoritative Codex (and deprecated) entries must
+   survive catalog merges instead of being overwritten/dropped by models.dev.
 4. **Picker reflects auth mode (preferred)**: the selectable list should only
-   show models that will actually be accepted for the active auth, so the gate
-   and the picker can never disagree (the current dead end).
+   offer models that will actually be accepted for the active auth, while still
+   surfacing deprecated ones (disabled/warned). The gate and picker must never
+   disagree.
 
 ## Fix direction
 
 - Merge the hardcoded Codex models into the models.dev OpenAI catalog instead of
-  letting models.dev replace them; or add a per-auth-mode allowlist that unions
-  the Codex set (OAuth) / API set (key).
-- Add a catalog accuracy test: under a simulated OAuth proxy, `models openai`
-  contains `gpt-5.3-codex`; under API-key auth it contains the current API set and
-  excludes known-retired ids.
-- If picker-by-auth is implemented, filter the list on auth mode rather than
+  letting models.dev replace them; build a per-auth-mode list that unions the
+  Codex set (OAuth) / API set (key).
+- Stop silently removing deprecated models: keep them in the list but mark them
+  deprecated/unsupported (and disabled in the picker), for both Codex and API.
+- Add a catalog accuracy test: under a simulated OAuth proxy `models openai`
+  contains `gpt-5.3-codex`; deprecated ids still appear (marked); under API-key
+  auth the list matches supported+deprecated with correct labels.
+- If picker-by-auth is implemented, filter/annotate on auth mode rather than
   relying on the request-time gate as the only backstop.
 
 ## Verification
 
-- `opencode-modded-rust models openai --refresh` with an OAuth credential present
-  lists `gpt-5.3-codex` (and no unusable non-Codex-only dead ends, or clearly
-  marks them API-only).
-- `opencode-modded-rust models openai` with API-key auth matches the supported API
-  set (no retired ids).
+- `opencode-modded-rust models openai --refresh` with an OAuth credential lists
+  `gpt-5.3-codex` and any deprecated Codex ids (marked); non-Codex models are
+  clearly marked API-only rather than selectable dead ends.
+- `opencode-modded-rust models openai` with API-key auth matches the supported
+  set, with deprecated/unsupported ids still listed and marked.
 - New catalog test(s) pass in `cargo test -p opencode-provider --lib`.
 
 ## Not in scope
