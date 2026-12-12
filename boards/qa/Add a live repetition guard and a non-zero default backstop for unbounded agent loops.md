@@ -112,3 +112,11 @@ This is the **repetition-guard shim**. The empty-arguments root cause is
 ### PR
 
 - PR #252 merged into `development`; awaiting QA on the merged build.
+
+### QA evidence
+
+- Development HEAD: `f547c00` (after PR merge); binary `target/debug/opencode-modded-rust`.
+- `QA_BIN="$PWD/target/debug/opencode-modded-rust" scripts/qa/ort-qa.sh all` — `ort-qa: ALL CHECKS PASSED`.
+- `cargo fmt --all -- --check` — clean.
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo clippy --workspace --all-targets` — clean (warnings only, no errors).
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test --workspace --exclude opencode-cli -- --test-threads=1` — all suites passed (0 failures).
