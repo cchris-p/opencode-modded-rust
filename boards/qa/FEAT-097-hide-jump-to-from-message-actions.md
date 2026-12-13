@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: "wiki/v1.md"
-status: "qa"
+status: "done"
 created: "2026-12-13"
 updated: "2026-12-13"
 ---
@@ -66,3 +66,8 @@ deviation from vanilla: the user does not want this option shown at all.
 - Test `message_actions_omit_jump_to_and_match_vanilla_order` asserts the order
   and that `JumpTo` is absent, plus the Copy/Fork enabled gates.
 - `scripts/qa/ort-qa.sh tui-mouse` still PASSES (menu -> Fork flow).
+
+## Closeout (2026-12-13)
+
+- Merged in PR #273 (merge commit `a6f36cc`, feature commit `15d3516`).
+- Local QA: menu shows Rewind prompt, Copy, Fork only (test asserts `JumpTo` absent); `tui-mouse` PASSES. Card done.

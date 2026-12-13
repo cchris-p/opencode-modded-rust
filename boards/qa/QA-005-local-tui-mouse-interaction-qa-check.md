@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "QA"
 spec: "docs/qa-self-qa.md"
-status: "qa"
+status: "done"
 created: "2026-12-13"
 updated: "2026-12-13"
 ---
@@ -87,3 +87,7 @@ only `fmt`/`clippy`/`check` run in CI. The mouse path was never exercised.
   the fork excludes that message).
 - Red/green proof: FAILS on the pre-fix binary ("Message Actions did not open on
   a scrolled message click"), PASSES after BUG-106/BUG-107.
+
+## Closeout (2026-12-13)
+
+- Merged in PR #272 (merge commit `8cdd36f`). The `tui-mouse` check is registered in `scripts/qa/ort-qa.sh` (`--list`, dispatch, `all`) and documented in `docs/qa-self-qa.md`; it remains the local gate for future TUI mouse changes. Card done.

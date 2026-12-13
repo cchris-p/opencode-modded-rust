@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "wiki/v1.md"
-status: "qa"
+status: "done"
 created: "2026-12-13"
 updated: "2026-12-13"
 ---
@@ -113,3 +113,8 @@ This is the top user-facing UX gap from the `FEAT-095` rework.
   changes on hover/selection and not for an unrelated message, and a rendered
   TestBackend check of grey/hover/selected backgrounds plus the orange bar cell.
 - `scripts/qa/ort-qa.sh tui-mouse` still PASSES.
+
+## Closeout (2026-12-13)
+
+- Merged in PR #273 (merge commit `a6f36cc`, feature commit `15d3516`).
+- Local QA: `scripts/qa/ort-qa.sh tui-mouse` PASSES; the rendered TestBackend test asserts grey/hover/selected backgrounds and the orange bar cell exactly; `cargo test -p opencode-tui --lib` (328) green. Card done.

@@ -5,7 +5,7 @@ priority: "P0"
 type: "bug"
 area: "BUG"
 spec: "wiki/v1.md"
-status: "qa"
+status: "done"
 created: "2026-12-13"
 updated: "2026-12-13"
 ---
@@ -90,3 +90,8 @@ Rework of part of `FEAT-095`.
   selection for Fork.
 - Local QA: `scripts/qa/ort-qa.sh tui-mouse` PASSES end-to-end (click message ->
   Message Actions -> click Fork -> click entry -> new `(fork #1)` session active).
+
+## Closeout (2026-12-13)
+
+- Merged in PR #272 (merge commit `8cdd36f`, feature commit `5860b2a`).
+- Local QA: `scripts/qa/ort-qa.sh tui-mouse` PASSES (message click -> Message Actions -> Fork -> entry -> new `(fork #1)` session active). Card done.

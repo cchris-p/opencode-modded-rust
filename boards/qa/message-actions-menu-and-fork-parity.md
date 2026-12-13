@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "wiki/v1.md"
-status: "qa"
+status: "done"
 predecessors: ""
 created: "2026-12-12"
 updated: "2026-12-12"
@@ -270,3 +270,28 @@ Fork itself is correct server-side (`session.rs:1200-1226`; `(fork #N)` title at
 (`app.rs:2261-2304`); the failure is the mouse/click path plus missing runtime
 coverage. This card stays in `qa` and is not done until the linked items land and
 are verified.
+
+## Rework completion (2026-12-13)
+
+All H-030 gates landed and are verified locally:
+
+- **Gate 1** (PR #272, `8cdd36f`): BUG-106 scrolled-click mapping, BUG-107
+  mouse-operable dialogs, QA-005 `tui-mouse` local check. The check FAILED on the
+  pre-fix binary and PASSES on the merged code.
+- **Gate 2** (PR #273, `a6f36cc`): FEAT-096 grey/hover/selected message
+  affordance with the orange selected bar, FEAT-097 hides "Jump to".
+- **Gate 3** (PR #274, `b572537`): BUG-108 renames Revert to "Rewind prompt"
+  (accurate prompt restore, no misleading marker card); real revert filed as
+  FEAT-098.
+
+Definition of done verified locally with no production deploy:
+
+- `scripts/qa/ort-qa.sh tui-mouse` passes on `development`.
+- Mouse: click message -> Message Actions -> Fork -> entry -> new active
+  `(fork #1)` session, source retained.
+- User messages grey, hover lighter, selected shows the orange bar and matches
+  the acted-on message.
+- Menu shows Rewind prompt, Copy, Fork only.
+- Revert no longer claims to undo file changes.
+
+FEAT-095 is done.

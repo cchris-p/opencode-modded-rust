@@ -5,7 +5,7 @@ priority: "P0"
 type: "bug"
 area: "BUG"
 spec: "wiki/v1.md"
-status: "qa"
+status: "done"
 created: "2026-12-13"
 updated: "2026-12-13"
 ---
@@ -95,3 +95,8 @@ failed.
 - Local QA: `scripts/qa/ort-qa.sh tui-mouse` FAILED on the pre-fix
   `development` binary at "Message Actions did not open on a scrolled message
   click" and PASSES with the fix.
+
+## Closeout (2026-12-13)
+
+- Merged in PR #272 (merge commit `8cdd36f`, feature commit `5860b2a`).
+- Local QA: `scripts/qa/ort-qa.sh tui-mouse` FAILED on the pre-fix binary and PASSES on the merged code; `cargo test -p opencode-tui --lib` green. Card done.
