@@ -295,3 +295,12 @@ Definition of done verified locally with no production deploy:
 - Revert no longer claims to undo file changes.
 
 FEAT-095 is done.
+
+
+## Deprecation (2026-12-13)
+
+Real file `Revert` is declined (the owner uses Fork/Copy, not revert). The
+prompt-restore action that replaced it, "Rewind prompt", was also removed as not
+useful. Message Actions now offers **Copy** and **Fork** only. Earlier references
+to Jump to / Revert / Rewind prompt above are historical. `FEAT-098`/`FEAT-099`
+are archived.

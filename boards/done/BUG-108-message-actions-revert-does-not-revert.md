@@ -116,3 +116,12 @@ that is easy to ship half-correct — the exact failure this card tracks.
 
 - Option B (rename/guard) merged in PR #274 (merge commit `b572537`, feature commit `94ef4df`).
 - Local QA: marker-only revert renders no card; diff-bearing revert still renders; `tui-mouse` PASSES with "Rewind prompt"; `cargo test -p opencode-tui --lib` (329) green. Real revert tracked in FEAT-098. Card done.
+
+
+## Deprecation (2026-12-13)
+
+Real file `Revert` is declined (the owner uses Fork/Copy, not revert). The
+prompt-restore action that replaced it, "Rewind prompt", was also removed as not
+useful. Message Actions now offers **Copy** and **Fork** only. Earlier references
+to Jump to / Revert / Rewind prompt above are historical. `FEAT-098`/`FEAT-099`
+are archived.

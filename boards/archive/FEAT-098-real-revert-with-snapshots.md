@@ -10,6 +10,11 @@ created: "2026-12-13"
 updated: "2026-12-13"
 ---
 
+> **Declined 2026-12-13 (owner):** Real file revert is not part of the owner's
+> workflow (Fork/Copy cover it). This feature is **not planned**. Its snapshot
+> prerequisite `FEAT-099` was withdrawn, and the menu's prompt-restore action
+> ("Rewind prompt") was removed as not useful.
+
 # Real Revert (vanilla parity)
 
 ## Summary

@@ -10,6 +10,10 @@ created: "2026-12-13"
 updated: "2026-12-13"
 ---
 
+> **Withdrawn 2026-12-13 (owner):** This card existed only to enable `FEAT-098`
+> Real Revert, which is declined. The per-tool snapshot persistence it described
+> was removed from the live loop. Kept as history only.
+
 # Persist per-step worktree snapshots (FEAT-098 prerequisite)
 
 ## Summary

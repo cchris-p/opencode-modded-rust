@@ -71,3 +71,12 @@ deviation from vanilla: the user does not want this option shown at all.
 
 - Merged in PR #273 (merge commit `a6f36cc`, feature commit `15d3516`).
 - Local QA: menu shows Rewind prompt, Copy, Fork only (test asserts `JumpTo` absent); `tui-mouse` PASSES. Card done.
+
+
+## Deprecation (2026-12-13)
+
+Real file `Revert` is declined (the owner uses Fork/Copy, not revert). The
+prompt-restore action that replaced it, "Rewind prompt", was also removed as not
+useful. Message Actions now offers **Copy** and **Fork** only. Earlier references
+to Jump to / Revert / Rewind prompt above are historical. `FEAT-098`/`FEAT-099`
+are archived.
