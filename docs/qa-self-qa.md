@@ -48,6 +48,12 @@ It is distinct from:
     a blank Home. Regression net for BUG-085.
   - `tui-thinking-hidden` - reasoning is hidden on a fresh isolated launch and
     `/thinking` persists the visibility override. Regression net for FEAT-089.
+  - `tui-mouse` - the real TUI mouse path on a long, scrolled session: a left
+    click on a visible earlier message opens Message Actions, clicking Fork
+    opens the fork dialog, and clicking an entry creates and switches to a new
+    `(fork #N)` session while the source is retained. Regression net for
+    BUG-106 (wrong-line click mapping), BUG-107 (dialogs not mouse-operable),
+    and FEAT-095.
 
 ## Usage
 
@@ -64,8 +70,16 @@ scripts/qa/ort-qa.sh tui-question-pause
 scripts/qa/ort-qa.sh tui-permission-pause
 scripts/qa/ort-qa.sh tui-settings-back
 scripts/qa/ort-qa.sh tui-thinking-hidden
+scripts/qa/ort-qa.sh tui-mouse
 scripts/qa/ort-qa.sh all
 ```
+
+`tui-mouse` seeds a multi-turn session, scrolls the attached TUI to the bottom
+with `/bottom`, and injects raw SGR left-click events (`ESC [ < 0 ; COL ; ROW M`
+/ `m`) into the tmux pane. It asserts the click resolves the exact message, that
+the Message Actions and Fork Session dialogs are operable by mouse, and that the
+fork creates and switches to a new `(fork #N)` session while the source
+remains. Set `QA_MOUSE_SEED_TURNS` to change the seeded turn count (default 24).
 
 `interrupt` runs two scenarios: continuous reasoning streaming (abort mid-stream)
 and a quiet thinking phase (abort while no output is arriving). `tui-interrupt`

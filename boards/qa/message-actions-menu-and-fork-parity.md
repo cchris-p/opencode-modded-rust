@@ -238,3 +238,35 @@ Jump to -> Revert -> Copy -> Fork), #60208 (More actions menu), #65903
 - Merged in PR #264 (`35a98fa`) into `development`. CI `fmt`, `clippy`, and
   `check` passed; the native and test jobs were still running at merge time.
   Card moved to `qa`; promote to `done` only after the manual runtime QA above.
+
+## Runtime QA findings (2026-12-13) — FAILED, rework required
+
+Owner runtime test on a long/old session: parity is **not** achieved. Root
+causes were traced in code, not guessed:
+
+- **[BUG-106] Clicks do nothing on scrolled/old chats.** `line_to_message` is
+  built relative to the render window (`session.rs:852-863`, `:953`) but
+  `handle_click` indexes it with an absolute line
+  (`session.rs:1011`, `:1047-1050`). Works only when `scroll_offset == 0`
+  (fresh chat), which is exactly what the owner observed.
+- **[BUG-107] Mouse cannot operate the menus.** `handle_dialog_mouse` closes the
+  top dialog on any left-down (`app.rs:1617-1620`); neither
+  `MessageActionsDialog` nor `ForkDialog` has hit-testing. Fork via mouse never
+  executes — "fork does nothing."
+- **[BUG-108] Revert does not revert.** `/session/{id}/revert` stores a marker
+  only (`session.rs:734-737`); the TUI sends no snapshot/diff
+  (`api.rs:1196-1217`), so the card always says "no diff preview available" and
+  the transcript is never rolled back. Label/toast overstate behavior.
+- **[FEAT-096] No hover/selected affordance.** User and assistant both use
+  `background_panel` (`message_palette.rs:24-45`); no hover tracking
+  (`app.rs:1070-1075`); no selected background or orange vertical line.
+- **[FEAT-097] Jump to must be hidden** (intentional deviation) — still shown
+  in `open_message_actions` (`app.rs:3310-3335`).
+- **[QA-005]** This merged with "runtime/TUI QA" listed as remaining and only
+  lint/compile in CI; add a local TUI mouse check so this cannot recur.
+
+Fork itself is correct server-side (`session.rs:1200-1226`; `(fork #N)` title at
+`session.rs:489-500`) and the keyboard Enter path is wired
+(`app.rs:2261-2304`); the failure is the mouse/click path plus missing runtime
+coverage. This card stays in `qa` and is not done until the linked items land and
+are verified.
