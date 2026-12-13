@@ -1,0 +1,94 @@
+---
+id: "BUG-110"
+title: "Concurrent servers hit SQLITE_BUSY_SNAPSHOT (517) on session sync, so persistence passes fail with 'database is locked'"
+priority: "P2"
+type: "bug"
+area: "BUG"
+spec: "invariants/session-durability.md"
+status: "todo"
+created: "2026-12-13"
+updated: "2026-12-13"
+---
+
+# Concurrent servers hit SQLITE_BUSY_SNAPSHOT (517) on session sync
+
+## Summary
+
+With several ORT servers sharing the one `opencode.db`, session persistence
+intermittently fails with `failed to sync sessions to storage: ... database is
+locked`. This is not the BUG-093 write-amplification defect (fixed) and not the
+BUG-052 busy-timeout gap (also fixed): the dominant code here is **517
+(`SQLITE_BUSY_SNAPSHOT`)**, which a `busy_timeout` cannot resolve.
+
+## Evidence (2026-12-13, `OIZG-REM-034`, v0.1.19)
+
+- `~/Library/Application Support/opencode/traces/server.log` recorded **11**
+  `failed to sync sessions to storage ... database is locked` errors between
+  `08:09:44Z` and `08:20:06Z` (~1/min).
+  - 10 are **code 517** (`SQLITE_BUSY_SNAPSHOT`).
+  - 1 is **code 5** (`SQLITE_BUSY`).
+- At the time, multiple TUIs/serves were running against the shared ORT DB
+  (5 live TUI/serve pairs observed later the same session), so more than one
+  process was writing.
+- The WAL stayed bounded (~4.1 MB), so this is lock/snapshot contention, not
+  WAL growth.
+
+## Root cause (grounded)
+
+- `crates/opencode-storage/src/database.rs:83-90` opens the shared DB with
+  WAL, `synchronous=NORMAL`, and `busy_timeout` (BUG-052).
+- `Database::begin` (`database.rs:117`) calls `pool.begin()`, i.e. a **deferred**
+  `BEGIN`.
+- `MessageRepository::sync_for_session` (`crates/opencode-storage/src/repository.rs:879`)
+  **reads first** (`SELECT ... FROM messages WHERE session_id = ?`) and then
+  writes in the same deferred transaction (`:893` onward).
+- If another connection commits after that read snapshot is taken, the deferred
+  transaction's snapshot is stale and the first write fails with
+  **`SQLITE_BUSY_SNAPSHOT` (517)**. `busy_timeout` only waits for a lock; it
+  cannot fix a stale read snapshot — the transaction must roll back and retry
+  from a fresh `BEGIN`.
+- Plain code 5 can still occur if the write lock is held longer than the busy
+  timeout, or on a path that does not use the configured connection.
+
+## Why BUG-052 / BUG-093 do not cover it
+
+- `BUG-052` added `journal_mode=wal` + `busy_timeout=30s`, which stops immediate
+  `SQLITE_BUSY` on lock acquisition. It does **not** address snapshot upgrade
+  failures (517) under a deferred read-then-write transaction.
+- `BUG-093` (message-level diff) cut write volume, lowering the odds, but did
+  not remove the deferred-transaction snapshot race between concurrent servers.
+
+## Impact
+
+- Repeated persistence passes fail while multiple servers are active; the
+  in-memory state is retained and a later pass retries, so this is usually not
+  immediate data loss.
+- However, if a server exits/crashes before a later successful sync, recent
+  session/message changes can be lost.
+- Adds write-lock contention and background retry work, contributing to
+  intermittent sluggishness on multi-session machines.
+
+## Fix direction
+
+- Use `BEGIN IMMEDIATE` for write transactions (or a dedicated single writer),
+  acquiring the write lock before the read so the snapshot cannot go stale.
+- Add a bounded retry (backoff) that rolls back and re-begins on 517/5 instead
+  of logging and dropping the pass.
+- Consider persisting only the touched session(s) per turn rather than a global
+  scan, reducing cross-server lock pressure.
+- Preserve the BUG-025 freshness/staleness guard and BUG-093 diff semantics.
+
+## Done when
+
+- Two or more servers streaming against one shared DB for a sustained run log
+  **zero** `failed to sync sessions to storage` errors.
+- A regression test reproduces the 517 snapshot conflict and proves the fix
+  (IMMEDIATE begin and/or retry) persists every message.
+- No durability loss and the freshness guard still holds.
+
+## Related
+
+- `BUG-093` Session persistence rewrites every message (write amplification) — done
+- `BUG-052` Concurrent servers share DB lock contention (`busy_timeout`) — done
+- `BUG-025` Concurrent servers delete each other's sessions via full-snapshot sync — done
+- `BUG-047` Turn progress not persisted until run completes — done
