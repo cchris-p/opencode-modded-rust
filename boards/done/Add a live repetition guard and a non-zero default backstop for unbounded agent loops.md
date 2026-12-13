@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "qa"
+status: "done"
 created: "2026-12-11"
 ---
 
@@ -120,3 +120,4 @@ This is the **repetition-guard shim**. The empty-arguments root cause is
 - `cargo fmt --all -- --check` — clean.
 - `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo clippy --workspace --all-targets` — clean (warnings only, no errors).
 - `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test --workspace --exclude opencode-cli -- --test-threads=1` — all suites passed (0 failures).
+- Re-verified by agent 2026-12-13 at HEAD `58c2734`: rebuilt binary (`cargo build -p opencode-cli` with prebuilt native) + `QA_BIN=target/debug/opencode-modded-rust scripts/qa/ort-qa.sh all` — `ort-qa: ALL CHECKS PASSED`.

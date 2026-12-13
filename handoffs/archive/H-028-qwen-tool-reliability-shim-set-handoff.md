@@ -1,9 +1,9 @@
 ---
 id: "H-028"
 title: "Qwen tool-reliability shim set (skill schema/repair + repetition guard) - Handoff"
-status: "qa"
+status: "done"
 created: "2026-12-11"
-updated: "2026-12-11"
+updated: "2026-12-13"
 owner: ""
 target: ""
 blocked_reason: ""
