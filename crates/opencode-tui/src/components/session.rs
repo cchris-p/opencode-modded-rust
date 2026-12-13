@@ -742,7 +742,15 @@ impl SessionView {
             .messages
             .get(&self.session_id)
             .unwrap_or(&empty_messages);
-        let revert_info = session_ctx.revert.get(&self.session_id).cloned();
+        // Only render a revert card when there is an actual diff to show. A
+        // marker-only revert (no snapshot/diff) is the misleading state from
+        // BUG-108 and must never paint "Revert pending" over an unreverted
+        // transcript.
+        let revert_info = session_ctx
+            .revert
+            .get(&self.session_id)
+            .filter(|revert| revert.diff.as_deref().is_some_and(|d| !d.trim().is_empty()))
+            .cloned();
 
         let last_assistant_idx = messages
             .iter()
@@ -4664,6 +4672,72 @@ mod tests {
             frame.fg,
             palette::selected_message_border(&theme),
             "selected message bar must be the accent orange"
+        );
+    }
+
+    #[test]
+    fn marker_only_revert_does_not_render_a_revert_card() {
+        use crate::context::RevertInfo;
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        let session_id = "revert-session".to_string();
+        context.session.write().set_messages(
+            &session_id,
+            vec![message("m1", MessageRole::User, "hello", true)],
+        );
+
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id.clone());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        fn draw(terminal: &mut Terminal<TestBackend>, session: &mut SessionView, prompt: &Prompt) {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), prompt);
+                })
+                .expect("draw");
+        }
+        draw(&mut terminal, &mut session, &prompt);
+        draw(&mut terminal, &mut session, &prompt);
+        let no_revert_lines = session.rendered_line_count;
+
+        // A marker-only revert (no snapshot/diff) must contribute no card.
+        context.session.write().revert.insert(
+            session_id.clone(),
+            RevertInfo {
+                message_id: "m1".to_string(),
+                part_id: None,
+                snapshot: None,
+                diff: None,
+            },
+        );
+        draw(&mut terminal, &mut session, &prompt);
+        draw(&mut terminal, &mut session, &prompt);
+        assert_eq!(
+            session.rendered_line_count, no_revert_lines,
+            "a marker-only revert must not add a card"
+        );
+        assert!(
+            row_containing(&terminal, "Revert").is_empty(),
+            "a marker-only revert must not paint a misleading card"
+        );
+
+        // A revert marker that actually carries a diff still contributes a card.
+        context.session.write().revert.insert(
+            session_id.clone(),
+            RevertInfo {
+                message_id: "m1".to_string(),
+                part_id: None,
+                snapshot: None,
+                diff: Some("--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n".to_string()),
+            },
+        );
+        draw(&mut terminal, &mut session, &prompt);
+        draw(&mut terminal, &mut session, &prompt);
+        assert!(
+            session.rendered_line_count > no_revert_lines,
+            "a diff-bearing revert must still render its card"
         );
     }
 
