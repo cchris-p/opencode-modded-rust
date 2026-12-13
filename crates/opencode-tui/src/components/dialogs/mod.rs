@@ -82,7 +82,7 @@ pub use session_rename::SessionRenameDialog;
 pub use skill_list::SkillListDialog;
 pub use status::{StatusDialog, StatusLine};
 pub use tag::{Tag, TagDialog};
-pub use text_input::DialogTextInput;
+pub use text_input::{DialogTextInput, TextEdit};
 pub use theme_list::{ThemeListDialog, ThemeOption};
 pub use timeline::{TimelineDialog, TimelineEntry};
 pub use update::UpdateDialog;

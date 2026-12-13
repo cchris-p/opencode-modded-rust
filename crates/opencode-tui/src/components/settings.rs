@@ -18,6 +18,8 @@ use crate::components::{selection_style, Prompt, SELECTION_MARKER};
 use crate::context::{AppContext, ProviderInfo};
 use crate::theme::Theme;
 
+use super::dialogs::{DialogTextInput, TextEdit};
+
 const SETTINGS_OUTER_H_PADDING: u16 = 2;
 const SETTINGS_OUTER_V_PADDING: u16 = 1;
 const V1_PROVIDER_IDS: &[&str] = &[
@@ -38,7 +40,7 @@ pub struct SettingsView {
     openai_auth_methods: Vec<ProviderAuthMethodInfo>,
     auth_method_selection: Option<usize>,
     input_mode: Option<SettingsInputMode>,
-    input_value: String,
+    input_value: DialogTextInput,
     oauth_prompt: Option<ProviderOAuthStartInfo>,
     oauth_method: Option<usize>,
 }
@@ -59,7 +61,7 @@ impl SettingsView {
             openai_auth_methods: Vec::new(),
             auth_method_selection: None,
             input_mode: None,
-            input_value: String::new(),
+            input_value: DialogTextInput::new(),
             oauth_prompt: None,
             oauth_method: None,
         }
@@ -137,7 +139,8 @@ impl SettingsView {
     pub fn begin_ollama_base_url_input(&mut self) {
         self.auth_method_selection = None;
         self.input_mode = Some(SettingsInputMode::OllamaBaseUrl);
-        self.input_value = self.provider_setup.ollama_base_url.clone();
+        self.input_value
+            .set(self.provider_setup.ollama_base_url.clone());
         self.oauth_prompt = None;
         self.oauth_method = None;
     }
@@ -169,15 +172,41 @@ impl SettingsView {
     }
 
     pub fn input_value(&self) -> String {
-        self.input_value.trim().to_string()
+        self.input_value.value().trim().to_string()
+    }
+
+    pub fn apply_edit(&mut self, edit: TextEdit) -> bool {
+        self.input_value.apply(edit)
     }
 
     pub fn handle_input(&mut self, c: char) {
-        self.input_value.push(c);
+        self.apply_edit(TextEdit::Insert(c));
     }
 
     pub fn handle_backspace(&mut self) {
-        self.input_value.pop();
+        self.apply_edit(TextEdit::Backspace);
+    }
+
+    fn plain_input_line(&self, theme: &Theme) -> Line<'static> {
+        let (before, after) = self.input_value.split_at_cursor();
+        Line::from(vec![
+            Span::styled("> ", Style::default().fg(theme.primary)),
+            Span::styled(before.to_string(), Style::default().fg(theme.primary)),
+            Span::styled("▏", Style::default().fg(theme.primary)),
+            Span::styled(after.to_string(), Style::default().fg(theme.primary)),
+        ])
+    }
+
+    fn masked_input_line(&self, theme: &Theme) -> Line<'static> {
+        let before = self.input_value.chars_before_cursor();
+        let total = self.input_value.value().chars().count();
+        let after = total.saturating_sub(before);
+        Line::from(vec![
+            Span::styled("> ", Style::default().fg(theme.primary)),
+            Span::styled("*".repeat(before), Style::default().fg(theme.primary)),
+            Span::styled("▏", Style::default().fg(theme.primary)),
+            Span::styled("*".repeat(after), Style::default().fg(theme.primary)),
+        ])
     }
 
     pub fn sync_from_context(&mut self, context: &Arc<AppContext>) {
@@ -603,10 +632,7 @@ impl SettingsView {
                             "Enter Ollama host or base URL:",
                             Style::default().fg(theme.text),
                         )));
-                        lines.push(Line::from(Span::styled(
-                            format!("> {}", self.input_value),
-                            Style::default().fg(theme.primary),
-                        )));
+                        lines.push(self.plain_input_line(theme));
                     }
                     _ => lines.push(Line::from(Span::styled(
                         format!(
@@ -691,10 +717,7 @@ impl SettingsView {
                     "Enter OpenAI API key:",
                     Style::default().fg(theme.text),
                 )));
-                lines.push(Line::from(Span::styled(
-                    format!("> {}", "*".repeat(self.input_value.chars().count())),
-                    Style::default().fg(theme.primary),
-                )));
+                lines.push(self.masked_input_line(theme));
             }
             Some(SettingsInputMode::OAuthCode) => {
                 lines.push(Line::from(""));
@@ -713,10 +736,7 @@ impl SettingsView {
                     }
                 }
                 if self.oauth_requires_code() {
-                    lines.push(Line::from(Span::styled(
-                        format!("> {}", self.input_value),
-                        Style::default().fg(theme.primary),
-                    )));
+                    lines.push(self.plain_input_line(theme));
                 } else {
                     lines.push(Line::from(Span::styled(
                         "Complete the flow, then press Enter to finish (no code required).",
@@ -730,10 +750,7 @@ impl SettingsView {
                     "Enter Ollama host or base URL:",
                     Style::default().fg(theme.text),
                 )));
-                lines.push(Line::from(Span::styled(
-                    format!("> {}", self.input_value),
-                    Style::default().fg(theme.primary),
-                )));
+                lines.push(self.plain_input_line(theme));
             }
             None => {
                 lines.push(Line::from(""));
@@ -993,5 +1010,32 @@ mod tests {
         assert_eq!(parsed[1].index, 1);
         assert!(parsed[1].is_oauth());
         assert!(parsed[2].is_api());
+    }
+
+    #[test]
+    fn api_key_input_is_caret_editable_and_masked_offset_counts_chars() {
+        let mut view = SettingsView::new();
+        view.begin_api_key_input();
+        for c in "abc".chars() {
+            view.apply_edit(TextEdit::Insert(c));
+        }
+        assert_eq!(view.input_value(), "abc");
+        assert_eq!(view.input_value.chars_before_cursor(), 3);
+
+        assert!(!view.apply_edit(TextEdit::Home));
+        assert_eq!(view.input_value.chars_before_cursor(), 0);
+
+        assert!(view.apply_edit(TextEdit::Insert('X')));
+        assert_eq!(view.input_value(), "Xabc");
+        assert_eq!(view.input_value.chars_before_cursor(), 1);
+
+        assert!(view.apply_edit(TextEdit::Delete));
+        assert_eq!(view.input_value(), "Xbc");
+
+        assert!(!view.apply_edit(TextEdit::End));
+        assert!(!view.apply_edit(TextEdit::WordLeft));
+        assert_eq!(view.input_value.chars_before_cursor(), 0);
+        assert!(view.apply_edit(TextEdit::Insert('Y')));
+        assert_eq!(view.input_value(), "YXbc");
     }
 }

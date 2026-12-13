@@ -8,6 +8,8 @@ use ratatui::{
 
 use crate::theme::Theme;
 
+use super::text_input::{DialogTextInput, TextEdit};
+
 #[derive(Clone, Debug)]
 pub struct StashItem {
     pub input: String,
@@ -17,7 +19,7 @@ pub struct StashItem {
 pub struct PromptStashDialog {
     entries: Vec<StashItem>,
     filtered: Vec<usize>,
-    query: String,
+    query: DialogTextInput,
     state: ListState,
     open: bool,
 }
@@ -29,7 +31,7 @@ impl PromptStashDialog {
         Self {
             entries: Vec::new(),
             filtered: Vec::new(),
-            query: String::new(),
+            query: DialogTextInput::new(),
             state,
             open: false,
         }
@@ -54,14 +56,24 @@ impl PromptStashDialog {
         self.open
     }
 
+    pub fn query(&self) -> &str {
+        self.query.value()
+    }
+
+    pub fn apply_edit(&mut self, edit: TextEdit) -> bool {
+        let changed = self.query.apply(edit);
+        if changed {
+            self.filter();
+        }
+        changed
+    }
+
     pub fn handle_input(&mut self, c: char) {
-        self.query.push(c);
-        self.filter();
+        self.apply_edit(TextEdit::Insert(c));
     }
 
     pub fn handle_backspace(&mut self) {
-        self.query.pop();
-        self.filter();
+        self.apply_edit(TextEdit::Backspace);
     }
 
     pub fn move_up(&mut self) {
@@ -98,7 +110,7 @@ impl PromptStashDialog {
     }
 
     fn filter(&mut self) {
-        let query = self.query.to_ascii_lowercase();
+        let query = self.query.value().to_ascii_lowercase();
         self.filtered = self
             .entries
             .iter()
@@ -144,11 +156,15 @@ impl PromptStashDialog {
             .split(inner);
 
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("> ", Style::default().fg(theme.primary)),
-                Span::styled(&self.query, Style::default().fg(theme.text)),
-                Span::styled("▏", Style::default().fg(theme.primary)),
-            ])),
+            Paragraph::new(Line::from({
+                let (before, after) = self.query.split_at_cursor();
+                vec![
+                    Span::styled("> ", Style::default().fg(theme.primary)),
+                    Span::styled(before, Style::default().fg(theme.text)),
+                    Span::styled("▏", Style::default().fg(theme.primary)),
+                    Span::styled(after, Style::default().fg(theme.text)),
+                ]
+            })),
             layout[0],
         );
 
@@ -183,7 +199,7 @@ impl PromptStashDialog {
         );
 
         frame.render_widget(
-            Paragraph::new("Enter load  d delete  Esc close")
+            Paragraph::new("Enter load  Ctrl+D delete  Esc close")
                 .style(Style::default().fg(theme.text_muted)),
             layout[2],
         );
@@ -198,4 +214,36 @@ impl Default for PromptStashDialog {
 
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(input: &str, created_at: i64) -> StashItem {
+        StashItem {
+            input: input.to_string(),
+            created_at,
+        }
+    }
+
+    #[test]
+    fn search_accepts_d_and_supports_word_skip() {
+        let mut dialog = PromptStashDialog::new();
+        dialog.set_entries(vec![entry("delta one", 1), entry("other", 2)]);
+        dialog.open();
+
+        assert!(dialog.apply_edit(TextEdit::Insert('d')));
+        assert_eq!(dialog.query(), "d");
+        assert_eq!(dialog.filtered.len(), 1);
+
+        for c in "elta one".chars() {
+            dialog.apply_edit(TextEdit::Insert(c));
+        }
+        assert_eq!(dialog.query(), "delta one");
+
+        assert!(!dialog.apply_edit(TextEdit::WordLeft));
+        assert!(dialog.apply_edit(TextEdit::Insert('X')));
+        assert_eq!(dialog.query(), "delta Xone");
+    }
 }

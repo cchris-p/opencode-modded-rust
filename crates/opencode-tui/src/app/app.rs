@@ -28,8 +28,8 @@ use crate::components::{
     ProviderDialog, QuestionOption, QuestionPrompt, QuestionRequest, QuestionType,
     SessionDeleteState, SessionExportDialog, SessionItem, SessionListDialog, SessionRenameDialog,
     SessionView, SettingsInputMode, SettingsView, SkillListDialog, SlashCommandPopup, StashItem,
-    StatusDialog, StatusLine, TagDialog, TaskKind, ThemeListDialog, ThemeOption, TimelineDialog,
-    TimelineEntry, Toast, ToastVariant, UpdateDialog,
+    StatusDialog, StatusLine, TagDialog, TaskKind, TextEdit, ThemeListDialog, ThemeOption,
+    TimelineDialog, TimelineEntry, Toast, ToastVariant, UpdateDialog,
 };
 use crate::context::keybind::LeaderKeyState;
 use crate::context::{
@@ -586,6 +586,11 @@ impl App {
                         KeyCode::Home => self.question_prompt.move_home(),
                         KeyCode::End => self.question_prompt.move_end(),
                         KeyCode::Delete => self.question_prompt.delete(),
+                        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::ALT) => match c {
+                            'b' | 'B' => self.question_prompt.move_word_left(),
+                            'f' | 'F' => self.question_prompt.move_word_right(),
+                            _ => {}
+                        },
                         KeyCode::Char(' ') => self.question_prompt.space(),
                         KeyCode::Enter => {
                             if let Some((_question, answer)) = self.question_prompt.confirm() {
@@ -1831,11 +1836,14 @@ impl App {
             return Ok(true);
         }
         if self.prompt_stash_dialog.is_open() {
+            if let Some(edit) = TextEdit::from_key(key) {
+                self.prompt_stash_dialog.apply_edit(edit);
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => self.prompt_stash_dialog.close(),
                 KeyCode::Up => self.prompt_stash_dialog.move_up(),
                 KeyCode::Down => self.prompt_stash_dialog.move_down(),
-                KeyCode::Backspace => self.prompt_stash_dialog.handle_backspace(),
                 KeyCode::Enter => {
                     if let Some(index) = self.prompt_stash_dialog.selected_index() {
                         if self.prompt.load_stash(index) {
@@ -1843,7 +1851,7 @@ impl App {
                         }
                     }
                 }
-                KeyCode::Char('d') => {
+                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     if let Some(index) = self.prompt_stash_dialog.selected_index() {
                         if self.prompt.remove_stash(index) {
                             let entries = self
@@ -1860,33 +1868,24 @@ impl App {
                         }
                     }
                 }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.prompt_stash_dialog.handle_input(c);
-                }
                 _ => {}
             }
             return Ok(true);
         }
         if self.skill_list_dialog.is_open() {
+            if let Some(edit) = TextEdit::from_key(key) {
+                self.skill_list_dialog.apply_edit(edit);
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => self.skill_list_dialog.close(),
                 KeyCode::Up => self.skill_list_dialog.move_up(),
                 KeyCode::Down => self.skill_list_dialog.move_down(),
-                KeyCode::Backspace => self.skill_list_dialog.handle_backspace(),
                 KeyCode::Enter => {
                     if let Some(skill) = self.skill_list_dialog.selected_skill() {
                         self.prompt.set_input(format!("/{} ", skill));
                         self.skill_list_dialog.close();
                     }
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.skill_list_dialog.handle_input(c);
                 }
                 _ => {}
             }
@@ -1900,26 +1899,23 @@ impl App {
                 // look hard-locked with no way out.
                 return Ok(false);
             }
+            if let Some(edit) = TextEdit::from_key(key) {
+                if matches!(edit, TextEdit::Backspace) && self.slash_popup.query().is_empty() {
+                    self.slash_popup.close();
+                } else {
+                    self.slash_popup.apply_edit(edit);
+                }
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => self.slash_popup.close(),
                 KeyCode::Up => self.slash_popup.move_up(),
                 KeyCode::Down => self.slash_popup.move_down(),
-                KeyCode::Backspace => {
-                    if !self.slash_popup.handle_backspace() {
-                        self.slash_popup.close();
-                    }
-                }
                 KeyCode::Enter => {
                     self.slash_popup.select_current();
                     if let Some(action) = self.slash_popup.take_action() {
                         self.execute_command_action(action)?;
                     }
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.slash_popup.handle_input(c);
                 }
                 _ => {}
             }
@@ -1927,11 +1923,14 @@ impl App {
         }
 
         if self.command_palette.is_open() {
+            if let Some(edit) = TextEdit::from_key(key) {
+                self.command_palette.apply_edit(edit);
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => self.command_palette.close(),
                 KeyCode::Up => self.command_palette.move_up(),
                 KeyCode::Down => self.command_palette.move_down(),
-                KeyCode::Backspace => self.command_palette.handle_backspace(),
                 KeyCode::Enter => {
                     let action = self.command_palette.selected_action();
                     self.command_palette.close();
@@ -1939,35 +1938,26 @@ impl App {
                         self.execute_command_action(action)?;
                     }
                 }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.command_palette.handle_input(c);
-                }
                 _ => {}
             }
             return Ok(true);
         }
 
         if self.model_select.is_open() {
+            if let Some(edit) = TextEdit::from_key(key) {
+                self.model_select.apply_edit(edit);
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => self.model_select.close(),
                 KeyCode::Up => self.model_select.move_up(),
                 KeyCode::Down => self.model_select.move_down(),
-                KeyCode::Backspace => self.model_select.handle_backspace(),
                 KeyCode::Enter => {
                     if let Some(model) = self.model_select.selected_model() {
                         let model_ref = format!("{}/{}", model.provider, model.id);
                         self.persist_model_selection(model_ref, Some(model.provider.clone()));
                     }
                     self.model_select.close();
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.model_select.handle_input(c);
                 }
                 _ => {}
             }
@@ -2052,14 +2042,16 @@ impl App {
                 return Ok(true);
             }
 
+            if let Some(edit) = TextEdit::from_key(key) {
+                if self.session_list_dialog.apply_edit(edit) {
+                    self.refresh_session_list_dialog();
+                }
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => self.session_list_dialog.close(),
                 KeyCode::Up => self.session_list_dialog.move_up(),
                 KeyCode::Down => self.session_list_dialog.move_down(),
-                KeyCode::Backspace => {
-                    self.session_list_dialog.handle_backspace();
-                    self.refresh_session_list_dialog();
-                }
                 KeyCode::Enter => {
                     let target = self.session_list_dialog.selected_session_id();
                     self.session_list_dialog.close();
@@ -2101,19 +2093,20 @@ impl App {
                         }
                     }
                 }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.session_list_dialog.handle_input(c);
-                    self.refresh_session_list_dialog();
-                }
                 _ => {}
             }
             return Ok(true);
         }
 
         if self.theme_list_dialog.is_open() {
+            if let Some(edit) = TextEdit::from_key(key) {
+                if self.theme_list_dialog.apply_edit(edit) {
+                    if let Some(theme_id) = self.theme_list_dialog.selected_theme_id() {
+                        let _ = self.context.set_theme_by_name(&theme_id);
+                    }
+                }
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => {
                     let initial = self.theme_list_dialog.initial_theme_id().to_string();
@@ -2132,26 +2125,11 @@ impl App {
                         let _ = self.context.set_theme_by_name(&theme_id);
                     }
                 }
-                KeyCode::Backspace => {
-                    self.theme_list_dialog.handle_backspace();
-                    if let Some(theme_id) = self.theme_list_dialog.selected_theme_id() {
-                        let _ = self.context.set_theme_by_name(&theme_id);
-                    }
-                }
                 KeyCode::Enter => {
                     if let Some(theme_id) = self.theme_list_dialog.selected_theme_id() {
                         let _ = self.context.set_theme_by_name(&theme_id);
                     }
                     self.theme_list_dialog.close();
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.theme_list_dialog.handle_input(c);
-                    if let Some(theme_id) = self.theme_list_dialog.selected_theme_id() {
-                        let _ = self.context.set_theme_by_name(&theme_id);
-                    }
                 }
                 _ => {}
             }
@@ -3906,13 +3884,13 @@ impl App {
 
     fn handle_settings_key(&mut self, key: KeyEvent) -> bool {
         if let Some(mode) = self.settings_view.input_mode() {
+            if let Some(edit) = TextEdit::from_key(key) {
+                self.settings_view.apply_edit(edit);
+                return true;
+            }
             match key.code {
                 KeyCode::Esc => {
                     self.settings_view.cancel_input();
-                    return true;
-                }
-                KeyCode::Backspace => {
-                    self.settings_view.handle_backspace();
                     return true;
                 }
                 KeyCode::Enter if key.modifiers.is_empty() => {
@@ -3972,13 +3950,6 @@ impl App {
                             );
                         }
                     }
-                    return true;
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.settings_view.handle_input(c);
                     return true;
                 }
                 _ => return true,
