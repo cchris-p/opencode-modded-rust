@@ -25,7 +25,6 @@ use crate::message_v2::{
     MessagePath, MessageWithParts, ModelRef as V2ModelRef, Part as V2Part, StepFinishPart,
     StepStartPart, StepTokens, UserTime,
 };
-use crate::snapshot::Snapshot;
 use crate::summary::{summarize_into_session, SummarizeInput};
 use crate::system::SystemPrompt;
 use crate::{MessageRole, PartType, Session, SessionMessage, SessionStateManager};
@@ -2527,25 +2526,10 @@ impl SessionPrompt {
                 .collect(),
             None => return Ok(()),
         };
-        let tool_call_message_id = last_assistant.map(|msg| msg.id.clone());
 
         if tool_calls.is_empty() {
             return Ok(());
         }
-
-        // FEAT-098 prerequisite: capture the worktree state *before* this tool
-        // batch runs and persist it onto the tool-call message after execution.
-        // Without this record, revert has no snapshot to restore to (the old
-        // `StreamProcessor` tracking was never wired into this live loop).
-        // Unit tests run several loops against "." and must not create a
-        // snapshot repo in the crate directory, so skip bookkeeping under test;
-        // the storage logic itself is covered by `persist_snapshot_metadata`.
-        let snapshot_dir = session.directory.clone();
-        let step_snapshot = if cfg!(test) {
-            None
-        } else {
-            Snapshot::track(Path::new(&snapshot_dir)).ok()
-        };
 
         let subsessions = Arc::new(Mutex::new(Self::load_persisted_subsessions(session)));
         let default_model = format!("{}:{}", provider_id, model_id);
@@ -2590,41 +2574,9 @@ impl SessionPrompt {
         };
 
         session.messages.push(tool_results_msg);
-        if let (Some(pre), Some(message_id)) =
-            (step_snapshot.as_deref(), tool_call_message_id.as_deref())
-        {
-            Self::persist_snapshot_metadata(session, message_id, pre);
-        }
         let persisted = subsessions.lock().await.clone();
         Self::save_persisted_subsessions(session, &persisted);
         Ok(())
-    }
-
-    /// Persist the pre-tool snapshot hash and the changed-file list onto the
-    /// assistant message that issued the tool calls, plus the post-state hash.
-    /// This is the storage layer real revert (`FEAT-098`) needs to restore files
-    /// to their pre-step state; without it revert has no snapshot to target.
-    fn persist_snapshot_metadata(session: &mut Session, message_id: &str, pre: &str) {
-        let directory = session.directory.clone();
-        let dir = Path::new(&directory);
-        let files: Vec<String> = match Snapshot::diff(dir, pre) {
-            Ok(diffs) => diffs.into_iter().map(|d| d.path).collect(),
-            Err(_) => return,
-        };
-        if files.is_empty() {
-            return;
-        }
-        let post = Snapshot::track(dir).ok();
-        if let Some(msg) = session.messages.iter_mut().find(|m| m.id == message_id) {
-            msg.metadata
-                .insert("step_start_snapshot".to_string(), serde_json::json!(pre));
-            msg.metadata
-                .insert("snapshot_files".to_string(), serde_json::json!(files));
-            if let Some(post) = post {
-                msg.metadata
-                    .insert("step_finish_snapshot".to_string(), serde_json::json!(post));
-            }
-        }
     }
 
     fn mcp_tools_from_session(session: &Session) -> Vec<ToolDefinition> {
@@ -5007,59 +4959,6 @@ pub fn resolve_command_template(template: &str, arguments: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn persist_snapshot_metadata_records_revert_data() {
-        let temp = tempfile::tempdir().expect("temp dir");
-        let dir = temp.path();
-        std::fs::write(dir.join("a.txt"), "one\n").expect("write pre-state");
-        let pre = Snapshot::track(dir).expect("pre snapshot");
-        std::fs::write(dir.join("a.txt"), "two\n").expect("write post-state");
-
-        let mut session = Session::new("proj", dir.to_str().expect("utf8 path"));
-        let assistant = session.add_assistant_message();
-        assistant.add_tool_call(
-            "call_1",
-            "write".to_string(),
-            serde_json::json!({ "filePath": "a.txt" }),
-        );
-        let message_id = assistant.id.clone();
-
-        SessionPrompt::persist_snapshot_metadata(&mut session, &message_id, &pre);
-
-        let stored = session
-            .messages
-            .iter()
-            .find(|m| m.id == message_id)
-            .expect("assistant message");
-        assert_eq!(
-            stored
-                .metadata
-                .get("step_start_snapshot")
-                .and_then(|v| v.as_str()),
-            Some(pre.as_str())
-        );
-        let files: Vec<String> = serde_json::from_value(
-            stored
-                .metadata
-                .get("snapshot_files")
-                .cloned()
-                .expect("files"),
-        )
-        .expect("files json");
-        assert_eq!(files, vec!["a.txt".to_string()]);
-        assert!(stored.metadata.contains_key("step_finish_snapshot"));
-
-        let patches = vec![crate::snapshot::SnapshotPatch {
-            hash: pre.clone(),
-            files,
-        }];
-        Snapshot::revert(dir, patches).expect("revert");
-        assert_eq!(
-            std::fs::read_to_string(dir.join("a.txt")).expect("read reverted"),
-            "one\n"
-        );
-    }
     use async_trait::async_trait;
     use futures::stream;
     use opencode_provider::{

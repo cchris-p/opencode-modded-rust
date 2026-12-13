@@ -3346,7 +3346,6 @@ impl App {
                     sv.scroll_to_message(&message_id);
                 }
             }
-            MessageAction::RewindPrompt => self.handle_rewind_prompt(&session_id, &message_id),
             MessageAction::Copy => self.handle_copy_message(&session_id, &message_id),
             MessageAction::Fork => self.open_fork_dialog(Some(&message_id)),
         }
@@ -3387,18 +3386,6 @@ impl App {
     /// prompt rewind only: it deliberately does not call the revert API and does
     /// not claim to undo file changes (BUG-108 option B; real revert is a
     /// separate follow-up feature).
-    fn handle_rewind_prompt(&mut self, session_id: &str, message_id: &str) {
-        let Some(message) = self.message_by_id(session_id, message_id) else {
-            return;
-        };
-        if message.role != MessageRole::User {
-            return;
-        }
-        self.prompt.set_input(message.content.clone());
-        self.toast
-            .show(ToastVariant::Success, "Prompt restored", 2000);
-    }
-
     /// Copy the full text of a selected message.
     fn handle_copy_message(&mut self, session_id: &str, message_id: &str) {
         let Some(message) = self.message_by_id(session_id, message_id) else {
@@ -6746,16 +6733,10 @@ fn message_text(message: &Message) -> String {
 }
 
 /// Items shown in the Message Actions menu. ORT intentionally omits vanilla's
-/// "Jump to" (the owner finds it useless); timeline/keyboard jump still exist.
-/// Order and disabled states otherwise match vanilla.
+/// "Jump to" and "Revert" (the owner uses Fork/Copy, not jump or revert);
+/// timeline/keyboard jump still exist. The menu is Copy + Fork only.
 fn message_action_items(is_user: bool, has_text: bool) -> Vec<MessageActionItem> {
     vec![
-        MessageActionItem {
-            action: MessageAction::RewindPrompt,
-            label: "Rewind prompt",
-            description: "restore this prompt to the input",
-            enabled: is_user,
-        },
         MessageActionItem {
             action: MessageAction::Copy,
             label: "Copy",
@@ -6810,29 +6791,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn message_actions_omit_jump_to_and_match_vanilla_order() {
+    fn message_actions_offer_copy_and_fork_only() {
         let user = message_action_items(true, true);
         let actions: Vec<MessageAction> = user.iter().map(|item| item.action).collect();
-        assert_eq!(
-            actions,
-            vec![
-                MessageAction::RewindPrompt,
-                MessageAction::Copy,
-                MessageAction::Fork
-            ]
-        );
+        assert_eq!(actions, vec![MessageAction::Copy, MessageAction::Fork]);
         assert!(
             !actions.contains(&MessageAction::JumpTo),
             "Jump to must not be shown in Message Actions"
         );
-        assert!(user[2].enabled, "Fork is enabled for a user message");
+        assert!(user[1].enabled, "Fork is enabled for a user message");
 
         let user_without_text = message_action_items(true, false);
-        assert!(!user_without_text[1].enabled, "Copy disabled without text");
+        assert!(!user_without_text[0].enabled, "Copy disabled without text");
 
         let assistant = message_action_items(false, true);
         assert!(
-            !assistant[2].enabled,
+            !assistant[1].enabled,
             "Fork is disabled for a non-user message"
         );
     }

@@ -181,7 +181,7 @@ qa_log "clicking message $target_marker at row=$target_row col=$target_col"
 
 mouse_click "$target_col" "$target_row"
 pane_wait_for "Message Actions" || fail "Message Actions did not open on a scrolled message click (BUG-106)"
-for label in "Rewind prompt" "Copy" "Fork" "create a new session"; do
+for label in "Copy" "Fork" "create a new session"; do
   capture_pane | grep -qF -- "$label" || fail "Message Actions is missing '$label'"
 done
 

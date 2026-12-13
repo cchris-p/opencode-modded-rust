@@ -8,13 +8,12 @@ use ratatui::{
 
 use crate::theme::Theme;
 
-/// Per-message actions. ORT renames vanilla's "Revert" to "Rewind prompt"
-/// because real file revert is not implemented: it only restores the selected
-/// user message's text to the prompt input.
+/// Per-message actions. ORT intentionally omits vanilla's "Jump to" and
+/// "Revert"/rewind actions (not part of the owner workflow); the menu offers
+/// Copy and Fork only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageAction {
     JumpTo,
-    RewindPrompt,
     Copy,
     Fork,
 }
@@ -233,12 +232,6 @@ mod tests {
     fn items() -> Vec<MessageActionItem> {
         vec![
             MessageActionItem {
-                action: MessageAction::RewindPrompt,
-                label: "Rewind prompt",
-                description: "restore this prompt to the input",
-                enabled: true,
-            },
-            MessageActionItem {
                 action: MessageAction::Copy,
                 label: "Copy",
                 description: "message text to clipboard",
@@ -266,7 +259,7 @@ mod tests {
         let (dialog_area, list_area) = dialog.layout(area);
 
         assert!(dialog.contains(area, dialog_area.x + 1, dialog_area.y + 1));
-        for index in 0..3u16 {
+        for index in 0..2u16 {
             let row = list_area.y + index;
             assert_eq!(
                 dialog.row_at(area, list_area.x + 1, row),
@@ -285,11 +278,9 @@ mod tests {
     #[test]
     fn select_row_respects_the_enabled_gate() {
         let mut dialog = opened();
-        assert!(dialog.select_row(0));
-        assert_eq!(dialog.selected_action(), Some(MessageAction::RewindPrompt));
-        assert!(!dialog.select_row(1), "a disabled row must not fire");
+        assert!(!dialog.select_row(0), "a disabled row must not fire");
         assert_eq!(dialog.selected_action(), None);
-        assert!(dialog.select_row(2));
+        assert!(dialog.select_row(1));
         assert_eq!(dialog.selected_action(), Some(MessageAction::Fork));
     }
 }
