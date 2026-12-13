@@ -4065,7 +4065,9 @@ mod tests {
             .get("openai")
             .cloned()
             .expect("bundled openai provider");
-        openai.models.retain(|id, _| !id.to_ascii_lowercase().contains("codex"));
+        openai
+            .models
+            .retain(|id, _| !id.to_ascii_lowercase().contains("codex"));
         assert!(!openai.models.keys().any(|id| id.contains("codex")));
         let mut data: ModelsData = HashMap::new();
         data.insert("openai".to_string(), openai);
