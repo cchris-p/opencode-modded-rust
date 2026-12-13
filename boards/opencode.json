@@ -1,0 +1,16 @@
+{
+  "permission": {
+    "external_directory": {
+      "/Users/cchrisleepyles/apps/*": "allow",
+      "/Users/cchrisleepyles/apps/opencode-modded-rust/crates/opencode-tui/src/components/markdown/*": "allow",
+      "/Users/cchrisleepyles/standards/*": "allow",
+      "/Users/cchrisleepyles/.config/boards/*": "allow",
+      "/Users/cchrisleepyles/repos/*": "allow",
+      "/private/tmp/*": "allow",
+      "/private/*": "allow",
+      "/Users/cchrisleepyles/*": "allow",
+      "/Users/cchrisleepyles/apps/opencode-modded-rust/*": "allow",
+      "/Users/cchrisleepyles/apps/opencode-modded-rust/crates/opencode-tui/src/ui/*": "allow"
+    }
+  }
+}
