@@ -124,3 +124,20 @@ Tests:
 Remaining QA gate: a sustained live run with two or more servers on one shared
 DB must show zero `failed to sync sessions to storage` errors. Then move to
 `done`.
+
+## Next Agent Instructions
+
+**Current state:** Fix on `development` at `ad20ddc`; `opencode-storage` and
+`opencode-server` unit suites pass. Card is in `qa`.
+**Start here:** this card, then
+`crates/opencode-storage/src/database.rs` (`is_retryable_busy_error`) and
+`crates/opencode-storage/src/repository.rs` (`sync_for_session`,
+`replace_for_session`).
+**Verify:** run two or more `serve` processes against one `opencode.db` under
+streaming load, then `grep "failed to sync sessions to storage" <server.log>`;
+it must be empty over a sustained run.
+**Known issues:** retries cover codes 5 and 517 only; a writer that holds the
+lock longer than the 30 s busy timeout still surfaces the error.
+**Gates:** live two-server sustained run, then promote to `done`.
+**Do not:** mark `done` from unit tests alone, or touch `main`.
+**References:** `BUG-052`, `BUG-093`, `BUG-025`.
