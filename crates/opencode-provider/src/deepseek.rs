@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use reqwest::Client;
 
@@ -5,6 +7,35 @@ use crate::{ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError, Strea
 
 const DEEPSEEK_API_URL: &str = "https://api.deepseek.com/chat/completions";
 const DEEPSEEK_NPM: &str = "@ai-sdk/openai-compatible";
+
+/// Canonical reasoning-effort variant names supported by the DeepSeek endpoint,
+/// in display order. This is the single source of truth: request validation,
+/// the bundled models.dev catalog, the runtime variant transform, and the
+/// server catalog fallback all consume it instead of repeating literals.
+pub const DEEPSEEK_REASONING_EFFORTS: &[&str] = &["low", "high", "max"];
+
+/// models.dev-shaped `variants` map for a canonical DeepSeek effort list.
+pub fn effort_variants_for(
+    efforts: &[&str],
+) -> HashMap<String, HashMap<String, serde_json::Value>> {
+    efforts
+        .iter()
+        .map(|effort| {
+            (
+                (*effort).to_string(),
+                HashMap::from([(
+                    "reasoningEffort".to_string(),
+                    serde_json::Value::String((*effort).to_string()),
+                )]),
+            )
+        })
+        .collect()
+}
+
+/// models.dev-shaped `variants` map for the canonical DeepSeek efforts.
+pub fn effort_variants() -> HashMap<String, HashMap<String, serde_json::Value>> {
+    effort_variants_for(DEEPSEEK_REASONING_EFFORTS)
+}
 
 /// Canonical DeepSeek model metadata.
 ///
@@ -20,6 +51,8 @@ pub struct DeepSeekModelSpec {
     pub max_output_tokens: u64,
     pub supports_vision: bool,
     pub supports_tools: bool,
+    /// Reasoning-effort variant names this model accepts, in canonical order.
+    pub variants: &'static [&'static str],
     pub cost_per_million_input: f64,
     pub cost_per_million_output: f64,
 }
@@ -33,6 +66,7 @@ pub const DEEPSEEK_MODELS: &[DeepSeekModelSpec] = &[
         max_output_tokens: 393_216,
         supports_vision: false,
         supports_tools: true,
+        variants: DEEPSEEK_REASONING_EFFORTS,
         cost_per_million_input: 0.55,
         cost_per_million_output: 2.19,
     },
@@ -44,6 +78,7 @@ pub const DEEPSEEK_MODELS: &[DeepSeekModelSpec] = &[
         max_output_tokens: 393_216,
         supports_vision: true,
         supports_tools: true,
+        variants: DEEPSEEK_REASONING_EFFORTS,
         cost_per_million_input: 0.27,
         cost_per_million_output: 1.1,
     },
@@ -112,7 +147,7 @@ pub fn bundled_models_dev() -> Vec<crate::models::ModelInfo> {
                     npm: Some(DEEPSEEK_NPM.to_string()),
                     api: Some(DEEPSEEK_API_URL.to_string()),
                 }),
-                variants: None,
+                variants: Some(effort_variants_for(spec.variants)),
             }
         })
         .collect()
@@ -153,19 +188,19 @@ fn apply_reasoning_effort(
         return Ok(());
     }
 
-    match effort.as_str() {
-        "low" | "high" | "max" => {
-            if let Some(object) = body.as_object_mut() {
-                object.insert(
-                    "reasoning_effort".to_string(),
-                    serde_json::Value::String(effort),
-                );
-            }
-            Ok(())
+    if DEEPSEEK_REASONING_EFFORTS.contains(&effort.as_str()) {
+        if let Some(object) = body.as_object_mut() {
+            object.insert(
+                "reasoning_effort".to_string(),
+                serde_json::Value::String(effort),
+            );
         }
-        other => Err(ProviderError::InvalidRequest(format!(
-            "unsupported DeepSeek reasoning effort '{other}'; expected one of low, high, max"
-        ))),
+        Ok(())
+    } else {
+        Err(ProviderError::InvalidRequest(format!(
+            "unsupported DeepSeek reasoning effort '{effort}'; expected one of {}",
+            DEEPSEEK_REASONING_EFFORTS.join(", ")
+        )))
     }
 }
 
@@ -287,6 +322,27 @@ mod tests {
         let input = &flash.modalities.as_ref().unwrap().input;
         assert!(input.contains(&"text".to_string()));
         assert!(input.contains(&"image".to_string()));
+    }
+
+    #[test]
+    fn canonical_catalog_declares_supported_variants() {
+        assert_eq!(DEEPSEEK_REASONING_EFFORTS, ["low", "high", "max"]);
+
+        for model in bundled_models_dev() {
+            let variants = model
+                .variants
+                .as_ref()
+                .unwrap_or_else(|| panic!("{} must declare variants", model.id));
+            let mut names: Vec<&str> = variants.keys().map(String::as_str).collect();
+            names.sort_unstable();
+            assert_eq!(names, vec!["high", "low", "max"], "{}", model.id);
+            assert_eq!(
+                variants["max"]["reasoningEffort"],
+                serde_json::json!("max"),
+                "{} max effort payload",
+                model.id
+            );
+        }
     }
 
     #[test]

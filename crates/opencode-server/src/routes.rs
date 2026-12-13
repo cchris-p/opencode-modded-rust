@@ -6106,10 +6106,14 @@ fn synthetic_variant_names(provider_id: &str, model: &ModelsDevInfo) -> Vec<Stri
     // The direct DeepSeek API advertises effort `low`/`high`/`max` (default
     // `high`) on both current models. The OpenCode gateways forward those
     // DeepSeek models, so they keep the DeepSeek policy; DeepSeek models routed
-    // through any other provider keep that provider's policy.
+    // through any other provider keep that provider's policy. Names come from
+    // the canonical DeepSeek catalog, not a local copy.
     if provider == "deepseek" || (provider.starts_with("opencode") && model_id.contains("deepseek"))
     {
-        return vec!["low".to_string(), "high".to_string(), "max".to_string()];
+        return opencode_provider::deepseek::DEEPSEEK_REASONING_EFFORTS
+            .iter()
+            .map(|effort| (*effort).to_string())
+            .collect();
     }
 
     let is_anthropic = provider.contains("anthropic") || model_id.contains("claude");
@@ -10658,6 +10662,24 @@ mod variant_listing_tests {
             synthetic_variant_names("opencode-go", &reasoning_model("gpt-5.5")),
             vec!["low", "medium", "high"]
         );
+    }
+
+    #[test]
+    fn deepseek_variant_names_match_the_canonical_catalog() {
+        let expected: Vec<String> = opencode_provider::deepseek::DEEPSEEK_REASONING_EFFORTS
+            .iter()
+            .map(|effort| (*effort).to_string())
+            .collect();
+        assert_eq!(
+            synthetic_variant_names("deepseek", &reasoning_model("deepseek-flash")),
+            expected
+        );
+        for provider in ["opencode", "opencode-go"] {
+            assert_eq!(
+                synthetic_variant_names(provider, &reasoning_model("deepseek-v4.1-flash")),
+                expected
+            );
+        }
     }
 }
 

@@ -1165,14 +1165,16 @@ fn openai_reasoning_effort(model_id: &str, variant: Option<&str>) -> Option<&'st
 
     // DeepSeek's OpenAI-compatible endpoint (including the OpenCode gateways)
     // advertises effort `low`/`high`/`max`; pass those through instead of
-    // gating on the OpenAI o-series/gpt-5 model ids.
+    // gating on the OpenAI o-series/gpt-5 model ids. `xhigh` is an input alias
+    // for the canonical `max` effort.
     if model.contains("deepseek") {
-        return match variant.as_str() {
-            "low" => Some("low"),
-            "high" => Some("high"),
-            "max" | "xhigh" => Some("max"),
-            _ => None,
-        };
+        if variant == "xhigh" {
+            return Some("max");
+        }
+        return crate::deepseek::DEEPSEEK_REASONING_EFFORTS
+            .iter()
+            .copied()
+            .find(|effort| *effort == variant.as_str());
     }
 
     let supports_effort = model.starts_with("o1")
