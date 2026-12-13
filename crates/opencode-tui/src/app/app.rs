@@ -1076,7 +1076,14 @@ impl App {
                         if self.handle_dialog_mouse(mouse_event)? {
                             return Ok(());
                         }
-                        self.event_caused_change = false;
+                        let col = mouse_event.column;
+                        let row = mouse_event.row;
+                        let changed = if let Some(sv) = self.session_view.as_mut() {
+                            sv.set_hovered_message(sv.message_at_screen(col, row))
+                        } else {
+                            false
+                        };
+                        self.event_caused_change = changed;
                     }
                     MouseEventKind::Up(_) => {
                         let was_click = self.selection.is_click();
@@ -3297,32 +3304,7 @@ impl App {
         }
         let text = message_text(&message);
         let is_user = message.role == MessageRole::User;
-        let items = vec![
-            MessageActionItem {
-                action: MessageAction::JumpTo,
-                label: "Jump to",
-                description: "view message in session",
-                enabled: true,
-            },
-            MessageActionItem {
-                action: MessageAction::Revert,
-                label: "Revert",
-                description: "undo messages and file changes",
-                enabled: true,
-            },
-            MessageActionItem {
-                action: MessageAction::Copy,
-                label: "Copy",
-                description: "message text to clipboard",
-                enabled: !text.trim().is_empty(),
-            },
-            MessageActionItem {
-                action: MessageAction::Fork,
-                label: "Fork",
-                description: "create a new session",
-                enabled: is_user,
-            },
-        ];
+        let items = message_action_items(is_user, !text.trim().is_empty());
         self.message_actions_dialog
             .open(session_id, message_id.to_string(), items);
     }
@@ -6792,6 +6774,32 @@ fn message_text(message: &Message) -> String {
     }
 }
 
+/// Items shown in the Message Actions menu. ORT intentionally omits vanilla's
+/// "Jump to" (the owner finds it useless); timeline/keyboard jump still exist.
+/// Order and disabled states otherwise match vanilla.
+fn message_action_items(is_user: bool, has_text: bool) -> Vec<MessageActionItem> {
+    vec![
+        MessageActionItem {
+            action: MessageAction::Revert,
+            label: "Revert",
+            description: "undo messages and file changes",
+            enabled: true,
+        },
+        MessageActionItem {
+            action: MessageAction::Copy,
+            label: "Copy",
+            description: "message text to clipboard",
+            enabled: has_text,
+        },
+        MessageActionItem {
+            action: MessageAction::Fork,
+            label: "Fork",
+            description: "create a new session",
+            enabled: is_user,
+        },
+    ]
+}
+
 fn timeline_entries_from_messages(msgs: &[Message]) -> Vec<TimelineEntry> {
     msgs.iter()
         .filter(|m| m.role == MessageRole::User)
@@ -6829,6 +6837,34 @@ fn open_initial_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_actions_omit_jump_to_and_match_vanilla_order() {
+        let user = message_action_items(true, true);
+        let actions: Vec<MessageAction> = user.iter().map(|item| item.action).collect();
+        assert_eq!(
+            actions,
+            vec![
+                MessageAction::Revert,
+                MessageAction::Copy,
+                MessageAction::Fork
+            ]
+        );
+        assert!(
+            !actions.contains(&MessageAction::JumpTo),
+            "Jump to must not be shown in Message Actions"
+        );
+        assert!(user[2].enabled, "Fork is enabled for a user message");
+
+        let user_without_text = message_action_items(true, false);
+        assert!(!user_without_text[1].enabled, "Copy disabled without text");
+
+        let assistant = message_action_items(false, true);
+        assert!(
+            !assistant[2].enabled,
+            "Fork is disabled for a non-user message"
+        );
+    }
 
     #[test]
     fn input_command_action_only_matches_bare_update_commands() {
