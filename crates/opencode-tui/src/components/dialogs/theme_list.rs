@@ -6,6 +6,7 @@ use ratatui::{
     Frame,
 };
 
+use super::text_input::{DialogTextInput, TextEdit};
 use crate::theme::Theme;
 
 #[derive(Clone, Debug)]
@@ -17,7 +18,7 @@ pub struct ThemeOption {
 pub struct ThemeListDialog {
     options: Vec<ThemeOption>,
     filtered: Vec<usize>,
-    query: String,
+    query: DialogTextInput,
     initial_theme: String,
     state: ListState,
     open: bool,
@@ -30,7 +31,7 @@ impl ThemeListDialog {
         Self {
             options: Vec::new(),
             filtered: Vec::new(),
-            query: String::new(),
+            query: DialogTextInput::new(),
             initial_theme: "opencode@dark".to_string(),
             state,
             open: false,
@@ -92,14 +93,24 @@ impl ThemeListDialog {
         }
     }
 
+    pub fn query(&self) -> &str {
+        self.query.value()
+    }
+
+    pub fn apply_edit(&mut self, edit: TextEdit) -> bool {
+        let changed = self.query.apply(edit);
+        if changed {
+            self.filter();
+        }
+        changed
+    }
+
     pub fn handle_input(&mut self, c: char) {
-        self.query.push(c);
-        self.filter();
+        self.apply_edit(TextEdit::Insert(c));
     }
 
     pub fn handle_backspace(&mut self) {
-        self.query.pop();
-        self.filter();
+        self.apply_edit(TextEdit::Backspace);
     }
 
     pub fn selected_theme_id(&self) -> Option<String> {
@@ -111,7 +122,7 @@ impl ThemeListDialog {
     }
 
     fn filter(&mut self) {
-        let query = self.query.to_lowercase();
+        let query = self.query.value().to_lowercase();
         self.filtered = self
             .options
             .iter()
@@ -157,11 +168,15 @@ impl ThemeListDialog {
             .split(inner);
 
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("> ", Style::default().fg(theme.primary)),
-                Span::styled(&self.query, Style::default().fg(theme.text)),
-                Span::styled("▏", Style::default().fg(theme.primary)),
-            ])),
+            Paragraph::new(Line::from({
+                let (before, after) = self.query.split_at_cursor();
+                vec![
+                    Span::styled("> ", Style::default().fg(theme.primary)),
+                    Span::styled(before, Style::default().fg(theme.text)),
+                    Span::styled("▏", Style::default().fg(theme.primary)),
+                    Span::styled(after, Style::default().fg(theme.text)),
+                ]
+            })),
             layout[0],
         );
 

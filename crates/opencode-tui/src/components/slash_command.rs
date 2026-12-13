@@ -12,10 +12,12 @@ use crate::api::SkillSummary;
 use crate::command::{fuzzy_match, CommandAction, CommandRegistry};
 use crate::theme::Theme;
 
+use super::dialogs::{DialogTextInput, TextEdit};
+
 pub struct SlashCommandPopup {
     pub registry: CommandRegistry,
     pub skills: Vec<SkillSummary>,
-    pub query: String,
+    query: DialogTextInput,
     pub filtered: Vec<String>,
     pub state: ListState,
     pub open: bool,
@@ -27,7 +29,7 @@ impl SlashCommandPopup {
         Self {
             registry: CommandRegistry::new(),
             skills: Vec::new(),
-            query: String::new(),
+            query: DialogTextInput::new(),
             filtered: Vec::new(),
             state: ListState::default(),
             open: false,
@@ -36,7 +38,7 @@ impl SlashCommandPopup {
     }
 
     pub fn open(&mut self) {
-        self.query = String::new();
+        self.query.clear();
         self.refresh_filter();
         self.state.select(Some(0));
         self.open = true;
@@ -58,7 +60,7 @@ impl SlashCommandPopup {
     }
 
     pub fn query(&self) -> &str {
-        &self.query
+        self.query.value()
     }
 
     pub fn set_skills(&mut self, skills: Vec<SkillSummary>) {
@@ -79,7 +81,7 @@ impl SlashCommandPopup {
 
     fn refresh_filter(&mut self) {
         self.filtered.clear();
-        if self.query.is_empty() {
+        if self.query.value().is_empty() {
             self.filtered = self
                 .registry
                 .suggested_commands()
@@ -88,7 +90,7 @@ impl SlashCommandPopup {
                 .collect();
         } else {
             let mut seen: HashSet<String> = HashSet::new();
-            for cmd in self.registry.search(&self.query) {
+            for cmd in self.registry.search(self.query.value()) {
                 if seen.insert(cmd.name.clone()) {
                     self.filtered.push(cmd.name.clone());
                 }
@@ -99,7 +101,8 @@ impl SlashCommandPopup {
                 .iter()
                 .filter(|skill| !self.registry_has_command(&skill.name))
                 .filter_map(|skill| {
-                    fuzzy_match(&self.query, &skill.name).map(|score| (skill.name.clone(), score))
+                    fuzzy_match(self.query.value(), &skill.name)
+                        .map(|score| (skill.name.clone(), score))
                 })
                 .filter(|(name, _)| !seen.contains(name))
                 .collect();
@@ -113,18 +116,24 @@ impl SlashCommandPopup {
         self.state.select(Some(0));
     }
 
+    pub fn apply_edit(&mut self, edit: TextEdit) -> bool {
+        let changed = self.query.apply(edit);
+        if changed {
+            self.refresh_filter();
+        }
+        changed
+    }
+
     pub fn handle_input(&mut self, c: char) {
-        self.query.push(c);
-        self.refresh_filter();
+        self.apply_edit(TextEdit::Insert(c));
     }
 
     pub fn handle_backspace(&mut self) -> bool {
-        if self.query.pop().is_some() {
-            self.refresh_filter();
-            true
-        } else {
-            false
+        if self.query.value().is_empty() {
+            return false;
         }
+        self.apply_edit(TextEdit::Backspace);
+        true
     }
 
     pub fn move_up(&mut self) {
@@ -183,9 +192,12 @@ impl SlashCommandPopup {
 
         let popup_area = Rect::new(x, y.max(1), width, height);
 
+        let (before, after) = self.query.split_at_cursor();
         let query_line = Line::from(vec![
             Span::raw("/"),
-            Span::styled(&self.query, Style::default().fg(theme.primary)),
+            Span::styled(before, Style::default().fg(theme.primary)),
+            Span::styled("▏", Style::default().fg(theme.primary)),
+            Span::styled(after, Style::default().fg(theme.primary)),
         ]);
 
         let items: Vec<ListItem> = self
