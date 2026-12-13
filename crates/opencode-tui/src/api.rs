@@ -49,6 +49,16 @@ pub struct SessionRevertInfo {
     pub diff: Option<String>,
 }
 
+/// Explicit fork boundary, mirroring vanilla's `{type:"through"}` and
+/// `{type:"before", messageID}` requests. `FullSession` carries every message
+/// through the end; `Before` keeps messages strictly before the given message
+/// (excluding it), matching the backend `Option<message_id>` semantics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForkBoundary {
+    FullSession,
+    Before(String),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionStatusInfo {
     pub status: String,
@@ -1206,22 +1216,24 @@ impl ApiClient {
         Ok(response.json::<RevertResponse>()?)
     }
 
+    /// Explicit fork boundary, mirroring vanilla's `{type:"through"}` and
+    /// `{type:"before", messageID}` requests. `FullSession` carries every
+    /// message through the end; `Before` keeps messages strictly before the
+    /// given message (excluding it), matching the backend `Option<message_id>`
+    /// semantics.
     pub fn fork_session(
         &self,
         session_id: &str,
-        message_id: Option<&str>,
+        boundary: ForkBoundary,
     ) -> anyhow::Result<SessionInfo> {
-        let mut params: Vec<(&str, String)> = Vec::new();
-        if let Some(msg_id) = message_id {
-            params.push(("message_id", msg_id.to_string()));
-        }
         let url = format!("{}/session/{}/fork", self.base_url, session_id);
-        let request = if params.is_empty() {
-            self.client.post(&url)
-        } else {
-            self.client.post(&url).query(&params)
+        let body = match boundary {
+            ForkBoundary::FullSession => serde_json::json!({ "type": "through" }),
+            ForkBoundary::Before(message_id) => {
+                serde_json::json!({ "type": "before", "message_id": message_id })
+            }
         };
-        let response = request.send()?;
+        let response = self.client.post(&url).json(&body).send()?;
         if !response.status().is_success() {
             let status = response.status();
             let text = response.text().unwrap_or_default();

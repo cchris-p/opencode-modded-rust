@@ -34,6 +34,7 @@ use opencode_types::{
 use opencode_util::update::{self as ort_update, CheckOutcome, UpdateConfig};
 
 mod server_lifecycle;
+mod session_memory;
 
 #[derive(Parser)]
 #[command(name = "opencode-modded-rust")]
@@ -1181,7 +1182,22 @@ fn resume_hint_lines(session_id: Option<&str>, launcher: &str) -> Vec<String> {
 struct LocalTuiServer {
     base_url: String,
     child: Child,
+    /// Transient systemd user-scope unit that bounds the server tree (BUG-103).
+    /// `None` when the server was spawned directly (macOS or fallback).
+    scope_unit: Option<String>,
     terminate_on_drop: bool,
+}
+
+/// Stop the transient user scope that bounds the server tree, if one was used.
+fn stop_session_scope(unit: Option<&str>) {
+    let Some(unit) = unit else {
+        return;
+    };
+    let _ = ProcessCommand::new("systemctl")
+        .args(["--user", "stop", unit])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 impl LocalTuiServer {
@@ -1189,7 +1205,13 @@ impl LocalTuiServer {
         self.terminate_on_drop = false;
         // BUG-082: tell the server's parent-liveness watchdog to stop following
         // this TUI before we exit, so an explicit /detach keeps it alive.
-        server_lifecycle::request_detach(self.child.id());
+        //
+        // BUG-103: under a systemd scope the server's PPID is `systemd-run`, not
+        // this TUI, so the watchdog never installs and SIGUSR1 would hit its
+        // default terminate action. Leave the scoped server running instead.
+        if self.scope_unit.is_none() {
+            server_lifecycle::request_detach(self.child.id());
+        }
     }
 
     /// Terminate the local server now (kill + reap) if it is still running.
@@ -1197,6 +1219,9 @@ impl LocalTuiServer {
     /// keep consuming the host after the TUI has exited.
     fn stop(&mut self) {
         self.terminate_on_drop = false;
+        // Stopping the scope kills the whole bounded server tree (server +
+        // plugin children); killing `systemd-run`'s pid alone would not.
+        stop_session_scope(self.scope_unit.as_deref());
         if matches!(self.child.try_wait(), Ok(Some(_))) {
             return;
         }
@@ -1210,6 +1235,7 @@ impl Drop for LocalTuiServer {
         if !self.terminate_on_drop {
             return;
         }
+        stop_session_scope(self.scope_unit.as_deref());
         if matches!(self.child.try_wait(), Ok(Some(_))) {
             return;
         }
@@ -1230,6 +1256,10 @@ async fn prepare_local_tui_server(
     // signal-killed or crashed TUIs before picking a port or spawning a new one.
     for pid in server_lifecycle::reap_orphaned_servers(&cwd) {
         eprintln!("Reaped orphaned TUI server pid {}", pid);
+    }
+    // BUG-102: also sweep `plugin-host.ts` children whose owning server is gone.
+    for pid in server_lifecycle::reap_orphaned_plugin_hosts() {
+        eprintln!("Reaped orphaned plugin host pid {}", pid);
     }
     let bind_host = if mdns && hostname == "127.0.0.1" {
         "0.0.0.0".to_string()
@@ -1253,10 +1283,12 @@ async fn prepare_local_tui_server(
         base_url,
         cwd.display()
     );
-    let child = spawn_detached_tui_server(&cwd, bind_port, &bind_host, mdns, &mdns_domain, &cors)?;
+    let spawned =
+        spawn_detached_tui_server(&cwd, bind_port, &bind_host, mdns, &mdns_domain, &cors)?;
     let server = LocalTuiServer {
         base_url: base_url.clone(),
-        child,
+        child: spawned.child,
+        scope_unit: spawned.scope_unit,
         terminate_on_drop: true,
     };
     wait_for_server_ready(&base_url, Duration::from_secs(90), None).await?;
@@ -1361,22 +1393,16 @@ fn install_server_panic_hook() {
     }
 }
 
-fn spawn_detached_tui_server(
-    cwd: &Path,
-    port: u16,
-    hostname: &str,
-    mdns: bool,
-    mdns_domain: &str,
-    cors: &[String],
-) -> anyhow::Result<Child> {
-    let exe = std::env::current_exe()?;
-    let mut cmd = ProcessCommand::new(exe);
+/// Result of spawning the local TUI server, including the bound it runs under.
+struct SpawnedServer {
+    child: Child,
+    /// Transient systemd user-scope unit that bounds the server tree, if used.
+    scope_unit: Option<String>,
+}
+
+/// Apply the shared server command setup: cwd, owner PID, and stdio/log routing.
+fn configure_server_command(cmd: &mut ProcessCommand, cwd: &Path) {
     cmd.current_dir(cwd)
-        .arg("serve")
-        .arg("--port")
-        .arg(port.to_string())
-        .arg("--hostname")
-        .arg(hostname)
         // BUG-082: declare this TUI process as the server's owner so the child
         // can terminate itself if we die without running the Drop path.
         .env(
@@ -1409,15 +1435,80 @@ fn spawn_detached_tui_server(
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
         }
     }
+}
 
+fn spawn_detached_tui_server(
+    cwd: &Path,
+    port: u16,
+    hostname: &str,
+    mdns: bool,
+    mdns_domain: &str,
+    cors: &[String],
+) -> anyhow::Result<SpawnedServer> {
+    let exe = std::env::current_exe()?;
+    let mut server_args = vec![
+        "serve".to_string(),
+        "--port".to_string(),
+        port.to_string(),
+        "--hostname".to_string(),
+        hostname.to_string(),
+    ];
     if mdns {
-        cmd.arg("--mdns").arg("--mdns-domain").arg(mdns_domain);
+        server_args.push("--mdns".to_string());
+        server_args.push("--mdns-domain".to_string());
+        server_args.push(mdns_domain.to_string());
     }
     for entry in cors {
-        cmd.arg("--cors").arg(entry);
+        server_args.push("--cors".to_string());
+        server_args.push(entry.clone());
     }
 
-    Ok(cmd.spawn()?)
+    let memory_mb = session_memory::session_memory_max_mb();
+
+    // BUG-103 (Linux primary): bound the whole server tree (server + plugin
+    // children) with a transient user scope when a limit is set and the user
+    // manager is reachable.
+    #[cfg(target_os = "linux")]
+    if let Some(limit_mb) = memory_mb {
+        if session_memory::systemd_user_scope_available() {
+            let unit = session_memory::scope_unit_name(port);
+            let mut cmd = ProcessCommand::new("systemd-run");
+            cmd.args(session_memory::systemd_scope_args(
+                &unit,
+                limit_mb,
+                &exe,
+                &server_args,
+            ));
+            configure_server_command(&mut cmd, cwd);
+            let child = cmd.spawn()?;
+            return Ok(SpawnedServer {
+                child,
+                scope_unit: Some(unit),
+            });
+        }
+    }
+
+    let mut cmd = ProcessCommand::new(&exe);
+    cmd.args(&server_args);
+    configure_server_command(&mut cmd, cwd);
+
+    // BUG-103 (macOS/fallback): per-process `RLIMIT_AS`. This is not aggregate;
+    // plugin children get the same per-process bound in `PluginSubprocess`.
+    #[cfg(unix)]
+    if let Some(bytes) = opencode_plugin::memory::session_memory_max_bytes() {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `pre_exec` runs in the forked child; `setrlimit` is
+        // async-signal-safe.
+        unsafe {
+            cmd.pre_exec(move || opencode_plugin::memory::set_address_space_limit(bytes));
+        }
+    }
+
+    let _ = memory_mb;
+    Ok(SpawnedServer {
+        child: cmd.spawn()?,
+        scope_unit: None,
+    })
 }
 
 /// Build the terminal reattach hint printed after `/detach`.
@@ -2591,8 +2682,46 @@ async fn run_server_command(
     } else {
         println!("Starting opencode-modded-rust {} server on {}", mode, addr);
     }
-    opencode_server::run_server(addr).await?;
-    Ok(())
+    let result = run_server_until_shutdown(addr).await;
+    // BUG-102: shut down plugin hosts on every exit path (normal return and
+    // SIGTERM/Ctrl-C) so their `plugin-host.ts` children do not outlive us.
+    opencode_server::shutdown_plugins().await;
+    result
+}
+
+/// Run the server until it exits or the process receives SIGTERM / Ctrl-C, then
+/// return so the caller can shut plugin hosts down.
+async fn run_server_until_shutdown(addr: SocketAddr) -> anyhow::Result<()> {
+    let server = opencode_server::run_server(addr);
+    tokio::pin!(server);
+    tokio::select! {
+        result = &mut server => result,
+        _ = wait_for_shutdown_signal() => Ok(()),
+    }
+}
+
+/// Resolve when the process is asked to terminate (SIGTERM on Unix, or Ctrl-C).
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 fn server_startup_event(
@@ -5698,6 +5827,15 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                 } else {
                     let pids: Vec<String> = reaped.iter().map(|pid| pid.to_string()).collect();
                     println!("Reaped orphaned servers: {}", pids.join(", "));
+                }
+                // BUG-102: also clear orphaned `plugin-host.ts` children.
+                let plugin_hosts = server_lifecycle::reap_orphaned_plugin_hosts();
+                if plugin_hosts.is_empty() {
+                    println!("No orphaned plugin hosts to reap.");
+                } else {
+                    let pids: Vec<String> =
+                        plugin_hosts.iter().map(|pid| pid.to_string()).collect();
+                    println!("Reaped orphaned plugin hosts: {}", pids.join(", "));
                 }
             }
         }

@@ -49,6 +49,7 @@ pub enum CommandAction {
     UnshareSession,
     RenameSession,
     ForkSession,
+    MessageActions,
     CompactSession,
     Timeline,
     Undo,
@@ -209,6 +210,17 @@ impl CommandRegistry {
             keybind: None,
             suggested: false,
             action: CommandAction::ForkSession,
+        });
+
+        self.register(SlashCommand {
+            name: "/actions".to_string(),
+            aliases: vec!["/message".to_string(), "/message-actions".to_string()],
+            title: "Message Actions".to_string(),
+            description: "Jump to, revert, copy, or fork a selected message".to_string(),
+            category: CommandCategory::Session,
+            keybind: None,
+            suggested: false,
+            action: CommandAction::MessageActions,
         });
 
         self.register(SlashCommand {

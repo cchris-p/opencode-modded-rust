@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
 
+pub mod memory;
 pub mod subprocess;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -12,9 +12,10 @@ use chrono::{TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::api::{
-    ApiClient, McpStatusInfo, MessageInfo, PermissionRequestInfo as ApiPermissionRequestInfo,
-    ProviderAuthMethodInfo, QuestionInfo as ApiQuestionInfo,
-    QuestionPromptInfo as ApiQuestionPromptInfo, SessionInfo, SessionRevertInfo, SkillSummary,
+    ApiClient, ForkBoundary, McpStatusInfo, MessageInfo,
+    PermissionRequestInfo as ApiPermissionRequestInfo, ProviderAuthMethodInfo,
+    QuestionInfo as ApiQuestionInfo, QuestionPromptInfo as ApiQuestionPromptInfo, SessionInfo,
+    SessionRevertInfo, SkillSummary,
 };
 use crate::app::state::AppState;
 use crate::app::terminal;
@@ -22,12 +23,13 @@ use crate::command::{CommandAction, CommandRegistry};
 use crate::components::{memory_banner_height, render_memory_banner};
 use crate::components::{
     Agent, AgentSelectDialog, AlertDialog, CommandPalette, ForkDialog, ForkEntry, HelpDialog,
-    HomeView, McpDialog, McpItem, Model, ModelSelectDialog, PermissionAction, PermissionPrompt,
-    Prompt, PromptStashDialog, ProviderDialog, QuestionOption, QuestionPrompt, QuestionRequest,
-    QuestionType, SessionDeleteState, SessionExportDialog, SessionItem, SessionListDialog,
-    SessionRenameDialog, SessionView, SettingsInputMode, SettingsView, SkillListDialog,
-    SlashCommandPopup, StashItem, StatusDialog, StatusLine, TagDialog, TaskKind, ThemeListDialog,
-    ThemeOption, TimelineDialog, TimelineEntry, Toast, ToastVariant, UpdateDialog,
+    HomeView, McpDialog, McpItem, MessageAction, MessageActionItem, MessageActionsDialog, Model,
+    ModelSelectDialog, PermissionAction, PermissionPrompt, Prompt, PromptStashDialog,
+    ProviderDialog, QuestionOption, QuestionPrompt, QuestionRequest, QuestionType,
+    SessionDeleteState, SessionExportDialog, SessionItem, SessionListDialog, SessionRenameDialog,
+    SessionView, SettingsInputMode, SettingsView, SkillListDialog, SlashCommandPopup, StashItem,
+    StatusDialog, StatusLine, TagDialog, TaskKind, ThemeListDialog, ThemeOption, TimelineDialog,
+    TimelineEntry, Toast, ToastVariant, UpdateDialog,
 };
 use crate::context::keybind::LeaderKeyState;
 use crate::context::{
@@ -137,6 +139,7 @@ pub struct App {
     status_dialog: StatusDialog,
     mcp_dialog: McpDialog,
     timeline_dialog: TimelineDialog,
+    message_actions_dialog: MessageActionsDialog,
     fork_dialog: ForkDialog,
     provider_dialog: ProviderDialog,
     tag_dialog: TagDialog,
@@ -321,6 +324,7 @@ impl App {
             status_dialog: StatusDialog::new(),
             mcp_dialog: McpDialog::new(),
             timeline_dialog: TimelineDialog::new(),
+            message_actions_dialog: MessageActionsDialog::new(),
             fork_dialog: ForkDialog::new(),
             provider_dialog: ProviderDialog::new(),
             tag_dialog: TagDialog::new(),
@@ -1003,6 +1007,7 @@ impl App {
 
                             if let Route::Session { .. } = self.context.current_route() {
                                 if let Some(ref mut sv) = self.session_view {
+                                    sv.clear_pending_message_click();
                                     if sv.handle_sidebar_click(col, row) {
                                         return Ok(());
                                     }
@@ -1069,6 +1074,7 @@ impl App {
                         self.event_caused_change = false;
                     }
                     MouseEventKind::Up(_) => {
+                        let was_click = self.selection.is_click();
                         self.selection.finalize();
                         // Pin the content-space endpoint to the release point so
                         // transcript copy matches the visible selection even when
@@ -1081,6 +1087,20 @@ impl App {
                         self.drag_pointer = None;
                         if let Some(sv) = self.session_view.as_mut() {
                             sv.set_follow_suspended(false);
+                        }
+                        if was_click {
+                            // A plain click (no drag) on a transcript message
+                            // opens Message Actions; a drag selects text.
+                            if let Some(msg_id) = self
+                                .session_view
+                                .as_mut()
+                                .and_then(|sv| sv.take_pending_message_click())
+                            {
+                                self.clear_selection();
+                                self.open_message_actions(&msg_id);
+                            }
+                        } else if let Some(sv) = self.session_view.as_mut() {
+                            sv.clear_pending_message_click();
                         }
                     }
                     _ => {}
@@ -1357,6 +1377,7 @@ impl App {
             || self.theme_list_dialog.is_open()
             || self.mcp_dialog.is_open()
             || self.timeline_dialog.is_open()
+            || self.message_actions_dialog.is_open()
             || self.fork_dialog.is_open()
             || self.provider_dialog.is_open()
             || self.tag_dialog.is_open()
@@ -1431,6 +1452,10 @@ impl App {
         }
         if self.timeline_dialog.is_open() {
             self.timeline_dialog.close();
+            return true;
+        }
+        if self.message_actions_dialog.is_open() {
+            self.message_actions_dialog.close();
             return true;
         }
         if self.fork_dialog.is_open() {
@@ -1532,6 +1557,14 @@ impl App {
                 self.timeline_dialog.move_up();
             } else {
                 self.timeline_dialog.move_down();
+            }
+            return;
+        }
+        if self.message_actions_dialog.is_open() {
+            if up {
+                self.message_actions_dialog.move_up();
+            } else {
+                self.message_actions_dialog.move_down();
             }
             return;
         }
@@ -2204,6 +2237,13 @@ impl App {
                 KeyCode::End => self.timeline_dialog.select_last(),
                 KeyCode::PageUp => self.timeline_dialog.page_up(),
                 KeyCode::PageDown => self.timeline_dialog.page_down(),
+                KeyCode::Char('a') | KeyCode::Char('A') => {
+                    if let Some(msg_id) = self.timeline_dialog.selected_message_id() {
+                        let msg_id = msg_id.to_string();
+                        self.timeline_dialog.close();
+                        self.open_message_actions(&msg_id);
+                    }
+                }
                 KeyCode::Enter => {
                     if let Some(msg_id) = self.timeline_dialog.selected_message_id() {
                         let msg_id = msg_id.to_string();
@@ -2218,6 +2258,33 @@ impl App {
             return Ok(true);
         }
 
+        if self.message_actions_dialog.is_open() {
+            match key.code {
+                KeyCode::Esc => self.message_actions_dialog.close(),
+                KeyCode::Up => self.message_actions_dialog.move_up(),
+                KeyCode::Down => self.message_actions_dialog.move_down(),
+                KeyCode::Enter => {
+                    let action = self.message_actions_dialog.selected_action();
+                    let session_id = self
+                        .message_actions_dialog
+                        .session_id()
+                        .map(|s| s.to_string());
+                    let message_id = self
+                        .message_actions_dialog
+                        .message_id()
+                        .map(|s| s.to_string());
+                    self.message_actions_dialog.close();
+                    if let (Some(action), Some(session_id), Some(message_id)) =
+                        (action, session_id, message_id)
+                    {
+                        self.run_message_action(action, session_id, message_id);
+                    }
+                }
+                _ => {}
+            }
+            return Ok(true);
+        }
+
         if self.fork_dialog.is_open() {
             match key.code {
                 KeyCode::Esc => self.fork_dialog.close(),
@@ -2225,34 +2292,10 @@ impl App {
                 KeyCode::Down => self.fork_dialog.move_down(),
                 KeyCode::Enter => {
                     let session_id = self.fork_dialog.session_id().map(|s| s.to_string());
-                    let msg_id = self
-                        .fork_dialog
-                        .selected_message_id()
-                        .map(|s| s.to_string());
+                    let boundary = self.fork_dialog.selected_boundary();
                     self.fork_dialog.close();
-                    if let Some(sid) = session_id {
-                        if let Some(client) = self.context.get_api_client() {
-                            match client.fork_session(&sid, msg_id.as_deref()) {
-                                Ok(new_session) => {
-                                    self.cache_session_from_api(&new_session);
-                                    self.context.navigate(Route::Session {
-                                        session_id: new_session.id.clone(),
-                                    });
-                                    self.ensure_session_view(&new_session.id);
-                                    let _ = self.sync_session_from_server(&new_session.id);
-                                    self.alert_dialog.set_message(&format!(
-                                        "Forked session created: {}",
-                                        new_session.title
-                                    ));
-                                    self.alert_dialog.open();
-                                }
-                                Err(err) => {
-                                    self.alert_dialog
-                                        .set_message(&format!("Failed to fork session:\n{}", err));
-                                    self.alert_dialog.open();
-                                }
-                            }
-                        }
+                    if let (Some(sid), Some(boundary)) = (session_id, boundary) {
+                        self.perform_fork(&sid, boundary);
                     }
                 }
                 _ => {}
@@ -2425,6 +2468,9 @@ impl App {
             }
             CommandAction::ForkSession => {
                 self.handle_fork_session();
+            }
+            CommandAction::MessageActions => {
+                self.handle_message_actions_command();
             }
             CommandAction::CompactSession => {
                 self.handle_compact_session();
@@ -3174,41 +3220,269 @@ impl App {
     }
 
     fn handle_fork_session(&mut self) {
+        self.open_fork_dialog(None);
+    }
+
+    /// Open the parity fork dialog: Full session first, then user messages
+    /// newest first. `preselect` focuses a specific user message when the fork
+    /// was reached from Message Actions.
+    fn open_fork_dialog(&mut self, preselect: Option<&str>) {
         let Some(session_id) = self.current_session_id() else {
             self.alert_dialog.set_message("No active session to fork.");
             self.alert_dialog.open();
             return;
         };
         let session_ctx = self.context.session.read();
-        let entries = session_ctx
-            .messages
-            .get(&session_id)
-            .map(|msgs| {
-                msgs.iter()
-                    .map(|m| {
-                        let role = match m.role {
-                            MessageRole::User => "user",
-                            MessageRole::Assistant => "assistant",
-                            MessageRole::System => "system",
-                        };
-                        let preview = m
-                            .content
-                            .chars()
-                            .take(60)
-                            .collect::<String>()
-                            .replace('\n', " ");
-                        ForkEntry {
-                            message_id: m.id.clone(),
-                            role: role.to_string(),
-                            preview,
-                            timestamp: m.created_at.format("%H:%M:%S").to_string(),
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let mut entries = Vec::new();
+        if let Some(msgs) = session_ctx.messages.get(&session_id) {
+            entries.push(ForkEntry {
+                boundary: ForkBoundary::FullSession,
+                preview: "Full session".to_string(),
+                timestamp: String::new(),
+            });
+            for message in msgs.iter().rev().filter(|m| m.role == MessageRole::User) {
+                let preview = message
+                    .content
+                    .chars()
+                    .take(60)
+                    .collect::<String>()
+                    .replace('\n', " ");
+                entries.push(ForkEntry {
+                    boundary: ForkBoundary::Before(message.id.clone()),
+                    preview,
+                    timestamp: message.created_at.format("%H:%M:%S").to_string(),
+                });
+            }
+        }
         drop(session_ctx);
-        self.fork_dialog.open(session_id, entries);
+        self.fork_dialog.open(session_id, entries, preselect);
+    }
+
+    /// Create the fork with an explicit boundary, switch the active session to
+    /// the fork, and prefill the prompt from the selected user message.
+    fn perform_fork(&mut self, session_id: &str, boundary: ForkBoundary) {
+        let projected_prompt = match &boundary {
+            ForkBoundary::Before(message_id) => self.user_message_content(session_id, message_id),
+            ForkBoundary::FullSession => None,
+        };
+        let Some(client) = self.context.get_api_client() else {
+            return;
+        };
+        match client.fork_session(session_id, boundary) {
+            Ok(new_session) => {
+                self.cache_session_from_api(&new_session);
+                self.context.navigate(Route::Session {
+                    session_id: new_session.id.clone(),
+                });
+                self.ensure_session_view(&new_session.id);
+                let _ = self.sync_session_from_server(&new_session.id);
+                if let Some(prompt) = projected_prompt {
+                    self.prompt.set_input(prompt);
+                }
+                self.toast
+                    .show(ToastVariant::Success, "Forked session", 2400);
+            }
+            Err(err) => {
+                self.toast.show(
+                    ToastVariant::Error,
+                    &format!("Failed to fork session: {}", err),
+                    3000,
+                );
+            }
+        }
+    }
+
+    /// Open Message Actions for `message_id` if it is actionable (not a queued
+    /// or streaming message).
+    fn open_message_actions(&mut self, message_id: &str) {
+        let Some(session_id) = self.current_session_id() else {
+            return;
+        };
+        let message = self.message_by_id(&session_id, message_id);
+        let Some(message) = message else {
+            return;
+        };
+        if message.queued || self.session_message_is_active(&session_id, &message) {
+            return;
+        }
+        let text = message_text(&message);
+        let is_user = message.role == MessageRole::User;
+        let items = vec![
+            MessageActionItem {
+                action: MessageAction::JumpTo,
+                label: "Jump to",
+                description: "view message in session",
+                enabled: true,
+            },
+            MessageActionItem {
+                action: MessageAction::Revert,
+                label: "Revert",
+                description: "undo messages and file changes",
+                enabled: true,
+            },
+            MessageActionItem {
+                action: MessageAction::Copy,
+                label: "Copy",
+                description: "message text to clipboard",
+                enabled: !text.trim().is_empty(),
+            },
+            MessageActionItem {
+                action: MessageAction::Fork,
+                label: "Fork",
+                description: "create a new session",
+                enabled: is_user,
+            },
+        ];
+        self.message_actions_dialog
+            .open(session_id, message_id.to_string(), items);
+    }
+
+    /// Keyboard entry point: act on the focused message, or the newest message
+    /// when nothing has been focused yet.
+    fn handle_message_actions_command(&mut self) {
+        let Some(session_id) = self.current_session_id() else {
+            self.alert_dialog
+                .set_message("No active session for message actions.");
+            self.alert_dialog.open();
+            return;
+        };
+        let focused = self
+            .session_view
+            .as_ref()
+            .and_then(|sv| sv.focused_message().map(|s| s.to_string()));
+        let message_id = focused.or_else(|| {
+            self.context
+                .session
+                .read()
+                .messages
+                .get(&session_id)
+                .and_then(|messages| {
+                    messages
+                        .iter()
+                        .rev()
+                        .find(|message| message.role == MessageRole::User)
+                        .or_else(|| messages.last())
+                })
+                .map(|message| message.id.clone())
+        });
+        match message_id {
+            Some(message_id) => self.open_message_actions(&message_id),
+            None => {
+                self.alert_dialog
+                    .set_message("No messages in this session.");
+                self.alert_dialog.open();
+            }
+        }
+    }
+
+    fn run_message_action(
+        &mut self,
+        action: MessageAction,
+        session_id: String,
+        message_id: String,
+    ) {
+        match action {
+            MessageAction::JumpTo => {
+                if let Some(ref mut sv) = self.session_view {
+                    sv.scroll_to_message(&message_id);
+                }
+            }
+            MessageAction::Revert => self.handle_revert_message(&session_id, &message_id),
+            MessageAction::Copy => self.handle_copy_message(&session_id, &message_id),
+            MessageAction::Fork => self.open_fork_dialog(Some(&message_id)),
+        }
+    }
+
+    /// Revert an arbitrary selected message, restoring the prompt when it is a
+    /// user message (vanilla Message Actions -> Revert).
+    fn handle_revert_message(&mut self, session_id: &str, message_id: &str) {
+        let Some(message) = self.message_by_id(session_id, message_id) else {
+            return;
+        };
+        let Some(client) = self.context.get_api_client() else {
+            return;
+        };
+        match client.revert_session(session_id, message_id) {
+            Ok(_) => {
+                if message.role == MessageRole::User {
+                    self.prompt.set_input(message.content.clone());
+                }
+                let _ = self.sync_session_from_server(session_id);
+                let text = if message.role == MessageRole::User {
+                    "Message reverted. Prompt restored."
+                } else {
+                    "Message reverted."
+                };
+                self.toast.show(ToastVariant::Success, text, 2400);
+            }
+            Err(err) => {
+                self.toast.show(
+                    ToastVariant::Error,
+                    &format!("Failed to revert message: {}", err),
+                    3000,
+                );
+            }
+        }
+    }
+
+    /// Copy the full text of a selected message.
+    fn handle_copy_message(&mut self, session_id: &str, message_id: &str) {
+        let Some(message) = self.message_by_id(session_id, message_id) else {
+            return;
+        };
+        let text = message_text(&message);
+        if text.trim().is_empty() {
+            self.toast
+                .show(ToastVariant::Warning, "Message has no text to copy", 2400);
+            return;
+        }
+        match Clipboard::write_text(&text) {
+            Ok(()) => self
+                .toast
+                .show(ToastVariant::Info, "Copied to clipboard", 2000),
+            Err(err) => {
+                self.toast
+                    .show(ToastVariant::Error, &format!("Copy failed: {}", err), 3000)
+            }
+        }
+    }
+
+    fn message_by_id(&self, session_id: &str, message_id: &str) -> Option<Message> {
+        self.context
+            .session
+            .read()
+            .messages
+            .get(session_id)
+            .and_then(|messages| messages.iter().find(|m| m.id == message_id))
+            .cloned()
+    }
+
+    fn user_message_content(&self, session_id: &str, message_id: &str) -> Option<String> {
+        self.message_by_id(session_id, message_id)
+            .filter(|message| message.role == MessageRole::User)
+            .map(|message| message.content)
+    }
+
+    /// True for the in-flight assistant turn, which must not open a stale
+    /// Message Actions menu.
+    fn session_message_is_active(&self, session_id: &str, message: &Message) -> bool {
+        if message.role != MessageRole::Assistant {
+            return false;
+        }
+        let session_ctx = self.context.session.read();
+        if !matches!(session_ctx.status(session_id), SessionStatus::Running) {
+            return false;
+        }
+        session_ctx
+            .messages
+            .get(session_id)
+            .and_then(|messages| {
+                messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == MessageRole::Assistant)
+            })
+            .is_some_and(|last| last.id == message.id && message.completed_at.is_none())
     }
 
     fn transcript_options_from_export_dialog(&self) -> TranscriptOptions {
@@ -5192,6 +5466,7 @@ impl App {
         let prompt_stash_dialog = &self.prompt_stash_dialog;
         let skill_list_dialog = &self.skill_list_dialog;
         let timeline_dialog = &self.timeline_dialog;
+        let message_actions_dialog = &self.message_actions_dialog;
         let fork_dialog = &self.fork_dialog;
         let provider_dialog = &self.provider_dialog;
         let tag_dialog = &self.tag_dialog;
@@ -5291,6 +5566,7 @@ impl App {
             prompt_stash_dialog.render(frame, area, &theme);
             skill_list_dialog.render(frame, area, &theme);
             timeline_dialog.render(frame, area, &theme);
+            message_actions_dialog.render(frame, area, &theme);
             fork_dialog.render(frame, area, &theme);
             provider_dialog.render(frame, area, &theme);
             tag_dialog.render(frame, area, &theme);
@@ -6480,6 +6756,28 @@ fn map_permission_type(permission: &str) -> crate::components::PermissionType {
     }
 }
 
+/// Full user/assistant text for Message Actions -> Copy. Assistant messages
+/// join their text parts, falling back to the rendered `content`.
+fn message_text(message: &Message) -> String {
+    if message.role == MessageRole::User {
+        return message.content.clone();
+    }
+    let joined = message
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            ContextMessagePart::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    if joined.trim().is_empty() {
+        message.content.clone()
+    } else {
+        joined
+    }
+}
+
 fn timeline_entries_from_messages(msgs: &[Message]) -> Vec<TimelineEntry> {
     msgs.iter()
         .filter(|m| m.role == MessageRole::User)
@@ -6744,6 +7042,25 @@ mod tests {
             acknowledged: false,
             parts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn message_text_uses_user_content_and_joins_assistant_parts() {
+        let user = message_with_role("u", MessageRole::User, "user prompt");
+        assert_eq!(message_text(&user), "user prompt");
+
+        let assistant = assistant_message(vec![
+            ContextMessagePart::Text {
+                text: "first ".to_string(),
+            },
+            ContextMessagePart::Reasoning {
+                text: "ignore".to_string(),
+            },
+            ContextMessagePart::Text {
+                text: "second".to_string(),
+            },
+        ]);
+        assert_eq!(message_text(&assistant), "first second");
     }
 
     #[test]

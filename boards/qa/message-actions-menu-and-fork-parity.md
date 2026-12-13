@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "wiki/v1.md"
-status: "todo"
+status: "qa"
 predecessors: ""
 created: "2026-12-12"
 updated: "2026-12-12"
@@ -208,3 +208,33 @@ Jump to -> Revert -> Copy -> Fork), #60208 (More actions menu), #65903
 - The transcript already tracks `line_to_message` and can jump to a message, so
   the missing work is the action surface and the fork replace/prefill flow, not
   row-to-message resolution.
+## Work log (2026-12-12)
+
+- Transcript row -> message routing: `SessionView::handle_click` now records the
+  clicked message (`pending_message_click` + `focused_message`); the app opens
+  Message Actions on mouse-up only when the gesture was a click, not a drag
+  selection (`Selection::is_click`).
+- Added `MessageActionsDialog` with the vanilla order Jump to, Revert, Copy,
+  Fork, descriptions, and disabled states (Copy without text; Fork non-user).
+- Rewrote `ForkDialog` to list Full session first, then user messages newest
+  first, with explicit `ForkBoundary::{FullSession, Before(id)}`.
+- Fork now sends an explicit boundary (`{"type":"through"}` /
+  `{"type":"before","message_id"}`); the server accepts it while keeping the
+  legacy `Option<message_id>` behaviour.
+- Confirming a fork switches the active session to the fork, prefills the prompt
+  from the selected user message, and shows a "Forked session" toast.
+- Revert acts on the selected message (restoring the prompt for user messages);
+  Copy copies user text or joined assistant text parts.
+- `/fork` now reuses the parity dialog. Added `/actions` (`/message`,
+  `/message-actions`) as the keyboard entry point and `a` in the Timeline
+  dialog to open Message Actions for the selected message.
+- Tests added: row -> message click routing, focused-message jump, fork dialog
+  boundary selection/preselect, and server through/before fork boundaries.
+- Verification run: `cargo fmt --all`, `cargo check --workspace`,
+  `cargo test -p opencode-tui --lib` (306 passed),
+  `cargo test -p opencode-server --lib` (95 passed).
+- Remaining: runtime/TUI QA of the exact flows in "Recommended verification"
+  (clicking earlier messages, timeline `a`, fork prefill, revert recovery).
+- Merged in PR #264 (`35a98fa`) into `development`. CI `fmt`, `clippy`, and
+  `check` passed; the native and test jobs were still running at merge time.
+  Card moved to `qa`; promote to `done` only after the manual runtime QA above.

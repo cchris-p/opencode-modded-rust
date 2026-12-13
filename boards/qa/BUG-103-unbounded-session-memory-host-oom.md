@@ -1,0 +1,162 @@
+---
+id: "BUG-103"
+title: "A single ORT session can reach ~30 GB RSS and trigger a host-wide OOM (no per-session bound)"
+priority: "P1"
+type: "bug"
+area: "BUG"
+spec: "invariants/runtime-lifecycle.md"
+status: "qa"
+created: "2026-12-12"
+updated: "2026-12-12"
+---
+
+# One ORT session can consume ~30 GB and OOM the whole host
+
+## Intake
+
+- Source: owner report routed via host-capacity analysis (2026-12-12); kernel OOM
+  log from mb1 dated 2026-12-11.
+- Severity: P1 — a single session can destabilize the entire host (the OOM killer
+  ran globally and killed co-located services). Workaround is the 3-soft/4-ceiling
+  session cap; there is no per-session memory bound.
+- Product: `opencode-modded-rust` (local server / session runtime memory).
+- ORT-scope only. The r730-1→r730-2 VM migration and host-limits tuning from the
+  same report are out of scope for this card.
+
+## Summary
+
+On mb1, one `opencode-modded` process at `total-vm:35100568kB` /
+`anon-rss:30262156kB` triggered a **global** OOM (`CONSTRAINT_NONE`), and
+`redis-server` invoked the oom-killer. A single runaway session therefore crashes
+the box instead of being contained to itself. The systemd scope carries
+`MemoryMax=infinity` / `MemoryHigh=infinity`, so nothing bounds one session.
+
+This is a different gap from `FEAT-090` (memory pressure warnings + graceful
+crash resume). Warnings surface pressure; they do not cap one session and cannot
+prevent a global OOM.
+
+## Evidence
+
+- Kernel log (mb1, 2026-12-11):
+  `Out of memory: Killed process 798307 (opencode-modded) total-vm:35100568kB, anon-rss:30262156kB`
+  and `redis-server invoked oom-killer ... global_oom ... task=opencode-modded`.
+- Live context (mb1, 2026-12-12): one session at ~1.5 GB / 113% CPU with 6
+  plugin-host children; the 30 GB case is the failure mode to bound.
+- No cgroup/rlimit cap was found in the ORT spawn path. The server is spawned by
+  `spawn_detached_tui_server` (`crates/opencode-cli/src/main.rs:1364-1420`) with
+  only `current_dir`/`env`/stdio set and no `pre_exec` or `RLIMIT_*`; the scope
+  shows `MemoryMax=infinity`.
+- `FEAT-090` already added an advisory monitor in
+  `crates/opencode-tui/src/memory.rs` (available-memory warning/critical +
+  server-lost resume). It is a TUI-side warning, not a server-side bound.
+
+## Open question (investigate first)
+
+Is the ~30 GB growth a **leak** or a legitimate working set? A cap alone converts a
+host OOM into a session kill, which can hide a leak. Step 1 is to reproduce and
+attribute RSS growth over a long session (context retention, accumulated tool
+output, plugin-host children, provider buffers) before fixing.
+
+## Fix Plan
+
+1. Reproduce and attribute the ~30 GB RSS with a long-session memory sample; record
+   the dominant contributor (leak vs. expected).
+2. Add a configurable per-session memory bound at local-server spawn (for example
+   `RLIMIT_AS`/`setrlimit` via `pre_exec`, or a systemd scope) with a sane default
+   and an env override. The bound must cover the server and its plugin-host
+   children, not just the TUI.
+3. On hitting the bound, fail the session cleanly and surface the resume path
+   (reuse `FEAT-090`'s `TuiExit::ServerLost` / `ort --session <id>`); never a
+   silent host OOM.
+4. If step 1 finds a leak, fix it — the bound is defense-in-depth, not the fix.
+5. Note: the launcher-side `systemd-run --scope -p MemoryMax=...` variant lives in
+   `~/standards/opencode-config` (the `ort()` function). If that route is chosen
+   instead of an in-product limit, file the launcher change in `standards` and
+   cross-link here. This card owns the in-product bound plus the investigation.
+
+## Done When
+
+- A single runaway ORT session is bounded/killed without invoking the global OOM
+  killer or killing co-located services.
+- The ~30 GB growth is explained: leak fixed, or documented as expected with a
+  bound.
+- A regression measurement records peak RSS under the bound.
+
+## Links
+
+- `FEAT-090` two-level memory pressure warnings and graceful server-crash resume
+- `BUG-102` orphaned plugin-host children also consume per-session memory
+- standards `opencode/host-limits.json` (3 soft / 4 ceiling)
+- INFRA-003 r730-1 memory overcommit (host-side, out of ORT scope)
+
+## Disposition
+
+Open — filed from host-capacity analysis 2026-12-12.
+## Measurement (Step 0, 2026-12-12, mb1)
+
+Timeboxed attribution against the live mb1 host:
+
+- Kernel OOM (journal, 2026-12-11 11:39:10): `Out of memory: Killed process 798307
+  (opencode-modded) total-vm:35100568kB, anon-rss:30262156kB`, `constraint=CONSTRAINT_NONE`,
+  `global_oom`, invoked by `redis-server`. Confirms one server process reached ~30 GB
+  anon RSS and the OOM was global.
+- Live sessions (2026-12-12 21:09-21:11): three servers at VmRSS 1.53 GB, 0.43 GB, and
+  0.32 GB, each with 6 `plugin-host.ts` children (~40-48 MB each). A 75 s idle sample of
+  the largest (pid 2185712) held `VmRSS 1,531,852 kB` / smaps_rollup `Rss 1,533,076 kB`
+  flat (no growth while idle), `Anonymous 1,503,184 kB`.
+- 8 orphaned `plugin-host.ts` children at PPID 1 totalling ~260 MB RSS were also present
+  (BUG-102; its fix is not yet deployed on mb1).
+
+Finding: the ~30 GB was the **server process's own anon RSS**, not plugin children
+(children are separate processes, ~260 MB for eight). No growth reproduced in the short
+idle window, so no standalone leak was proven in the timebox. The 30 GB case is
+consistent with active-session accumulation (context/tool output/provider buffers)
+growing the server heap; the bound is defense-in-depth and the host-OOM containment fix.
+No separate leak card filed: a leak is not proven, and abort-on-limit is the required
+safety property.
+
+## Fix Implemented (2026-12-12)
+
+- **Env:** `OPENCODE_SESSION_MEMORY_MAX_MB` (0/unset disabled), parsed once in
+  `opencode_plugin::memory` and shared by the CLI and plugin crates.
+- **Linux primary:** when set and a user manager is reachable, the server is spawned as a
+  transient `systemd-run --user --scope --unit=ort-session-<port>.scope
+  -p MemoryMax=<N>M -p MemorySwapMax=0 -- <exe> serve ...`, bounding the whole tree
+  (server + plugin children). `LocalTuiServer` tracks the unit; `stop()`/`Drop` run
+  `systemctl --user stop <unit>` (not just kill `systemd-run`'s pid). `/detach` leaves the
+  scope running and skips the SIGUSR1 parent-liveness handshake, because under a scope the
+  server's PPID is `systemd-run`, not the TUI.
+- **Fallback / macOS:** direct spawn applies `RLIMIT_AS` via `pre_exec` in
+  `spawn_detached_tui_server`; `PluginSubprocess::spawn` applies the same per-process
+  `RLIMIT_AS` to every plugin child (documented as per-process, not aggregate).
+- **Resume:** unchanged — a killed/limited server surfaces `TuiExit::ServerLost`, which
+  already prints `ort --session <id>` (FEAT-090). No second resume path added.
+- **Default:** ORT leaves it at 0; the standards `ort()` launcher supplies the per-host
+  value from `opencode/host-limits.json` (cross-link only; launcher change is out of scope).
+
+## Verification (Gate 2)
+
+- `cargo fmt --all --check` — pass.
+- `cargo clippy -p opencode-cli -p opencode-tui --all-targets` — pass (hard errors; repo
+  has not adopted `-D warnings`).
+- `cargo test -p opencode-plugin --lib` — 5 passed (incl. limit parsing).
+- `cargo test -p opencode-cli` — 50 passed with `--test-threads=1` (incl. scope argv,
+  unit-name, and parse tests). The only parallel failure remains the pre-existing
+  ephemeral-port test.
+- Not run in this environment: the interactive mb1 run with
+  `OPENCODE_SESSION_MEMORY_MAX_MB=2048` (co-located services survive + resume hint
+  prints). Pending QA on the merged `development` Linux build.
+
+## PR / Merge
+
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/266- Merge commit: `030e63f` (PR #266, merged into `development`).
+
+## QA (ort-self-qa, 2026-12-12)
+
+- Profile: `.opencode/skills/ort-self-qa` + `invariants/qa/README.md`.
+- Integrated: `scripts/qa/ort-qa.sh interrupt` and `tui-interrupt` PASSED at default
+  (unset) env, confirming vanilla parity — no scope and no RLIMIT when unset.
+- Not run: the interactive mb1 run with `OPENCODE_SESSION_MEMORY_MAX_MB=2048`
+  (transient user scope with `MemorySwapMax=0`, co-located services survive, TUI
+  prints the resume hint). This is Linux-primary behavior and must run on mb1 against
+  the merged `development` build. Card stays in `qa`.

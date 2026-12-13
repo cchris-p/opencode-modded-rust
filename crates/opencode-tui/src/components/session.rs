@@ -105,6 +105,13 @@ pub struct SessionView {
     /// When true, the transcript does not snap back to the newest line while a
     /// selection drag is active (FEAT-072 auto-scroll).
     follow_suspended: bool,
+    /// Message under the last plain transcript click (not a tool/thinking
+    /// toggle). The app consumes this on mouse-up to open Message Actions, but
+    /// only when the pointer did not become a drag selection.
+    pending_message_click: Option<String>,
+    /// Most recently clicked or jumped-to message, used by the keyboard action
+    /// path (`/actions`) when it needs a focused message.
+    focused_message: Option<String>,
     line_to_message: Vec<Option<String>>,
     copy_rows: HashMap<usize, CopyRow>,
     layout_cache: HashMap<String, CachedMessageLayout>,
@@ -129,6 +136,8 @@ impl SessionView {
             tool_toggle_hits: Vec::new(),
             last_messages_area: None,
             follow_suspended: false,
+            pending_message_click: None,
+            focused_message: None,
             line_to_message: Vec::new(),
             copy_rows: HashMap::new(),
             layout_cache: HashMap::new(),
@@ -1013,23 +1022,50 @@ impl SessionView {
             if !self.expanded_tool_calls.insert(tool_id.clone()) {
                 self.expanded_tool_calls.remove(&tool_id);
             }
+            self.pending_message_click = None;
             return true;
         }
 
-        let Some(reasoning_id) = self
+        let reasoning_hit = self
             .thinking_toggle_hits
             .iter()
             .find(|hit| hit.start_line <= line_index && line_index <= hit.end_line)
-            .map(|hit| hit.reasoning_id.clone())
-        else {
-            return false;
-        };
+            .map(|hit| hit.reasoning_id.clone());
 
-        // Toggle the explicit collapse membership for this block.
-        if !self.collapsed_reasoning.insert(reasoning_id.clone()) {
-            self.collapsed_reasoning.remove(&reasoning_id);
+        if let Some(reasoning_id) = reasoning_hit {
+            // Toggle the explicit collapse membership for this block.
+            if !self.collapsed_reasoning.insert(reasoning_id.clone()) {
+                self.collapsed_reasoning.remove(&reasoning_id);
+            }
+            self.pending_message_click = None;
+            return true;
         }
-        true
+
+        // A plain transcript click lands on a message: remember it so the app
+        // can open Message Actions on mouse-up when this was not a drag
+        // selection. Non-message rows (spacing, footer chrome) clear the target.
+        let message_id = self
+            .line_to_message
+            .get(line_index)
+            .and_then(|id| id.clone());
+        self.focused_message = message_id.clone();
+        self.pending_message_click = message_id;
+        false
+    }
+
+    /// Consume the message targeted by the last plain transcript click.
+    pub fn take_pending_message_click(&mut self) -> Option<String> {
+        self.pending_message_click.take()
+    }
+
+    /// Drop any pending click target (for example after a drag selection).
+    pub fn clear_pending_message_click(&mut self) {
+        self.pending_message_click = None;
+    }
+
+    /// Message most recently clicked or jumped to, for the keyboard action path.
+    pub fn focused_message(&self) -> Option<&str> {
+        self.focused_message.as_deref()
     }
 
     pub fn handle_sidebar_click(&mut self, col: u16, row: u16) -> bool {
@@ -1160,6 +1196,7 @@ impl SessionView {
     }
 
     pub fn scroll_to_message(&mut self, message_id: &str) {
+        self.focused_message = Some(message_id.to_string());
         if let Some(first_line) = self.message_first_line(message_id) {
             self.scroll_offset = first_line.min(self.max_scroll_offset());
         }
@@ -4120,5 +4157,59 @@ mod tests {
             matches!(session.copy_row(code_line), Some(CopyRow::CodeStart(raw)) if raw == "  | grep y"),
             "window mapping must keep the raw source line"
         );
+    }
+
+    #[test]
+    fn click_on_a_message_targets_message_actions() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        let session_id = "test-session".to_string();
+        context.session.write().set_messages(
+            &session_id,
+            vec![
+                message("m1", MessageRole::User, "hello from the user", true),
+                message("m2", MessageRole::Assistant, "assistant reply", true),
+            ],
+        );
+
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id.clone());
+        let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
+        for _ in 0..2 {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), &prompt);
+                })
+                .expect("draw");
+        }
+
+        let area = session.messages_area().expect("messages area");
+        let row = row_containing(&terminal, "hello from the user")[0] as u16;
+        assert!(row >= area.y && row < area.y + area.height);
+
+        // A plain message click is not consumed as a toggle; it records the
+        // target so the app can open Message Actions on mouse-up.
+        assert!(!session.handle_click(area.x + 1, row));
+        assert_eq!(session.take_pending_message_click().as_deref(), Some("m1"));
+        assert_eq!(session.focused_message(), Some("m1"));
+        assert_eq!(session.take_pending_message_click(), None);
+    }
+
+    #[test]
+    fn scroll_to_message_updates_focused_message() {
+        let context = Arc::new(AppContext::new());
+        let session_id = "test-session".to_string();
+        context.session.write().set_messages(
+            &session_id,
+            vec![
+                message("m1", MessageRole::User, "first", true),
+                message("m2", MessageRole::Assistant, "second", true),
+            ],
+        );
+        let mut session = SessionView::new(context.clone(), session_id.clone());
+        session.scroll_to_message("m2");
+        assert_eq!(session.focused_message(), Some("m2"));
     }
 }
