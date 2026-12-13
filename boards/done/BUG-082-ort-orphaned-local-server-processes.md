@@ -5,8 +5,9 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "qa"
+status: "done"
 created: "2026-12-04"
+updated: "2026-12-13"
 ---
 
 # ORT leaves orphaned local server processes behind after a session ends
@@ -125,3 +126,14 @@ Verification performed in a worktree build (`--no-default-features`, `SCOPEMUX_S
 
 Merged to `development` (merge commit `88a741b`) after CI green (fmt, check, clippy, test,
 native). Card moved to `qa`; owner to verify on `development`.
+
+## QA / Closeout — 2026-12-13 (owner, fleet-wide)
+
+- Owner confirms the orphaned-`serve` symptom is no longer observed fleet-wide.
+- Current host check (`OIZG-REM-034`, macOS, installed `0.1.19`): 5 live TUIs and
+  5 `serve` processes in a strict 1:1 relationship; every `serve` PPID is its live
+  TUI, none reparented to PID 1.
+- Earlier QA evidence stands (watchdog exits within ~6 s, explicit detach is
+  preserved, the startup sweep reaps a PPID-1 orphan and leaves live-parent
+  servers alone).
+- Disposition: **Fixed** per explicit owner direction; refile if orphans recur.

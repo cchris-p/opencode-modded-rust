@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "qa"
+status: "done"
 created: "2026-12-10"
-updated: "2026-12-10"
+updated: "2026-12-13"
 ---
 
 # Persistent storage rewrites all session history on every persistence point
@@ -157,3 +157,27 @@ holders:
   0 B before and after startup/shutdown and no regrowth on open; DB stayed
   17.6 MB. Heavy multi-message turn timing on the fixed build is folded into
   fleet QA.
+
+## Fleet QA observation — 2026-12-13 (`OIZG-REM-034`, v0.1.19)
+
+- Live ORT store: `opencode.db` = 30 MB, `opencode.db-wal` = ~4.1 MB, `-shm` =
+  32 KB — bounded, with no 279 GB-style blowup.
+- A recent 40-step / 26,164-output-token turn completed on the shipped build with
+  the WAL still ~4 MB, consistent with the #243 message-diff persistence fix.
+- Not closed: the owner deferred on this storage defect (no opinion). A deliberate
+  heavy-turn WAL check remains the gate if one is wanted before `done`.
+
+## Closeout — 2026-12-13 (owner)
+
+- Owner asked whether this defect was a material contributor to the perceived
+  performance improvements and authorized closing it if so.
+- Assessment: it is a **real but secondary** contributor. It was not the primary
+  cause of the earlier ~1 min startup (BUG-092 traced that to the client's serial
+  bootstrap), and it does not change raw provider tok/s. But the fix removes
+  O(all-history) rewrites per persistence point, which materially reduces
+  write-lock hold time, disk I/O, WAL growth, and cross-server DB contention
+  during heavy/streaming use — improving overall operating smoothness and
+  eliminating the pathological 279 GiB-WAL / `database is locked` failure mode.
+- Fix: PR #243 (message-level diff), shipped in `v0.1.13`+. The one-time 279 GiB
+  WAL reclaim on `matrillobase1` and the bounded-WAL verification above stand.
+- Disposition: **Fixed** per explicit owner direction.

@@ -5,8 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "wiki/v1.md"
-status: "qa"
+status: "done"
 created: "2026-09-26"
+updated: "2026-12-13"
 ---
 
 # Fix long-session lag with a bounded render window that still allows timeline jumps to old messages
@@ -258,3 +259,14 @@ Implemented on branch `bug/BUG-049-windowed-session-render` (PR into `developmen
 - 2026-09-27: Merged into `development` via PR #129 (merge commit `357aa86`); remote and local
   `bug/BUG-049-windowed-session-render` branches deleted. Remains in `qa` until a QA report is
   recorded or a human explicitly completes it.
+
+## QA / Closeout — 2026-12-13 (owner)
+
+- Owner: has not had a long-session responsiveness problem recently and cannot
+  report a remaining defect; accepted closing as Fixed.
+- The windowed render (PR #129) has been shipped in the fleet since `v0.1.9`+;
+  no long-session-lag regression was reported in the intervening period.
+- Observed on this host (`OIZG-REM-034`, `0.1.19`): a 201-message session syncs
+  in ~3 ms and frames draw in tens of ms.
+- Disposition: **Fixed** per explicit owner direction; refile if long-session lag
+  recurs.

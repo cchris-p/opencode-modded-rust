@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "qa"
+status: "done"
 created: "2026-12-10"
-updated: "2026-12-11"
+updated: "2026-12-13"
 ---
 
 # ORT startup is slow again on lapis (~1 min); orphaned servers accumulate on macOS
@@ -298,3 +298,15 @@ path is validated by step 2–3 on lapis.
   `disabled`/`pending` machines skipped.
 - Remaining for this card: on-device `lapis`/macOS first-prompt timing QA against v0.1.13
   (steps above). The release/publish blocker itself is resolved.
+
+## QA / Closeout — 2026-12-13 (owner, fleet-wide)
+
+- Owner reports startup is now **2–10 s fleet-wide**, versus the up-to-~1 min
+  regression this card was filed for, after the recent fixes.
+- The bounded bootstrap (#242) and portable macOS collect/reap are shipped in
+  `v0.1.13`+; every active machine was deployed and verified at that release.
+- Current host check (`OIZG-REM-034`, macOS, installed `0.1.19`): 5 live TUIs
+  each with exactly one `serve`, and every `serve` PPID is its own live TUI — no
+  PPID-1 orphaned `serve` processes. The ORT WAL is bounded at ~4.1 MB.
+- Disposition: **Fixed** per explicit owner direction; the owner accepted the
+  2–10 s range as the closed state. Refile if startup regresses.
