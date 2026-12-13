@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/providers.md"
-status: "qa"
+status: "done"
 created: "2026-12-13"
 updated: "2026-12-13"
 ---
@@ -143,3 +143,24 @@ would fail if the copies diverged.
 - Remaining gate: ORT self-QA on the merged `development` build — confirm the
   catalog exposes `low`/`high`/`max` for `deepseek` and `opencode-go` DeepSeek
   models from the canonical spec, and that other providers are unchanged.
+
+## QA — 2026-12-13 (merged `development`)
+
+Integrated server-path QA on the merged build (no unit-test-only pass):
+
+- Artifact: `target/debug/opencode-modded-rust` built from `development` at
+  `5ff3a39` with `SCOPEMUX_CORE_DIR=/Users/cchrisleepyles/apps/scopemux-core`.
+- Harness: isolated `HOME`/XDG via `scripts/qa/ort-qa-lib.sh`, seeded
+  models.dev cache, config-declared `deepseek` and `opencode-go` providers,
+  real `GET /config/providers`.
+- Command: `/tmp/ort-qa-catalog-variants.sh`
+- Observed:
+  - providers: `deepseek, ollama, opencode-go`
+  - `deepseek/deepseek-flash`: `['high', 'low', 'max']`
+  - `deepseek/deepseek-v4-pro`: `['high', 'low', 'max']`
+  - `opencode-go/deepseek-v4.1-flash`: `['high', 'low', 'max']`
+  - result: `catalog-variants: PASSED`
+- Teardown: isolated server killed by the harness cleanup trap; no orphaned
+  `opencode-modded-rust serve` or mock process from this run.
+- Result: PASS. The catalog now derives DeepSeek's variant names from the
+  canonical spec on the real provider path.
