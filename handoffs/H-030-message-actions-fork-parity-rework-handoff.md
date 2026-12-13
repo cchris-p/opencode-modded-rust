@@ -1,13 +1,13 @@
 ---
 id: "H-030"
 title: "Message Actions / Fork parity rework - Handoff"
-status: "ready"
+status: "done"
 created: "2026-12-13"
 updated: "2026-12-13"
 owner: ""
 target: "development"
 blocked_reason: ""
-needs_human: "BUG-108 product decision (real revert vs rename/remove)"
+needs_human: ""
 items: ["BUG-106", "BUG-107", "FEAT-096", "FEAT-097", "BUG-108", "QA-005"]
 ---
 
@@ -139,3 +139,18 @@ Do not merge the current marker-only behavior as "Revert."
 - Queued-message styling (`BUG-080`) unless the new selection styling
   regresses it.
 - CI wiring for the tmux harness (follow-up on `QA-005` if not CI-safe).
+
+---
+
+## Completion (2026-12-13)
+
+All gates merged to `development` and verified locally (no prod deploy):
+
+- Gate 1 — PR #272 (`8cdd36f`): BUG-106, BUG-107, QA-005.
+- Gate 2 — PR #273 (`a6f36cc`): FEAT-096, FEAT-097.
+- Gate 3 — PR #274 (`b572537`): BUG-108 option B (rename/guard); real revert
+  filed as FEAT-098.
+
+`scripts/qa/ort-qa.sh tui-mouse` is the standing local gate and passes on
+`development`. FEAT-095 is done; BUG-106/107/108, FEAT-096/097, and QA-005 are
+done with recorded local QA.

@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "wiki/v1.md"
-status: "qa"
+status: "done"
 created: "2026-12-13"
 updated: "2026-12-13"
 ---
@@ -111,3 +111,8 @@ that is easy to ship half-correct — the exact failure this card tracks.
   while a diff-bearing revert does; `scripts/qa/ort-qa.sh tui-mouse` updated to
   expect "Rewind prompt" and PASSES.
 - Real file revert + redo tracked in `FEAT-098`.
+
+## Closeout (2026-12-13)
+
+- Option B (rename/guard) merged in PR #274 (merge commit `b572537`, feature commit `94ef4df`).
+- Local QA: marker-only revert renders no card; diff-bearing revert still renders; `tui-mouse` PASSES with "Rewind prompt"; `cargo test -p opencode-tui --lib` (329) green. Real revert tracked in FEAT-098. Card done.
