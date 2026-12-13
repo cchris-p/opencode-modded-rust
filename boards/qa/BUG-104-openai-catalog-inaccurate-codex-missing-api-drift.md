@@ -146,3 +146,15 @@ shown but marked deprecated (never silently dropped).
   not a code issue); the provider lib and its tests compiled and passed.
 - `gpt-5.6`/`gpt-5.6-luna` remain API-key-only; this fix does not make them
   work over Codex OAuth.
+
+
+## Deployment / runtime evidence (2026-12-13)
+
+- Released `v0.1.17` (main `ba885b1`); `release.yml` built all legs and published.
+- lapis installed stable `0.1.17` (`bin/current -> ba885b1`). `opencode models openai`
+  now lists `gpt-5.3-codex`, `gpt-5.3-codex-spark`, `gpt-5.3-codex-fast` (previously
+  none) with the models.dev cache present.
+- Fleet stable auto-updates to `v0.1.17` on next `ort` launch / `standards-sync`.
+- Remaining human QA: select `gpt-5.3-codex` under the ChatGPT/Codex OAuth
+  credential and confirm it reaches the backend (and that non-Codex ids still
+  fail fast with the actionable message).
