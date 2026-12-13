@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/providers.md"
-status: "todo"
+status: "qa"
 created: "2026-12-12"
 updated: "2026-12-12"
 ---
@@ -115,3 +115,34 @@ shown but marked deprecated (never silently dropped).
 - Making `gpt-5.6`/`gpt-5.6-luna` work over Codex OAuth (they are API-key models).
 - Re-enabling the chat-completions fallback under the OAuth proxy.
 - API-key routing when both OAuth and a key are present (separate design).
+
+
+## Dev Notes / Completion
+
+- Fix landed directly on `development` in `33725e7` (2026-12-12).
+- `bootstrap.rs`: new `ensure_openai_codex_models()` merges the bundled Codex
+  models (`gpt-5.3-codex`, `gpt-5.3-codex-spark`) into the models.dev-derived
+  OpenAI catalog; called from every `load_models_dev_cache()` path and from
+  `ModelsRegistry::get_with_customization()`. The models.dev catalog no longer
+  drops the Codex entries.
+- Deprecated surfacing: `openai` deprecated/unsupported models are now retained
+  (marked via `status`) instead of removed, in both the bootstrap `init` filter
+  and `filter_models_by_status()`; other providers still drop deprecated models.
+- Tests: updated the openai parity test to include the deprecated `gpt-4-turbo`;
+  added `ensure_openai_codex_models_merges_codex_into_models_dev_catalog`.
+- Verification: `cargo test -p opencode-provider --lib` -> **169 passed, 0
+  failed**.
+
+## QA (pending)
+
+- Needs a built binary (release/preview) to confirm at runtime:
+  - `opencode models openai` lists `gpt-5.3-codex` (and `-spark`) even with a
+    models.dev cache present;
+  - `openai` deprecated models still appear (marked);
+  - selecting `gpt-5.3-codex` under the ChatGPT/Codex OAuth credential reaches
+    the backend (with the body now visible on failure).
+- Note: `cargo build -p opencode-cli` on `matrillobase1` is currently blocked by
+  missing `third_party/scopemux-core` in that checkout (vendoring prerequisite,
+  not a code issue); the provider lib and its tests compiled and passed.
+- `gpt-5.6`/`gpt-5.6-luna` remain API-key-only; this fix does not make them
+  work over Codex OAuth.
