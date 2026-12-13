@@ -5,9 +5,9 @@ priority: "P2"
 type: "chore"
 area: "INFRA"
 spec: "AGENTS.md"
-status: "todo"
+status: "qa"
 created: "2026-12-12"
-updated: "2026-12-12"
+updated: "2026-12-13"
 ---
 
 # SCOPEMUX_SKIP_NATIVE_BUILD test builds fail to link
@@ -79,6 +79,38 @@ cards, `docs/`) so they either work as written or name the prebuilt path.
 - `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo check --workspace` still works with no
   native toolchain.
 - Documentation no longer presents a command that fails silently.
+
+## Implementation - 2026-12-13
+
+Chose Scope option 1 (auto-link a cached prebuilt when skipping) with option 2's
+actionable-warning fallback.
+
+- `crates/opencode-scopemux/build.rs`: added `cached_prebuilt_bundle()` which
+  resolves `SCOPEMUX_PREBUILT_DIR` first, then the
+  `scripts/ensure-native-artifacts.sh` cache at
+  `$SCOPEMUX_PREBUILT_ROOT` (default `~/.cache/opencode-modded-rust/native`)
+  `<os>-<arch>-<pin12>`. The pin is read from
+  `scripts/fetch-scopemux-core.sh` so there is one source of truth.
+- The `SCOPEMUX_SKIP_NATIVE_BUILD` branch now links + embeds the cached bundle
+  when present; otherwise it writes the stub and prints two actionable
+  `cargo:warning`s naming `scripts/ensure-native-artifacts.sh` and
+  `SCOPEMUX_PREBUILT_DIR`.
+- The normal prebuilt branch also uses `cached_prebuilt_bundle()`, so a plain
+  build finds the cache without an explicit env export.
+- Added `rerun-if-env-changed` for `SCOPEMUX_PREBUILT_DIR` /
+  `SCOPEMUX_PREBUILT_ROOT` before the skip branch.
+- `AGENTS.md` now documents the auto-link behavior and the warning.
+
+### Verification (agent-run, this checkout)
+
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-provider --no-run` —
+  **succeeds** now (previously `undefined symbol: project_context_*`); built the
+  provider lib + fixture/integration test executables.
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo check --workspace` — clean.
+- No-cache fallback (temp `SCOPEMUX_PREBUILT_ROOT`): two actionable warnings
+  emitted, `cargo check` still finishes.
+- `cargo fmt --all -- --check` clean; scoped clippy shows only the pre-existing
+  `supervisor.rs:587` warning.
 
 ## Related items
 
