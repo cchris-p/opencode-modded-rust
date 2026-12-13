@@ -73,6 +73,8 @@ struct RenderedBody {
 /// Everything a single message needs to be laid out, borrowed for one frame.
 struct MessageRenderCtx<'a> {
     messages: &'a [Message],
+    focused_message: Option<&'a str>,
+    hovered_message: Option<&'a str>,
     last_assistant_idx: Option<usize>,
     pending_assistant_idx: Option<usize>,
     theme: &'a crate::theme::Theme,
@@ -121,8 +123,11 @@ pub struct SessionView {
     /// only when the pointer did not become a drag selection.
     pending_message_click: Option<String>,
     /// Most recently clicked or jumped-to message, used by the keyboard action
-    /// path (`/actions`) when it needs a focused message.
+    /// path (`/actions`) when it needs a focused message and for selected-message
+    /// styling.
     focused_message: Option<String>,
+    /// Message currently under the mouse pointer (for hover styling).
+    hovered_message: Option<String>,
     /// Absolute transcript line at which the current `line_to_message` Vec
     /// begins. `line_to_message` is window-relative, so a click that resolves an
     /// absolute line must subtract this before indexing.
@@ -155,6 +160,7 @@ impl SessionView {
             follow_suspended: false,
             pending_message_click: None,
             focused_message: None,
+            hovered_message: None,
             window_start_line: 0,
             line_to_message: Vec::new(),
             copy_rows: HashMap::new(),
@@ -769,6 +775,8 @@ impl SessionView {
 
         let ctx = MessageRenderCtx {
             messages,
+            focused_message: self.focused_message.as_deref(),
+            hovered_message: self.hovered_message.as_deref(),
             last_assistant_idx,
             pending_assistant_idx,
             theme: &theme,
@@ -981,6 +989,18 @@ impl SessionView {
             cursor = body_end;
         }
 
+        // A selected message paints an orange bar at its left frame. Derive the
+        // per-line flag from the same message mapping the click/hover paths use,
+        // so the bar always marks the message Message Actions will act on.
+        let selected_id = self.focused_message.as_deref();
+        let line_is_selected: Vec<bool> = line_to_message
+            .iter()
+            .map(|id| match (id.as_deref(), selected_id) {
+                (Some(message), Some(selected)) => message == selected,
+                _ => false,
+            })
+            .collect();
+
         self.line_to_message = line_to_message;
         self.thinking_toggle_hits = thinking_hits;
         self.thinking_code_toggle_hits = thinking_code_hits;
@@ -999,9 +1019,9 @@ impl SessionView {
             .saturating_sub(window_start_line)
             .min(u16::MAX as usize) as u16;
         // Paint the transcript's left frame as part of each line instead of a
-        // block border. A queued line's frame cell is the orange strip itself,
-        // so it starts at the same column as the prompt input box border.
-        let window_lines = paint_left_frame(lines, &line_is_queued, &theme);
+        // block border. A queued/selected line's frame cell is the orange strip
+        // itself, so it starts at the same column as the prompt input box border.
+        let window_lines = paint_left_frame(lines, &line_is_queued, &line_is_selected, &theme);
         // Keep the frame continuous through any empty rows below the content
         // window, matching the previous block-border behavior.
         frame.render_widget(
@@ -1116,6 +1136,36 @@ impl SessionView {
     /// Message most recently clicked or jumped to, for the keyboard action path.
     pub fn focused_message(&self) -> Option<&str> {
         self.focused_message.as_deref()
+    }
+
+    /// Message currently under the mouse pointer (hover styling).
+    pub fn hovered_message(&self) -> Option<&str> {
+        self.hovered_message.as_deref()
+    }
+
+    /// Resolve a screen point to the message under it, using the same absolute
+    /// -> window mapping as clicks. `None` outside the transcript or on a
+    /// non-message row (spacing/footer cron).
+    pub fn message_at_screen(&self, col: u16, row: u16) -> Option<String> {
+        if !self.is_point_in_messages(col, row) {
+            return None;
+        }
+        let area = self.last_messages_area?;
+        let line_index = self.scroll_offset + usize::from(row.saturating_sub(area.y));
+        line_index
+            .checked_sub(self.window_start_line)
+            .and_then(|relative| self.line_to_message.get(relative))
+            .and_then(|id| id.clone())
+    }
+
+    /// Update the hovered message. Returns true when it changed and the view
+    /// must repaint.
+    pub fn set_hovered_message(&mut self, message_id: Option<String>) -> bool {
+        if self.hovered_message == message_id {
+            return false;
+        }
+        self.hovered_message = message_id;
+        true
     }
 
     pub fn handle_sidebar_click(&mut self, col: u16, row: u16) -> bool {
@@ -1482,6 +1532,13 @@ fn message_sig(ctx: &MessageRenderCtx, msg: &Message, idx: usize, globals_hash: 
     is_queued.hash(&mut h);
     msg.acknowledged.hash(&mut h);
 
+    // Selected/hover styling changes the painted body, so the affected message
+    // must re-layout. Hashing it per message (rather than only in `globals`)
+    // limits the invalidation to the message whose hover/selection changed.
+    let id = msg.id.as_str();
+    (ctx.focused_message == Some(id)).hash(&mut h);
+    (ctx.hovered_message == Some(id)).hash(&mut h);
+
     let is_active = matches!(msg.role, MessageRole::Assistant)
         && ctx.last_assistant_idx == Some(idx)
         && msg.finish.is_none()
@@ -1554,14 +1611,23 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
     match msg.role {
         MessageRole::User => {
             let is_queued = is_queue_message(msg, idx, ctx.pending_assistant_idx);
+            let is_selected = ctx.focused_message == Some(msg.id.as_str());
+            let is_hovered = !is_selected && ctx.hovered_message == Some(msg.id.as_str());
             let (message_bg, message_border) = if is_queued {
                 (
                     message_palette::queued_message_bg(ctx.theme),
                     message_palette::queued_border_color(ctx.theme),
                 )
             } else {
+                let bg = if is_selected {
+                    message_palette::selected_message_bg(ctx.theme)
+                } else if is_hovered {
+                    message_palette::user_message_hover_bg(ctx.theme)
+                } else {
+                    ctx.user_bg
+                };
                 (
-                    ctx.user_bg,
+                    bg,
                     user_border_color_for_agent(msg.agent.as_deref(), ctx.theme),
                 )
             };
@@ -1583,7 +1649,11 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
             );
         }
         MessageRole::Assistant => {
-            let message_bg = ctx.assistant_bg;
+            let message_bg = if ctx.focused_message == Some(msg.id.as_str()) {
+                message_palette::selected_message_bg(ctx.theme)
+            } else {
+                ctx.assistant_bg
+            };
             let message_border = ctx.assistant_border;
             let message_thinking_bg = ctx.thinking_bg;
             let message_thinking_border = ctx.thinking_border;
@@ -2362,14 +2432,17 @@ fn append_rendered_tool_call(
 fn paint_left_frame(
     lines: Vec<Line<'static>>,
     line_is_queued: &[bool],
+    line_is_selected: &[bool],
     theme: &crate::theme::Theme,
 ) -> Vec<Line<'static>> {
     let queued_color = message_palette::queued_border_color(theme);
+    let selected_color = message_palette::selected_message_border(theme);
     lines
         .into_iter()
         .enumerate()
         .map(|(idx, mut line)| {
             let is_queued = line_is_queued.get(idx).copied().unwrap_or(false);
+            let is_selected = line_is_selected.get(idx).copied().unwrap_or(false);
             let background = line
                 .style
                 .bg
@@ -2386,6 +2459,8 @@ fn paint_left_frame(
             }
             let (glyph, color) = if is_queued {
                 ("┃", queued_color)
+            } else if is_selected {
+                ("┃", selected_color)
             } else {
                 ("│", theme.border)
             };
@@ -4439,8 +4514,13 @@ mod tests {
         );
         assert_eq!(
             session.take_pending_message_click(),
-            Some(expected),
+            Some(expected.clone()),
             "a click on a scrolled message must target that exact message"
+        );
+        // Hover resolves the same message at the same point (shared mapping).
+        assert_eq!(
+            session.message_at_screen(area.x + 1, row).as_deref(),
+            Some(expected.as_str())
         );
 
         // The first and last visible rows must map consistently too (they may
@@ -4456,6 +4536,135 @@ mod tests {
             assert!(!session.handle_click(area.x + 1, row));
             assert_eq!(session.take_pending_message_click(), expected);
         }
+    }
+
+    #[test]
+    fn message_sig_changes_when_hover_or_selection_targets_the_message() {
+        use crate::context::KeybindRegistry;
+
+        let theme = crate::theme::Theme::dark();
+        let msgs = vec![
+            message("m1", MessageRole::User, "hello", true),
+            message("m2", MessageRole::Assistant, "reply", true),
+        ];
+        let collapsed = HashSet::new();
+        let expanded = HashSet::new();
+        let expanded_code = HashSet::new();
+        let keybind = KeybindRegistry::new();
+
+        let make_ctx =
+            |focused: Option<&'static str>, hovered: Option<&'static str>| MessageRenderCtx {
+                messages: &msgs,
+                focused_message: focused,
+                hovered_message: hovered,
+                last_assistant_idx: Some(1),
+                pending_assistant_idx: None,
+                theme: &theme,
+                user_bg: message_palette::user_message_bg(&theme),
+                assistant_bg: message_palette::assistant_message_bg(&theme),
+                thinking_bg: message_palette::thinking_message_bg(&theme),
+                assistant_border: message_palette::assistant_border_color(&theme),
+                thinking_border: message_palette::thinking_border_color(&theme),
+                show_thinking: false,
+                show_timestamps: false,
+                show_tool_calls: false,
+                show_tool_details: false,
+                show_terminal_output: false,
+                semantic_hl: false,
+                collapsed_reasoning: &collapsed,
+                expanded_reasoning_code: &expanded_code,
+                expanded_tool_calls: &expanded,
+                keybind: &keybind,
+                include_background_subagents: false,
+                content_width: 80,
+                activity_frame: 0,
+                animations_enabled: true,
+                session_active: false,
+                awaiting_input: false,
+            };
+
+        let base = message_sig(&make_ctx(None, None), &msgs[0], 0, 0);
+        let hovered = message_sig(&make_ctx(None, Some("m1")), &msgs[0], 0, 0);
+        let selected = message_sig(&make_ctx(Some("m1"), None), &msgs[0], 0, 0);
+        assert_ne!(base, hovered, "hover must bust this message's cache");
+        assert_ne!(base, selected, "selection must bust this message's cache");
+
+        // Another message's hover/selection must not invalidate this one.
+        let other = message_sig(&make_ctx(Some("m2"), Some("m2")), &msgs[0], 0, 0);
+        assert_eq!(base, other);
+        assert_eq!(
+            base,
+            message_sig(&make_ctx(None, None), &msgs[0], 0, 0),
+            "identical emphasis state must hash identically"
+        );
+    }
+
+    #[test]
+    fn user_message_render_paints_grey_hover_and_selected_orange_bar() {
+        use crate::components::message_palette as palette;
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        let session_id = "style-session".to_string();
+        context.session.write().set_messages(
+            &session_id,
+            vec![message("m1", MessageRole::User, "hello world", true)],
+        );
+        let theme = context.theme.read().clone();
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id.clone());
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).expect("terminal");
+        fn draw(terminal: &mut Terminal<TestBackend>, session: &mut SessionView, prompt: &Prompt) {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), prompt);
+                })
+                .expect("draw");
+        }
+        draw(&mut terminal, &mut session, &prompt);
+        draw(&mut terminal, &mut session, &prompt);
+
+        let area = session.messages_area().expect("messages area");
+        let sample_x = area.x + 4;
+
+        let row = row_containing(&terminal, "hello world")[0] as u16;
+        assert_eq!(
+            terminal.backend().buffer().get(sample_x, row).bg,
+            palette::user_message_bg(&theme),
+            "default user message must use the grey user background"
+        );
+
+        assert!(session.set_hovered_message(Some("m1".to_string())));
+        draw(&mut terminal, &mut session, &prompt);
+        let row = row_containing(&terminal, "hello world")[0] as u16;
+        assert_eq!(
+            terminal.backend().buffer().get(sample_x, row).bg,
+            palette::user_message_hover_bg(&theme),
+            "hover must lighten the user message background"
+        );
+
+        assert!(session.set_hovered_message(None));
+        session.scroll_to_message("m1");
+        draw(&mut terminal, &mut session, &prompt);
+        let row = row_containing(&terminal, "hello world")[0] as u16;
+        let buffer = terminal.backend().buffer();
+        assert_eq!(
+            buffer.get(sample_x, row).bg,
+            palette::selected_message_bg(&theme),
+            "selected message must use the selected background"
+        );
+        let frame = buffer.get(area.x, row);
+        assert_eq!(
+            frame.symbol(),
+            "┃",
+            "selected message shows the orange bar glyph"
+        );
+        assert_eq!(
+            frame.fg,
+            palette::selected_message_border(&theme),
+            "selected message bar must be the accent orange"
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "wiki/v1.md"
-status: "todo"
+status: "qa"
 created: "2026-12-13"
 updated: "2026-12-13"
 ---
@@ -97,3 +97,19 @@ This is the top user-facing UX gap from the `FEAT-095` rework.
 - `BUG-107` (mouse-operable dialogs)
 - `BUG-080` (queued message orange strip / grey background reference)
 - `FEAT-095` (source feature, parity failed)
+
+## Work log (2026-12-13)
+
+- `message_palette`: dedicated user-message grey (`background_element`), a
+  lighter hover grey, a distinct selected grey, and the selected bar reusing the
+  build-accent orange (same as queued strips).
+- `SessionView` tracks `hovered_message` (set/cleared from `MouseEventKind::Moved`
+  via the shared `message_at_screen` mapping) and drives selected styling from
+  `focused_message`; the selected message is exactly the one Message Actions
+  acts on. The selected message's left frame is painted with a `┃` orange bar.
+- Hover/selected are hashed per message in `message_sig`, so only the affected
+  message re-lays out when hover/selection changes.
+- Tests: palette ramp (grey < hover < selected, orange bar), `message_sig`
+  changes on hover/selection and not for an unrelated message, and a rendered
+  TestBackend check of grey/hover/selected backgrounds plus the orange bar cell.
+- `scripts/qa/ort-qa.sh tui-mouse` still PASSES.

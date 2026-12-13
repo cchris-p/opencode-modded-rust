@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: "wiki/v1.md"
-status: "todo"
+status: "qa"
 created: "2026-12-13"
 updated: "2026-12-13"
 ---
@@ -56,3 +56,13 @@ deviation from vanilla: the user does not want this option shown at all.
 
 - `FEAT-095` (source feature, parity failed)
 - `BUG-107` (mouse-operable dialogs)
+
+## Work log (2026-12-13)
+
+- Removed "Jump to" from the Message Actions items: the list is built by
+  `message_action_items` and now contains Revert, Copy, Fork only. The
+  `MessageAction::JumpTo` variant and `run_message_action` mapping remain, so
+  timeline/keyboard jump is unchanged.
+- Test `message_actions_omit_jump_to_and_match_vanilla_order` asserts the order
+  and that `JumpTo` is absent, plus the Copy/Fork enabled gates.
+- `scripts/qa/ort-qa.sh tui-mouse` still PASSES (menu -> Fork flow).
