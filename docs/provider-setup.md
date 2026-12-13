@@ -121,20 +121,38 @@ Intentional deviations from vanilla OpenCode:
 
 Verify auth state with `GET /auth/openai`: an OAuth login reports `auth_type: "oauth"`, and an API key reports `auth_type: "api"`.
 
+### Canonical OpenAI auth: the stored OAuth credential
+
+The canonical OpenAI auth for the Rust product is the per-machine OAuth
+credential written by `openai-login` and inspected with `openai-auth-status`
+(`~/Library/Application Support/opencode-ort/auth.json` on macOS, else
+`${XDG_DATA_HOME:-~/.local/share}/opencode-ort/auth.json`). This credential is
+the single source of truth for ORT's OpenAI calls; `OPENAI_API_KEY` is for other
+consumers and is not what drives ORT. Treat in-app API-key entry as a secondary
+option. Use `openai-logout` only to deliberately de-authenticate ORT, not to
+switch it to an API key.
+
 ### Model availability with ChatGPT/Codex OAuth
 
 The OAuth plugin routes requests to the Codex backend
 (`https://chatgpt.com/backend-api/codex/responses`) and rewrites **both**
-`/responses` and `/chat/completions` to that endpoint. Two consequences:
+`/responses` and `/chat/completions` to that endpoint, so the provider
+intentionally skips the chat-completions fallback while the custom fetch proxy is
+active.
 
-- The chat-completions fallback cannot succeed under OAuth — a chat-completions
-  body would be sent to the Responses endpoint — so the provider intentionally
-  skips it while the custom fetch proxy is active.
-- The Codex backend serves Codex-family models (for example `gpt-5.3-codex`),
-  not the wider OpenAI catalog. Selecting a non-Codex model such as `gpt-5.6` or
-  `gpt-5.6-luna` with an OAuth credential now fails fast with an actionable
-  error naming the model and explaining that an OpenAI API key is required,
-  instead of an opaque `status 400`.
+Which model ids the backend accepts is **account-specific** and is not derivable
+from the name — it is *not* "Codex-family only". The authoritative list is the
+account's Codex catalog, `GET https://chatgpt.com/backend-api/codex/models`
+(with the OAuth bearer + `chatgpt-account-id` headers), filtered by
+`visibility: "list"` and the account's plan — the same catalog the Codex model
+picker reads. For one measured account the listed models were `gpt-6.1-sol`,
+`gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-luna`; there
+were no `codex`-named models, and `gpt-5.3-codex` returned
+`model_not_in_accessible_catalog`.
+
+The product does not pre-reject ids by name. A request the account cannot use is
+answered by the backend, and the upstream error body is surfaced (for example
+`model_not_in_accessible_catalog`) instead of an opaque `status 400`.
 
 ## Model catalog freshness
 
