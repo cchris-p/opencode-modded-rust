@@ -171,3 +171,20 @@ and `SIGKILL` the `serve` process, then `pgrep -af plugin-host.ts` on mb1).
 - Linux PDEATHSIG plus the mb1 `pgrep plugin-host.ts` check after normal quit and a
   SIGKILLed serve remain pending on the merged `development` Linux build (not
   executable from this macOS session). Card stays in `qa`.
+
+## Deployed QA — v0.1.18 (rev `6bf91ad`), mb1
+
+Deployed binary confirmed present (`opencode-modded-rust 0.1.18`, rev `6bf91ad`) and
+exercised on mb1 (Linux), closing the previously-pending Linux checks:
+
+- Startup reaper: `debug servers --clean` reaped 8 pre-existing PPID-1
+  `plugin-host.ts` orphans (~259 MB RSS); `orphan_plugin_hosts=0` afterward.
+- Graceful shutdown: `serve` spawned 6 plugin children; `SIGTERM` -> exit 0,
+  `children_after_term=0`.
+- Hard kill / PDEATHSIG: `SIGKILL` of a `serve` with 6 children; sample child gone
+  within 3 s (`PDEATHSIG ok`); `orphan_plugin_hosts=0`.
+- macOS v0.1.18 also verified: `SIGTERM` exit 0 with 6 -> 0 children; reaper prints
+  `No orphaned plugin hosts to reap.`
+
+All "Done When" criteria are now met on Linux and macOS. Card left in `qa` per the
+filing instruction; eligible to promote to `done` with this evidence.
