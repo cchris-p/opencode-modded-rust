@@ -1,89 +1,48 @@
-# Where We Left Off - 2026-12-11
+# Where We Left Off - 2026-12-13 14:00 EST
 
 ## Where We Left Off
-The v0.1.13 release blocker is resolved and the two QA-lane cards are closed:
 
-- **`INFRA-018`** (`done`) — self-hosted `oizg-mac-1` macOS fallback verified;
-  `v0.1.13` published (PR #246, Release `48718725470`) and deployed fleet-wide
-  (`72ba5cf`, all `ok / verified`).
-- **`FUTURE-PROOFING-018`** (`done`) — TUI tok/s footer owner-QA'd; emitter merged
-  in PR #235.
-- **`STD-199`** in `~/standards` is **`done`** (PR #39 + #40): ORT perf delta
-  collection, standalone `perf_samples`/`perf_ingest`/`perf_rollups` tables,
-  `perf query`/`perf rollup`, a `standards-sync` rollup step, and an automated
-  package push to the access-only archive host. 157 tests pass (10 new).
-
-## Handoff Archival Audit (2026-12-11)
-`H-027` and **`H-026`** are archived. Two handoffs still cannot be archived:
-
-- **`H-023`** — `FEAT-082` §2/§3 parked pending an owner refinement pass;
-  `DECISION-011/018` still `todo`. → not done.
-- **`H-025`** — `SCOPE-020` + `DECISION-019` + `DECISION-003..006` owner-gated in
-  `todo`. → not done.
-
-`H-026` completed: `FUTURE-PROOFING-018` and `STD-199` both `done`; a green
-fleet pass shipped real perf from `j8rsxy`, `matrillobase1`, and `webapps`
-(`perf_samples=73`, `perf_ingest=5`, `perf_rollups=35`) and
-`perf-rollup.md` is populated.
-
-## Fleet Pass (2026-12-11, second run: 8 pass / 3 skip / 0 blocker)
-All active machines passed; skips are `webappssub1`/`webappssub2` (disabled) and
-`moldavite` (pending). The archive-host package push ran automatically
-(`cavehouse already current`) and maintenance indexed 12 snapshots, rolled up
-perf, and pruned 2 raw snapshots.
-
-Data-quality follow-ups — **resolved 2026-12-12** (standards PR #41):
-- **`j8rsxy`** — the ORT store was valid; a live WAL checkpoint made the
-  read-only inspection flap. `validate_source_schema` now retries. ORT session
-  history collects again (65 sessions ingested) and its perf keeps shipping.
-  Note: `j8rsxy`'s `~/standards` has two uncommitted files (`.env.example`,
-  `docs/ai-provider-keys.md`), so it cannot pull #41 yet; its current code still
-  ships ORT/perf. Owner should reconcile those edits.
-- **`panda-express`** — the vanilla-path DB is a newer OpenCode **V2** schema
-  (`session_v2`/`session_message`/`session_part`). The collector now reports it
-  as `unsupported` (skipped) instead of `invalid`; ORT is unchanged. Archiving V2
-  sessions would need a separate schema adapter.
+The last delivered stream was **H-030 (Message Actions / Fork parity rework)**. All
+gates merged to `development` today (PR #272 `8cdd36f`, #273 `a6f36cc`, #274 `b572537`,
+closeout #275) and the local TUI mouse gate (`scripts/qa/ort-qa.sh tui-mouse`) passes.
+BUG-106/107/108, FEAT-096/097, QA-005 and FEAT-095 are all `status: done`, but the seven
+cards and the H-030 handoff have not been moved/archived yet, so the board still shows
+them in `qa`. The `doing` lane is empty. The `qa` lane is very deep (114 cards, 107 still
+`status: qa`), so verification has outrun implementation. The decision-layer program is
+hard-gated on the owner (`SCOPE-020` -> `DECISION-019`), so it is not startable now.
 
 ## Needs Human Intervention
-- **`SCOPE-020` -> `DECISION-019`** — owner ScopeMux live-usage/QA gate, then
-  DECISION confirmation; blocks all `DECISION-*` (`H-025`).
-- **`FEAT-082` refinement** — owner-parked §2/§3 pending a session-data
-  refinement pass (`H-023`).
-- Stale `qa`/`hold`/`refinement` cards (`bd -ca`): owner QA/clearance.
+
+- **SCOPE-020** (todo): `attention: "Owner-only gate: live ScopeMux usage + explicit owner QA sign-off; also blocks all DECISION-* implementation until passed"` — paused, do not auto-resume.
+- **DECISION-019** (todo): `attention: "Owner-only confirmation gate; blocked by SCOPE-020; blocks all DECISION-* implementation"` — paused.
+- **FEAT-082** (hold): parked 2026-12-10; §2/§3 need a refinement pass reviewing OpenCode session data before any work. Do not start §2.
+- **H-025** (handoff, `needs_human`): owner-only ScopeMux live-usage + QA sign-off, then DECISION-019 — blocked, not ordinary next work.
+
+## Stale Handoffs
+
+- **H-030** (Message Actions/Fork parity): `status: done`, all gates merged + locally verified 2026-12-13 -> **archive-ready**; archive to `handoffs/archive/` once you give the OK.
+- **H-028** (Qwen tool-reliability shim set): `status: qa`; BUG-095/096/FUTURE-PROOFING-019 all merged and sitting in `qa` -> **partial/in-progress**, next step is QA on the merged `development` build, not new code.
+- **H-029** (Session resource containment): `status: ready`, but BUG-102 (PR #265) and BUG-103 (PR #266) are already merged and in `qa` -> **implementation-complete, QA pending**; the remaining manual checks are Linux/`mb1`-host specific (PDEATHSIG, OOM bound), so not runnable on this macOS checkout.
+- **H-023** (Boards-workflow streamlining): `status: ready`, but its items (DECISION-011, DECISION-018) are blocked by the decision gate and FEAT-082 is on hold -> **blocked, not a ready packet**; do not treat as next work.
 
 ## Doing Review
-- No cards in `doing`. Active frontier is the decision-layer owner gates and the
-  `FEAT-082` refinement.
+
+- `doing` lane: empty. Nothing in progress to resume.
+- QA drift: 7 cards are `status: done` but still physically in `boards/qa/` — BUG-106, BUG-107, BUG-108, FEAT-096, FEAT-097, QA-005, and `message-actions-menu-and-fork-parity` (FEAT-095). These are the H-030 set; move them `qa -> done`.
+- QA backlog: 107 cards remain `status: qa` with no per-card verification recorded in this pass. This is a program-level audit, not a single next step.
 
 ## Recommended Order
-1. **`FEAT-082` refinement** — refine the boards surface, unblock §2/§3 (`H-023`).
-2. **Owner gates** — pass `SCOPE-020` then `DECISION-019` (`H-025`).
-3. **Optional** — a V2 OpenCode schema adapter so `panda-express`'s newer store
-   archives too (currently reported `unsupported` and skipped).
+
+1. **Close out H-030** — archive `handoffs/H-030-...md` and move the 7 done cards from `qa` to `done` (board drift from today's merge). Quick win; needs your OK to move/archive.
+2. **Verify H-028 Qwen shim set** — run `ort-self-qa` on the merged `development` build for BUG-095/096/FUTURE-PROOFING-019 and record evidence; promote or file residuals. (H-029 QA stays pending a Linux `mb1` host.)
+3. **Implement FEAT-098 Real Revert** — P1, unblocked, fresh follow-up to BUG-108; snapshot/revert plumbing already exists, the route just bypasses `RevertManager`. Best real implementation step.
+4. **BUG-084** P1 (pending question/permission still renders as "running") and **INFRA-019** P2 (`SCOPEMUX_SKIP_NATIVE_BUILD` link failure) — unblocked cleanup/bug wins.
+5. **Human gate** — SCOPE-020 -> DECISION-019 unblocks the entire DECISION-* / workspace-intelligence program; cannot proceed without owner sign-off.
 
 ## Best Next Step
-- The perf telemetry program is complete and syncing fleet-wide. The remaining
-  product work is owner-gated: refine `FEAT-082` (§2/§3) or pass the
-  `SCOPE-020` -> `DECISION-019` decision-layer gate.
 
-## Completed
-- 2026-12-12: Fixed the `j8rsxy`/`panda-express` per-harness `invalid` results
-  (standards PR #41): j8rsxy ORT store retried and now collects (65 sessions
-  ingested); panda V2 schema reported `unsupported` instead of `invalid`.
-- 2026-12-11: Green fleet pass (8 pass / 3 skip / 0 blocker); `STD-199` perf now
-  ingests `j8rsxy`/`matrillobase1`/`webapps` (73 samples, 35 rollups) and the
-  access-only archive-host deploy is automated (standards PR #40).
-- 2026-12-11: `STD-199` perf ingest/rollup validated on the real archive; card
-  `done`; `H-026` archived.
-- 2026-12-11: `STD-199` implemented (PR #39) + field-allowlist hardening
-  (`979077a`).
-- 2026-12-11: `INFRA-018` and `FUTURE-PROOFING-018` QA-passed and moved to `done`;
-  `v0.1.13` published and deployed fleet-wide (`72ba5cf`).
-- 2026-12-10: Archived superseded `H-027`.
-- 2026-12-10: `BUG-092`/`BUG-093` fixed builds merged, released in v0.1.13,
-  deployed.
+- **Close out H-030 first** (archive handoff + `qa -> done` on its 7 cards), because the work is already merged and only bookkeeping remains; then start **FEAT-098 Real Revert** as the next real implementation while H-028 QA runs.
 
-## Notes
-- Session role: `agent-1`.
-- The report generator writes `<archive-root>/perf-rollup.md` by default and
-  accepts `--report <path>` to also write a checkout copy for committing.
+## Offer
+
+- I can execute these in order, one at a time, trimming this file as each is done. Start with the H-030 closeout? [awaiting your OK]
