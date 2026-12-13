@@ -80,19 +80,21 @@ through `RevertManager`" unsafe (destructive, no reliable undo). Grounded findin
   user prompt and `handle_redo` re-submits it (`app.rs:3100-3160`); real revert
   would redefine them, which needs an explicit decision.
 
-### Proposed split (needs owner OK before implementation)
+### Prerequisite status (2026-12-13)
 
-1. **Prerequisite card:** persist each step's snapshot hash + changed-file list
-   onto the message during the prompt loop (make `take_patches` write into
-   `Patch`/metadata), so revert has real data to target. Add round-trip tests.
-2. **FEAT-098 (this card):** wire the route through `RevertManager` using the
-   persisted snapshots, apply reverse patches, truncate, store truncated messages
-   + pre-revert snapshot for `unrevert`, populate the diff preview, restore the
-   `Revert` label, add the QA script.
+1. **Delivered in `FEAT-099`** (now in `qa`): `SessionPrompt::execute_tool_calls`
+   records `step_start_snapshot`, `snapshot_files`, and `step_finish_snapshot` on
+   each tool-call assistant message, with a round-trip `Snapshot::revert` test.
+2. **This card:** wire the route through `RevertManager` using those snapshots,
+   apply reverse patches, truncate, store truncated messages + pre-revert
+   snapshot for `unrevert`, populate the diff preview, restore the `Revert` label,
+   add the QA script.
 
-Do not implement destructive revert before step 1 lands.
+Remaining design decision for this card: how `SessionRevert` stores the messages
+truncated by a revert so `/redo` can restore them.
 
 ## Related
 
+- `FEAT-099` (persist per-step snapshots; prerequisite, delivered)
 - `BUG-108` (rename/guard, merged)
 - `FEAT-095` (Message Actions parity)
