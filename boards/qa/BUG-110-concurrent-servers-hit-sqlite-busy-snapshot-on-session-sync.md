@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/session-durability.md"
-status: "todo"
+status: "qa"
 created: "2026-12-13"
 updated: "2026-12-13"
 ---
@@ -92,3 +92,35 @@ BUG-052 busy-timeout gap (also fixed): the dominant code here is **517
 - `BUG-052` Concurrent servers share DB lock contention (`busy_timeout`) — done
 - `BUG-025` Concurrent servers delete each other's sessions via full-snapshot sync — done
 - `BUG-047` Turn progress not persisted until run completes — done
+
+## Dev Notes (2026-12-13)
+
+Implemented the fix in `opencode-storage`:
+
+- `database.rs`: added `is_retryable_busy_error` (matches SQLite 5 and 517) plus
+  `WRITE_RETRY_ATTEMPTS = 5` and `WRITE_RETRY_BASE_DELAY = 10ms`.
+- `repository.rs`: `MessageRepository::sync_for_session` and
+  `replace_for_session` now run inside `BEGIN IMMEDIATE` (via
+  `sqlx::Connection::begin_with`) so the write lock is taken before the diff's
+  read and the snapshot cannot go stale. Transient busy errors are retried with
+  linear backoff; messages are serialized once before the retry loop so a retry
+  does not re-serialize.
+- The BUG-025 freshness guard and BUG-093 diff semantics are unchanged.
+
+Tests:
+
+- New `sync_for_session_waits_for_a_concurrent_writer_instead_of_failing`:
+  a second connection holds the write lock, the sync waits and succeeds, and
+  both messages persist (the old deferred path would fail with 517).
+- New `busy_snapshot_after_concurrent_commit_is_retryable`: proves a deferred
+  read-then-write transaction gets a retryable busy error after a competing
+  commit, and that `BEGIN IMMEDIATE` avoids it.
+- `cargo test -p opencode-storage --lib` — 8 passed.
+- `cargo test -p opencode-server --lib` — 96 passed.
+- `cargo fmt --all -- --check`, `cargo clippy -p opencode-storage --all-targets`
+  (pre-existing `opencode-core` warnings only), and
+  `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo check -p opencode-cli` pass.
+
+Remaining QA gate: a sustained live run with two or more servers on one shared
+DB must show zero `failed to sync sessions to storage` errors. Then move to
+`done`.

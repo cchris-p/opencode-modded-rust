@@ -2,7 +2,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json;
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{Connection, FromRow, SqlitePool};
 use std::collections::HashMap;
 
 use opencode_types::{
@@ -10,7 +10,9 @@ use opencode_types::{
     SessionTask, SessionTime, SessionUsage, TaskReviewStatus, TaskStage, TaskVerificationStatus,
 };
 
-use crate::database::DatabaseError;
+use crate::database::{
+    is_retryable_busy_error, DatabaseError, WRITE_RETRY_ATTEMPTS, WRITE_RETRY_BASE_DELAY,
+};
 
 #[derive(Debug, FromRow)]
 struct SessionRow {
@@ -593,6 +595,34 @@ fn serialize_message_data(message: &SessionMessage) -> Result<String, DatabaseEr
     .map_err(|e| DatabaseError::QueryError(e.to_string()))
 }
 
+/// A message serialized once so a write transaction can be retried without
+/// re-serializing (BUG-110).
+struct PreparedMessage {
+    id: String,
+    role: &'static str,
+    created_at: i64,
+    data: String,
+}
+
+fn prepare_messages(messages: &[SessionMessage]) -> Result<Vec<PreparedMessage>, DatabaseError> {
+    messages
+        .iter()
+        .map(|message| {
+            Ok(PreparedMessage {
+                id: message.id.clone(),
+                role: match message.role {
+                    MessageRole::User => "user",
+                    MessageRole::Assistant => "assistant",
+                    MessageRole::System => "system",
+                    MessageRole::Tool => "tool",
+                },
+                created_at: message.created_at.timestamp_millis(),
+                data: serialize_message_data(message)?,
+            })
+        })
+        .collect()
+}
+
 /// Read a message's durable payload, accepting both the current object form and
 /// the legacy bare-array form (parts only, no metadata). Missing metadata loads
 /// as empty rather than an error.
@@ -818,35 +848,34 @@ impl MessageRepository {
 
     /// Atomically replace a session's stored message history with `messages`.
     ///
-    /// The delete and the re-insert run in one transaction so an interrupted
-    /// save can never leave a session with partially deleted messages.
+    /// The delete and the re-insert run in one `BEGIN IMMEDIATE` transaction so
+    /// an interrupted save can never leave a session with partially deleted
+    /// messages, and a concurrent writer cannot invalidate the transaction's
+    /// read snapshot (BUG-110).
     pub async fn replace_for_session(
         &self,
         session_id: &str,
         messages: &[SessionMessage],
     ) -> Result<(), DatabaseError> {
-        let mut tx = self
-            .pool
-            .begin()
+        let prepared = prepare_messages(messages)?;
+        self.run_write_retry(|| self.replace_for_session_attempt(session_id, &prepared))
             .await
-            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+    }
+
+    async fn replace_for_session_attempt(
+        &self,
+        session_id: &str,
+        prepared: &[PreparedMessage],
+    ) -> Result<(), sqlx::Error> {
+        let mut conn = self.pool.acquire().await?;
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
 
         sqlx::query("DELETE FROM messages WHERE session_id = ?")
             .bind(session_id)
             .execute(&mut *tx)
-            .await
-            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+            .await?;
 
-        for message in messages {
-            let data_json = serialize_message_data(message)?;
-
-            let role_str = match message.role {
-                MessageRole::User => "user",
-                MessageRole::Assistant => "assistant",
-                MessageRole::System => "system",
-                MessageRole::Tool => "tool",
-            };
-
+        for message in prepared {
             sqlx::query(
                 r#"
                 INSERT INTO messages (id, session_id, role, created_at, data)
@@ -854,19 +883,15 @@ impl MessageRepository {
                 "#,
             )
             .bind(&message.id)
-            .bind(&message.session_id)
-            .bind(role_str)
-            .bind(message.created_at.timestamp_millis())
-            .bind(&data_json)
+            .bind(session_id)
+            .bind(message.role)
+            .bind(message.created_at)
+            .bind(&message.data)
             .execute(&mut *tx)
-            .await
-            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+            .await?;
         }
 
-        tx.commit()
-            .await
-            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
-
+        tx.commit().await?;
         Ok(())
     }
 
@@ -875,12 +900,24 @@ impl MessageRepository {
     /// `replace_for_session` deletes and re-inserts every message, turning every
     /// persistence point into O(session history) of WAL writes. This variant
     /// keeps rows for unchanged messages, upserts changed/new ones, and deletes
-    /// ids that are no longer present, all in one transaction.
+    /// ids that are no longer present. The read and write run in one
+    /// `BEGIN IMMEDIATE` transaction so a concurrent server cannot invalidate
+    /// the diff's read snapshot (BUG-110).
     pub async fn sync_for_session(
         &self,
         session_id: &str,
         messages: &[SessionMessage],
     ) -> Result<(), DatabaseError> {
+        let prepared = prepare_messages(messages)?;
+        self.run_write_retry(|| self.sync_for_session_attempt(session_id, &prepared))
+            .await
+    }
+
+    async fn sync_for_session_attempt(
+        &self,
+        session_id: &str,
+        prepared: &[PreparedMessage],
+    ) -> Result<(), sqlx::Error> {
         #[derive(FromRow)]
         struct ExistingRow {
             id: String,
@@ -889,11 +926,8 @@ impl MessageRepository {
             data: Option<String>,
         }
 
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+        let mut conn = self.pool.acquire().await?;
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
 
         let rows = sqlx::query_as::<_, ExistingRow>(
             r#"SELECT id, role, created_at, data
@@ -901,25 +935,15 @@ impl MessageRepository {
         )
         .bind(session_id)
         .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+        .await?;
         let mut existing: HashMap<String, ExistingRow> =
             rows.into_iter().map(|row| (row.id.clone(), row)).collect();
 
-        for message in messages {
-            let data_json = serialize_message_data(message)?;
-            let role_str = match message.role {
-                MessageRole::User => "user",
-                MessageRole::Assistant => "assistant",
-                MessageRole::System => "system",
-                MessageRole::Tool => "tool",
-            };
-            let created_at = message.created_at.timestamp_millis();
-
+        for message in prepared {
             if let Some(old) = existing.remove(&message.id) {
-                if old.role.as_str() == role_str
-                    && old.created_at == created_at
-                    && old.data.as_deref() == Some(data_json.as_str())
+                if old.role.as_str() == message.role
+                    && old.created_at == message.created_at
+                    && old.data.as_deref() == Some(message.data.as_str())
                 {
                     continue;
                 }
@@ -937,28 +961,42 @@ impl MessageRepository {
                 "#,
             )
             .bind(&message.id)
-            .bind(&message.session_id)
-            .bind(role_str)
-            .bind(created_at)
-            .bind(&data_json)
+            .bind(session_id)
+            .bind(message.role)
+            .bind(message.created_at)
+            .bind(&message.data)
             .execute(&mut *tx)
-            .await
-            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+            .await?;
         }
 
         for id in existing.keys() {
             sqlx::query("DELETE FROM messages WHERE id = ?")
                 .bind(id)
                 .execute(&mut *tx)
-                .await
-                .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+                .await?;
         }
 
-        tx.commit()
-            .await
-            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
-
+        tx.commit().await?;
         Ok(())
+    }
+
+    /// Run a write operation, retrying transient SQLite lock/snapshot conflicts.
+    async fn run_write_retry<T, F, Fut>(&self, mut op: F) -> Result<T, DatabaseError>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<T, sqlx::Error>>,
+    {
+        let mut attempt = 0;
+        loop {
+            match op().await {
+                Ok(value) => return Ok(value),
+                Err(err) if is_retryable_busy_error(&err) && attempt + 1 < WRITE_RETRY_ATTEMPTS => {
+                    attempt += 1;
+                    tokio::time::sleep(WRITE_RETRY_BASE_DELAY * attempt as u32).await;
+                }
+                Err(err) => return Err(DatabaseError::QueryError(err.to_string())),
+            }
+        }
     }
 }
 
@@ -1337,6 +1375,26 @@ impl PartRepository {
 mod tests {
     use super::*;
     use crate::database::Database;
+    use std::path::{Path, PathBuf};
+
+    fn temp_db_path(label: &str) -> PathBuf {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "opencode-bug110-{}-{}-{:?}.db",
+            label,
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        remove_db_files(&path);
+        path
+    }
+
+    fn remove_db_files(path: &Path) {
+        for suffix in ["", "-wal", "-shm"] {
+            let candidate = PathBuf::from(format!("{}{}", path.display(), suffix));
+            let _ = std::fs::remove_file(candidate);
+        }
+    }
 
     fn message(session_id: &str, id: &str, text: &str) -> SessionMessage {
         let mut message = SessionMessage::user(session_id, text);
@@ -1494,6 +1552,132 @@ mod tests {
             .expect("list other session");
         assert_eq!(other.len(), 1);
         assert_eq!(other[0].id, "msg_other");
+    }
+
+    /// Multiple servers writing one shared DB must not fail a sync pass when a
+    /// competing writer commits between the sync's read and write. `BEGIN
+    /// IMMEDIATE` waits for the writer and reads a fresh snapshot (BUG-110).
+    #[tokio::test]
+    async fn sync_for_session_waits_for_a_concurrent_writer_instead_of_failing() {
+        let path = temp_db_path("sync-immediate");
+        let db_a = Database::open(&path).await.expect("open first database");
+        let db_b = Database::open(&path).await.expect("open second database");
+
+        sqlx::query("CREATE TABLE IF NOT EXISTS contention_probe (id INTEGER PRIMARY KEY)")
+            .execute(db_a.pool())
+            .await
+            .expect("create probe table");
+
+        let pool_a = db_a.pool().clone();
+        let session_repo = SessionRepository::new(pool_a.clone());
+        session_repo
+            .create(&session("ses_sync"))
+            .await
+            .expect("create session");
+        let seed_repo = MessageRepository::new(pool_a.clone());
+        seed_repo
+            .create(&message("ses_sync", "msg_1", "one"))
+            .await
+            .expect("seed message");
+
+        let mut tx_b = db_b.begin().await.expect("begin competing transaction");
+        sqlx::query("INSERT INTO contention_probe (id) VALUES (1)")
+            .execute(&mut *tx_b)
+            .await
+            .expect("hold write lock");
+
+        let sync_repo = MessageRepository::new(pool_a);
+        let sync = tokio::spawn(async move {
+            sync_repo
+                .sync_for_session(
+                    "ses_sync",
+                    &[
+                        message("ses_sync", "msg_1", "one"),
+                        message("ses_sync", "msg_2", "two"),
+                    ],
+                )
+                .await
+        });
+
+        // A deferred read-then-write transaction would read now, then fail with
+        // SQLITE_BUSY_SNAPSHOT (517) when this commit lands.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        tx_b.commit().await.expect("release write lock");
+
+        let result = sync.await.expect("join sync task");
+        assert!(
+            result.is_ok(),
+            "sync should wait for the writer and succeed, got {result:?}"
+        );
+
+        let listed = seed_repo
+            .list_for_session("ses_sync")
+            .await
+            .expect("list messages");
+        assert_eq!(listed.len(), 2);
+
+        drop(db_a);
+        drop(db_b);
+        remove_db_files(&path);
+    }
+
+    /// A deferred read-then-write transaction fails with `SQLITE_BUSY_SNAPSHOT`
+    /// when another connection commits between its read and its write. This is
+    /// the BUG-110 failure mode; `is_retryable_busy_error` must recognize it,
+    /// and `BEGIN IMMEDIATE` must avoid it.
+    #[tokio::test]
+    async fn busy_snapshot_after_concurrent_commit_is_retryable() {
+        use sqlx::Connection;
+
+        let path = temp_db_path("busy-snapshot");
+        let db_a = Database::open(&path).await.expect("open first database");
+        let db_b = Database::open(&path).await.expect("open second database");
+
+        sqlx::query("CREATE TABLE IF NOT EXISTS snapshot_probe (id INTEGER PRIMARY KEY)")
+            .execute(db_a.pool())
+            .await
+            .expect("create probe table");
+
+        let mut tx = db_a.begin().await.expect("begin deferred transaction");
+        let _: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM snapshot_probe")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("establish read snapshot");
+
+        sqlx::query("INSERT INTO snapshot_probe (id) VALUES (1)")
+            .execute(db_b.pool())
+            .await
+            .expect("commit a competing write");
+
+        let err = sqlx::query("INSERT INTO snapshot_probe (id) VALUES (2)")
+            .execute(&mut *tx)
+            .await
+            .expect_err("stale snapshot write should fail");
+        assert!(
+            is_retryable_busy_error(&err),
+            "expected a retryable busy error, got {err}"
+        );
+        let _ = tx.rollback().await;
+
+        // BEGIN IMMEDIATE takes the write lock before reading, so the same
+        // transaction succeeds instead of hitting a stale snapshot.
+        let mut conn = db_a.pool().acquire().await.expect("acquire connection");
+        let mut immediate = conn
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .expect("begin immediate transaction");
+        sqlx::query("INSERT INTO snapshot_probe (id) VALUES (2)")
+            .execute(&mut *immediate)
+            .await
+            .expect("immediate write should succeed");
+        immediate
+            .commit()
+            .await
+            .expect("commit immediate transaction");
+
+        drop(db_a);
+        drop(db_b);
+        remove_db_files(&path);
     }
 
     #[tokio::test]

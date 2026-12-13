@@ -17,6 +17,23 @@ use tracing::info;
 /// the lock instead of surfacing `SQLITE_BUSY` (`database is locked`).
 const CONCURRENT_WRITER_BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How many times a transient SQLite lock/snapshot conflict is retried before
+/// the error is surfaced.
+pub(crate) const WRITE_RETRY_ATTEMPTS: usize = 5;
+
+/// Base backoff between write retries, multiplied by the attempt number.
+pub(crate) const WRITE_RETRY_BASE_DELAY: Duration = Duration::from_millis(10);
+
+/// True for transient SQLite contention that should be retried:
+/// `SQLITE_BUSY` (5) and `SQLITE_BUSY_SNAPSHOT` (517).
+pub(crate) fn is_retryable_busy_error(err: &sqlx::Error) -> bool {
+    matches!(
+        err,
+        sqlx::Error::Database(db)
+            if matches!(db.code().as_deref(), Some("5") | Some("517"))
+    )
+}
+
 #[derive(Debug, Error)]
 pub enum DatabaseError {
     #[error("Database connection error: {0}")]
@@ -76,8 +93,10 @@ impl Database {
     /// WAL mode lets readers proceed while one writer holds the write lock,
     /// and the busy timeout makes a second writer wait for the lock to clear
     /// instead of failing immediately with `SQLITE_BUSY` (`database is
-    /// locked`). This is what makes several local servers sharing one file
-    /// safe from `failed to sync sessions to storage` write failures.
+    /// locked`). A deferred read-then-write transaction can still fail with
+    /// `SQLITE_BUSY_SNAPSHOT` (517), which the timeout cannot fix; write paths
+    /// therefore use `BEGIN IMMEDIATE` and retry transient busy errors
+    /// (BUG-110).
     fn connect_options(db_path: &Path) -> SqliteConnectOptions {
         SqliteConnectOptions::new()
             .filename(db_path)
