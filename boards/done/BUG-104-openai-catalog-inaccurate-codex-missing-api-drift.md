@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/providers.md"
-status: "qa"
+status: "done"
 created: "2026-12-12"
 updated: "2026-12-12"
 ---
@@ -187,3 +187,19 @@ Fix shipped in `v0.1.18` (`6bf91ad`):
 Remaining follow-up (hardening): drive the OpenAI picker from
 `/backend-api/codex/models` so it shows exactly the account's accessible set
 (the static list currently also shows non-accessible variants that 400).
+
+
+## Store=false fix + end-to-end verification (2026-12-13)
+
+- Next error surfaced: `{"detail":"Store must be set to false"}` — the Responses
+  body defaulted `store` to `true`. Fixed in `a29b79b` / `v0.1.19`: force
+  `store: false` in the Responses body when the Codex custom-fetch proxy is
+  active (`crates/opencode-provider/src/responses.rs`), with regression test
+  `codex_proxy_forces_store_false`.
+- End-to-end verified on lapis with the stored OAuth credential:
+  `opencode-modded-rust run --model openai/gpt-5.6-luna "Reply ... PONG"`
+  -> `Assistant: PONG`, exit 0. The stored key works and `gpt-5.6-luna` is
+  accessible.
+- Follow-up (separate): drive the OpenAI picker from
+  `/backend-api/codex/models` so only the account's accessible set is offered
+  (the static catalog currently also shows non-accessible variants that 400).
