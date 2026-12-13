@@ -158,3 +158,32 @@ shown but marked deprecated (never silently dropped).
 - Remaining human QA: select `gpt-5.3-codex` under the ChatGPT/Codex OAuth
   credential and confirm it reaches the backend (and that non-Codex ids still
   fail fast with the actionable message).
+
+
+## Correction (2026-12-13) — authoritative source is the account catalog
+
+The 0.1.17 approach (hardcoded `gpt-5.3-codex` + "id must contain `codex`" gate)
+was wrong. Authoritative source is the account's Codex catalog, what the Codex
+picker itself reads:
+
+`GET https://chatgpt.com/backend-api/codex/models?client_version=<ver>` with the
+OAuth bearer + `chatgpt-account-id` + `originator: codex_cli_rs`; offer
+`visibility: "list"` entries available in the account's plan.
+
+Measured for this account (`client_version=0.159.2`, 2026-12-13):
+- Accessible (`visibility=list`): `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-sol`,
+  `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-luna`.
+- Hidden (not offered): `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-reserve`,
+  `codex-auto-review`.
+- `gpt-5.3-codex` is NOT served (`model_not_in_accessible_catalog`); there are no
+  `codex`-named models in this account's catalog.
+
+Fix shipped in `v0.1.18` (`6bf91ad`):
+- Removed `is_codex_served_model` / `codex_oauth_model_gate` (they rejected every
+  real account model) and the incorrect `gpt-5.3-codex` catalog injection.
+- Kept upstream-body surfacing (`de7f0e3`) and deprecated-model surfacing.
+- lapis on `0.1.18`: gate string absent; the six accessible models are listed.
+
+Remaining follow-up (hardening): drive the OpenAI picker from
+`/backend-api/codex/models` so it shows exactly the account's accessible set
+(the static list currently also shows non-accessible variants that 400).
