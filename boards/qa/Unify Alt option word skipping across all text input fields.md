@@ -333,3 +333,9 @@ Out of scope (not a reachable text field):
 
 - `refactor/REFACTOR-003-alt-word-skipping`
 - Worktree: `/Users/cchrisleepyles/worktrees/opencode-modded-rust/refactor-003`
+
+## Completion
+
+- Merged into `development` via merge commit `371c4bd` (branch `refactor/REFACTOR-003-alt-word-skipping`).
+- Verification on the branch: `cargo fmt --check`, workspace `cargo check`, `cargo clippy` (no new hard errors), and `cargo test -p opencode-tui` (319 passed).
+- Remaining gate: owner manual TUI QA on `development` (Alt/Option word skip in the question custom answer, all filter/search fields, and settings inputs). Card stays in `qa` until that is recorded.
