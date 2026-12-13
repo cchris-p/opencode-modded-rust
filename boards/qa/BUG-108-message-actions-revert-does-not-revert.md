@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "wiki/v1.md"
-status: "todo"
+status: "qa"
 created: "2026-12-13"
 updated: "2026-12-13"
 ---
@@ -83,3 +83,31 @@ file real revert as a follow-up feature.
 
 - `FEAT-095` (source feature, parity failed)
 - `FEAT-003` / `FEAT-004` (fork/context modes)
+
+## Decision (2026-12-13): Option 2 — rename + guard
+
+Owner was undecided ("Idk"); chosen safe path: rename/guard now, real revert as a
+follow-up feature. Rationale: `Snapshot::track/restore/diff` and a
+`RevertManager` already exist in `crates/opencode-session/src/revert.rs`, but the
+`/session/{id}/revert` route bypasses them (`set_revert` only stores a marker) and
+the TUI never rolls back the transcript. Wiring real revert is a multi-layer
+change (server route + worktree + transcript truncation + redo + recovery tests)
+that is easy to ship half-correct — the exact failure this card tracks.
+
+## Work log (2026-12-13)
+
+- Message Actions `Revert` renamed to **Rewind prompt**
+  (`MessageAction::RewindPrompt`, label "Rewind prompt", description "restore
+  this prompt to the input"). It is enabled only for user messages and only sets
+  the prompt input to that message's text, showing an accurate "Prompt restored"
+  toast. It no longer calls `POST /session/{id}/revert` and creates no marker.
+- `/undo` is now also an accurate prompt rewind: restores the last user prompt
+  and says "Prompt restored." with no revert marker / file claim.
+- The transcript no longer renders a revert card for marker-only state
+  (`session.rs` filters revert info to markers that actually carry a non-empty
+  diff), so a stale marker cannot paint "Revert pending" over an unreverted
+  transcript. A diff-bearing marker still renders its card.
+- Tests: message-action items/order updated; marker-only revert renders no card
+  while a diff-bearing revert does; `scripts/qa/ort-qa.sh tui-mouse` updated to
+  expect "Rewind prompt" and PASSES.
+- Real file revert + redo tracked in `FEAT-098`.

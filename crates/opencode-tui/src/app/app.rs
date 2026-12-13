@@ -3127,28 +3127,15 @@ impl App {
             .map(|m| (m.id.clone(), m.content.clone()));
         drop(session_ctx);
 
-        let Some((msg_id, msg_content)) = last_user_msg else {
-            self.alert_dialog.set_message("No user message to revert.");
+        let Some((_msg_id, msg_content)) = last_user_msg else {
+            self.alert_dialog.set_message("No user message to rewind.");
             self.alert_dialog.open();
             return;
         };
-        let Some(client) = self.context.get_api_client() else {
-            return;
-        };
-        match client.revert_session(&session_id, &msg_id) {
-            Ok(_) => {
-                self.prompt.set_input(msg_content);
-                let _ = self.sync_session_from_server(&session_id);
-                self.alert_dialog
-                    .set_message("Message reverted. Prompt restored.");
-                self.alert_dialog.open();
-            }
-            Err(err) => {
-                self.alert_dialog
-                    .set_message(&format!("Failed to revert message:\n{}", err));
-                self.alert_dialog.open();
-            }
-        }
+        // Prompt rewind only: no revert marker, no file changes (BUG-108).
+        self.prompt.set_input(msg_content);
+        self.alert_dialog.set_message("Prompt restored.");
+        self.alert_dialog.open();
     }
 
     fn handle_redo(&mut self) {
@@ -3359,7 +3346,7 @@ impl App {
                     sv.scroll_to_message(&message_id);
                 }
             }
-            MessageAction::Revert => self.handle_revert_message(&session_id, &message_id),
+            MessageAction::RewindPrompt => self.handle_rewind_prompt(&session_id, &message_id),
             MessageAction::Copy => self.handle_copy_message(&session_id, &message_id),
             MessageAction::Fork => self.open_fork_dialog(Some(&message_id)),
         }
@@ -3396,36 +3383,20 @@ impl App {
         }
     }
 
-    /// Revert an arbitrary selected message, restoring the prompt when it is a
-    /// user message (vanilla Message Actions -> Revert).
-    fn handle_revert_message(&mut self, session_id: &str, message_id: &str) {
+    /// Restore a selected user message's text to the prompt input. This is a
+    /// prompt rewind only: it deliberately does not call the revert API and does
+    /// not claim to undo file changes (BUG-108 option B; real revert is a
+    /// separate follow-up feature).
+    fn handle_rewind_prompt(&mut self, session_id: &str, message_id: &str) {
         let Some(message) = self.message_by_id(session_id, message_id) else {
             return;
         };
-        let Some(client) = self.context.get_api_client() else {
+        if message.role != MessageRole::User {
             return;
-        };
-        match client.revert_session(session_id, message_id) {
-            Ok(_) => {
-                if message.role == MessageRole::User {
-                    self.prompt.set_input(message.content.clone());
-                }
-                let _ = self.sync_session_from_server(session_id);
-                let text = if message.role == MessageRole::User {
-                    "Message reverted. Prompt restored."
-                } else {
-                    "Message reverted."
-                };
-                self.toast.show(ToastVariant::Success, text, 2400);
-            }
-            Err(err) => {
-                self.toast.show(
-                    ToastVariant::Error,
-                    &format!("Failed to revert message: {}", err),
-                    3000,
-                );
-            }
         }
+        self.prompt.set_input(message.content.clone());
+        self.toast
+            .show(ToastVariant::Success, "Prompt restored", 2000);
     }
 
     /// Copy the full text of a selected message.
@@ -6780,10 +6751,10 @@ fn message_text(message: &Message) -> String {
 fn message_action_items(is_user: bool, has_text: bool) -> Vec<MessageActionItem> {
     vec![
         MessageActionItem {
-            action: MessageAction::Revert,
-            label: "Revert",
-            description: "undo messages and file changes",
-            enabled: true,
+            action: MessageAction::RewindPrompt,
+            label: "Rewind prompt",
+            description: "restore this prompt to the input",
+            enabled: is_user,
         },
         MessageActionItem {
             action: MessageAction::Copy,
@@ -6845,7 +6816,7 @@ mod tests {
         assert_eq!(
             actions,
             vec![
-                MessageAction::Revert,
+                MessageAction::RewindPrompt,
                 MessageAction::Copy,
                 MessageAction::Fork
             ]

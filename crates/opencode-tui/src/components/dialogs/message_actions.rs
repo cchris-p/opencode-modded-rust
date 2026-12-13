@@ -8,11 +8,13 @@ use ratatui::{
 
 use crate::theme::Theme;
 
-/// Per-message actions, ordered to match vanilla's Message Actions dialog.
+/// Per-message actions. ORT renames vanilla's "Revert" to "Rewind prompt"
+/// because real file revert is not implemented: it only restores the selected
+/// user message's text to the prompt input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageAction {
     JumpTo,
-    Revert,
+    RewindPrompt,
     Copy,
     Fork,
 }
@@ -231,9 +233,9 @@ mod tests {
     fn items() -> Vec<MessageActionItem> {
         vec![
             MessageActionItem {
-                action: MessageAction::Revert,
-                label: "Revert",
-                description: "undo messages and file changes",
+                action: MessageAction::RewindPrompt,
+                label: "Rewind prompt",
+                description: "restore this prompt to the input",
                 enabled: true,
             },
             MessageActionItem {
@@ -284,7 +286,7 @@ mod tests {
     fn select_row_respects_the_enabled_gate() {
         let mut dialog = opened();
         assert!(dialog.select_row(0));
-        assert_eq!(dialog.selected_action(), Some(MessageAction::Revert));
+        assert_eq!(dialog.selected_action(), Some(MessageAction::RewindPrompt));
         assert!(!dialog.select_row(1), "a disabled row must not fire");
         assert_eq!(dialog.selected_action(), None);
         assert!(dialog.select_row(2));
