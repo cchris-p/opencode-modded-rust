@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/providers.md"
-status: "doing"
+status: "qa"
 created: "2026-12-13"
 updated: "2026-12-13"
 ---
@@ -134,3 +134,12 @@ would fail if the copies diverged.
 - Not yet: commit, branch/PR into `development`, release. Workspace clippy on
   this toolchain has pre-existing `-D warnings` failures in untouched crates
   (`opencode-types`, `opencode-core`, etc.).
+
+## Merge
+
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/271
+- Merged into `development` as `6dc4016` (2026-12-13); CI `fmt`, `check`,
+  `clippy`, `test`, and `native` all passed.
+- Remaining gate: ORT self-QA on the merged `development` build — confirm the
+  catalog exposes `low`/`high`/`max` for `deepseek` and `opencode-go` DeepSeek
+  models from the canonical spec, and that other providers are unchanged.
