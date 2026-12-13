@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -12,7 +12,6 @@ use opencode_provider::{
 use crate::compaction::{CompactionConfig, CompactionEngine, ModelLimits, TokenUsage};
 use crate::message_v2::{CompletedTime, ErrorTime, RunningTime, ToolState};
 use crate::retry::{self, ApiErrorInfo};
-use crate::snapshot::{Snapshot, SnapshotPatch};
 use crate::{MessageError, MessageInfo, MessageUsage, MessageWithParts, Part};
 
 pub const OUTPUT_TOKEN_MAX: u64 = 8192;
@@ -46,8 +45,7 @@ pub struct StreamInput {
     pub tool_choice: Option<ToolChoice>,
     /// Model pricing: cost per million tokens (input, output, cache_read, cache_write)
     pub cost_rates: Option<CostRates>,
-    /// Project working directory for git snapshot tracking.
-    /// If None, snapshot tracking is skipped.
+    /// Project working directory for tools.
     pub work_dir: Option<PathBuf>,
 }
 
@@ -149,8 +147,6 @@ pub struct StreamProcessor {
     tool_calls: HashMap<String, ToolCallState>,
     /// Current text block being streamed.
     current_text: Option<TextState>,
-    /// Current snapshot hash (from start-step).
-    snapshot: Option<String>,
     /// Whether processing was blocked (permission denied).
     blocked: bool,
     /// Current retry attempt counter.
@@ -169,8 +165,6 @@ pub struct StreamProcessor {
     finish_reason: Option<String>,
     /// Error from the stream, if any.
     error: Option<MessageError>,
-    /// Patches computed from snapshot diffs between step-start and step-finish.
-    pending_patches: Vec<SnapshotPatch>,
     /// Compaction policy engine (uses model-specific limits).
     compaction_engine: CompactionEngine,
     /// Resolved model limits for the active stream.
@@ -186,7 +180,6 @@ impl StreamProcessor {
             reasoning_map: HashMap::new(),
             tool_calls: HashMap::new(),
             current_text: None,
-            snapshot: None,
             blocked: false,
             attempt: 0,
             needs_compaction: false,
@@ -196,7 +189,6 @@ impl StreamProcessor {
             tokens: None,
             finish_reason: None,
             error: None,
-            pending_patches: Vec::new(),
             compaction_engine: CompactionEngine::new(CompactionConfig::default()),
             model_limits: None,
         }
@@ -220,11 +212,6 @@ impl StreamProcessor {
     /// Get the error, if any.
     pub fn error(&self) -> Option<&MessageError> {
         self.error.as_ref()
-    }
-
-    /// Drain all pending patches computed from snapshot diffs.
-    pub fn take_patches(&mut self) -> Vec<SnapshotPatch> {
-        std::mem::take(&mut self.pending_patches)
     }
 
     /// Look up a tool part by its call ID.
@@ -302,13 +289,6 @@ impl StreamProcessor {
                     self.error = Some(error);
                 }
             }
-
-            // After stream ends (success or non-retryable error):
-            // Flush any pending snapshot that wasn't closed by a FinishStep event.
-            // This mirrors TS processor.ts lines 379-392 where, after the stream
-            // loop exits (e.g. due to error or abort), any remaining snapshot is
-            // diffed and emitted as a patch.
-            self.flush_pending_snapshot(stream_input.work_dir.as_deref());
 
             // Mark any incomplete tool parts as error (abort handling)
             self.abort_incomplete_tools();
@@ -575,23 +555,7 @@ impl StreamProcessor {
                 // ============================================================
                 // Step events
                 // ============================================================
-                StreamEvent::StartStep => {
-                    // Track snapshot for diff computation
-                    if let Some(ref dir) = input.work_dir {
-                        match Snapshot::track(dir) {
-                            Ok(hash) => {
-                                self.snapshot = Some(hash);
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    session_id = %self.session_id,
-                                    error = %e,
-                                    "Failed to track snapshot at step-start"
-                                );
-                            }
-                        }
-                    }
-                }
+                StreamEvent::StartStep => {}
 
                 StreamEvent::FinishStep {
                     finish_reason,
@@ -623,33 +587,6 @@ impl StreamProcessor {
                             self.needs_compaction = true;
                         }
                     }
-
-                    // Compute patch from snapshot diff (matching TS Snapshot.patch)
-                    if let Some(ref snapshot_hash) = self.snapshot {
-                        if let Some(ref dir) = input.work_dir {
-                            match Snapshot::diff(dir, snapshot_hash) {
-                                Ok(diffs) => {
-                                    let files: Vec<String> =
-                                        diffs.into_iter().map(|d| d.path).collect();
-                                    if !files.is_empty() {
-                                        self.pending_patches.push(SnapshotPatch {
-                                            hash: snapshot_hash.clone(),
-                                            files,
-                                        });
-                                    }
-                                }
-                                Err(e) => {
-                                    tracing::warn!(
-                                        session_id = %self.session_id,
-                                        error = %e,
-                                        "Failed to compute snapshot patch"
-                                    );
-                                }
-                            }
-                        }
-                    }
-
-                    self.snapshot = None;
                 }
 
                 // ============================================================
@@ -674,42 +611,6 @@ impl StreamProcessor {
         }
 
         Ok(())
-    }
-
-    /// Flush any pending snapshot that wasn't closed by a `FinishStep` event.
-    ///
-    /// When the stream ends abruptly (error, abort, or missing `finish-step`),
-    /// there may be a snapshot from `StartStep` that was never diffed. This
-    /// mirrors the TS processor.ts post-loop logic (lines 379-392) that
-    /// computes the final patch if `snapshot` is still set.
-    fn flush_pending_snapshot(&mut self, work_dir: Option<&Path>) {
-        let snapshot_hash = match self.snapshot.take() {
-            Some(h) => h,
-            None => return,
-        };
-        let dir = match work_dir {
-            Some(d) => d,
-            None => return,
-        };
-
-        match Snapshot::diff(dir, &snapshot_hash) {
-            Ok(diffs) => {
-                let files: Vec<String> = diffs.into_iter().map(|d| d.path).collect();
-                if !files.is_empty() {
-                    self.pending_patches.push(SnapshotPatch {
-                        hash: snapshot_hash,
-                        files,
-                    });
-                }
-            }
-            Err(e) => {
-                tracing::warn!(
-                    session_id = %self.session_id,
-                    error = %e,
-                    "Failed to compute snapshot patch during flush"
-                );
-            }
-        }
     }
 
     /// Mark any incomplete tool parts as "error" with "Tool execution aborted".

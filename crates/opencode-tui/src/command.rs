@@ -52,8 +52,6 @@ pub enum CommandAction {
     MessageActions,
     CompactSession,
     Timeline,
-    Undo,
-    Redo,
     CopySession,
     ExportSession,
     SessionChildFirst,
@@ -216,7 +214,7 @@ impl CommandRegistry {
             name: "/actions".to_string(),
             aliases: vec!["/message".to_string(), "/message-actions".to_string()],
             title: "Message Actions".to_string(),
-            description: "Jump to, revert, copy, or fork a selected message".to_string(),
+            description: "Copy or fork a selected message".to_string(),
             category: CommandCategory::Session,
             keybind: None,
             suggested: false,
@@ -243,28 +241,6 @@ impl CommandRegistry {
             keybind: None,
             suggested: false,
             action: CommandAction::Timeline,
-        });
-
-        self.register(SlashCommand {
-            name: "/undo".to_string(),
-            aliases: vec![],
-            title: "Undo".to_string(),
-            description: "Revert last message".to_string(),
-            category: CommandCategory::Session,
-            keybind: None,
-            suggested: false,
-            action: CommandAction::Undo,
-        });
-
-        self.register(SlashCommand {
-            name: "/redo".to_string(),
-            aliases: vec![],
-            title: "Redo".to_string(),
-            description: "Restore reverted message".to_string(),
-            category: CommandCategory::Session,
-            keybind: None,
-            suggested: false,
-            action: CommandAction::Redo,
         });
 
         self.register(SlashCommand {

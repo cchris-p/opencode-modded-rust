@@ -25,17 +25,6 @@ pub struct SessionShare {
     pub url: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionRevert {
-    pub message_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub part_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub diff: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PermissionRuleset {
     #[serde(default)]
@@ -119,8 +108,6 @@ pub struct Session {
     pub summary: Option<SessionSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub share: Option<SessionShare>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub revert: Option<SessionRevert>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission: Option<PermissionRuleset>,
     #[serde(skip_serializing_if = "Option::is_none")]

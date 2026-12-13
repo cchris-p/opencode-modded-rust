@@ -15,7 +15,7 @@ use crate::api::{
     ApiClient, ForkBoundary, McpStatusInfo, MessageInfo,
     PermissionRequestInfo as ApiPermissionRequestInfo, ProviderAuthMethodInfo,
     QuestionInfo as ApiQuestionInfo, QuestionPromptInfo as ApiQuestionPromptInfo, SessionInfo,
-    SessionRevertInfo, SkillSummary,
+    SkillSummary,
 };
 use crate::app::state::AppState;
 use crate::app::terminal;
@@ -34,7 +34,7 @@ use crate::components::{
 use crate::context::keybind::LeaderKeyState;
 use crate::context::{
     AppContext, McpConnectionStatus, McpServerStatus, Message, MessagePart as ContextMessagePart,
-    MessageRole, RevertInfo, Session, SessionStatus, TokenUsage, UpdateNotice,
+    MessageRole, Session, SessionStatus, TokenUsage, UpdateNotice,
 };
 use crate::event::{CustomEvent, Event, StateChange};
 use crate::memory::{MemoryLevel, MemoryMonitor};
@@ -633,8 +633,6 @@ impl App {
                             KeyCode::Char('b') => Some(CommandAction::ToggleSidebar),
                             KeyCode::Char('s') => Some(CommandAction::ViewStatus),
                             KeyCode::Char('q') => Some(CommandAction::Exit),
-                            KeyCode::Char('u') => Some(CommandAction::Undo),
-                            KeyCode::Char('r') => Some(CommandAction::Redo),
                             KeyCode::Down => Some(CommandAction::SessionChildFirst),
                             KeyCode::Up => Some(CommandAction::SessionParent),
                             KeyCode::Left => Some(CommandAction::SessionChildCycleReverse),
@@ -2475,12 +2473,6 @@ impl App {
             CommandAction::Timeline => {
                 self.handle_open_timeline();
             }
-            CommandAction::Undo => {
-                self.handle_undo();
-            }
-            CommandAction::Redo => {
-                self.handle_redo();
-            }
             CommandAction::ListSessions | CommandAction::OpenSessionList => {
                 self.refresh_session_list_dialog();
                 self.session_list_dialog
@@ -3114,52 +3106,6 @@ impl App {
         }
     }
 
-    fn handle_undo(&mut self) {
-        let Some(session_id) = self.current_session_id() else {
-            self.alert_dialog.set_message("No active session for undo.");
-            self.alert_dialog.open();
-            return;
-        };
-        let session_ctx = self.context.session.read();
-        let messages = session_ctx.messages.get(&session_id);
-        let last_user_msg = messages
-            .and_then(|msgs| msgs.iter().rev().find(|m| m.role == MessageRole::User))
-            .map(|m| (m.id.clone(), m.content.clone()));
-        drop(session_ctx);
-
-        let Some((_msg_id, msg_content)) = last_user_msg else {
-            self.alert_dialog.set_message("No user message to rewind.");
-            self.alert_dialog.open();
-            return;
-        };
-        // Prompt rewind only: no revert marker, no file changes (BUG-108).
-        self.prompt.set_input(msg_content);
-        self.alert_dialog.set_message("Prompt restored.");
-        self.alert_dialog.open();
-    }
-
-    fn handle_redo(&mut self) {
-        let Some(_session_id) = self.current_session_id() else {
-            self.alert_dialog.set_message("No active session for redo.");
-            self.alert_dialog.open();
-            return;
-        };
-        // Redo re-submits the current prompt content (which was restored by undo)
-        let input = self.prompt.get_input().trim().to_string();
-        if input.is_empty() {
-            self.alert_dialog
-                .set_message("Nothing to redo. Prompt is empty.");
-            self.alert_dialog.open();
-            return;
-        }
-        // Re-submit the prompt to effectively redo
-        if let Err(err) = self.submit_prompt() {
-            self.alert_dialog
-                .set_message(&format!("Failed to redo:\n{}", err));
-            self.alert_dialog.open();
-        }
-    }
-
     fn handle_copy_session(&mut self) {
         let Some(session_id) = self.current_session_id() else {
             self.alert_dialog.set_message("No active session to copy.");
@@ -3382,10 +3328,6 @@ impl App {
         }
     }
 
-    /// Restore a selected user message's text to the prompt input. This is a
-    /// prompt rewind only: it deliberately does not call the revert API and does
-    /// not claim to undo file changes (BUG-108 option B; real revert is a
-    /// separate follow-up feature).
     /// Copy the full text of a selected message.
     fn handle_copy_message(&mut self, session_id: &str, message_id: &str) {
         let Some(message) = self.message_by_id(session_id, message_id) else {
@@ -5147,7 +5089,6 @@ impl App {
         session_ctx.session_status.remove(session_id);
         session_ctx.session_diff.remove(session_id);
         session_ctx.todos.remove(session_id);
-        session_ctx.revert.remove(session_id);
         if session_ctx.current_session_id.as_deref() == Some(session_id) {
             session_ctx.current_session_id = None;
         }
@@ -5162,7 +5103,6 @@ impl App {
         let optimistic_status = session_ctx.session_status.remove(optimistic_session_id);
         let optimistic_diff = session_ctx.session_diff.remove(optimistic_session_id);
         let optimistic_todos = session_ctx.todos.remove(optimistic_session_id);
-        let optimistic_revert = session_ctx.revert.remove(optimistic_session_id);
         session_ctx.sessions.remove(optimistic_session_id);
 
         let real_session_id = session.id.clone();
@@ -5184,9 +5124,6 @@ impl App {
         }
         if let Some(todos) = optimistic_todos {
             session_ctx.todos.insert(real_session_id.clone(), todos);
-        }
-        if let Some(revert) = optimistic_revert {
-            session_ctx.revert.insert(real_session_id, revert);
         }
     }
 
@@ -5252,7 +5189,6 @@ impl App {
         let messages = client.get_messages(session_id)?;
         let get_messages_elapsed = get_messages_started.elapsed();
         trace::record_sync(get_session_elapsed, get_messages_elapsed, messages.len());
-        let revert = session.revert.as_ref().map(map_api_revert);
 
         let mut session_ctx = self.context.session.write();
         session_ctx.upsert_session(map_api_session(&session));
@@ -5263,13 +5199,6 @@ impl App {
                 .map(map_api_message)
                 .collect::<Vec<Message>>(),
         );
-        if let Some(revert_info) = revert {
-            session_ctx
-                .revert
-                .insert(session_id.to_string(), revert_info);
-        } else {
-            session_ctx.revert.remove(session_id);
-        }
         drop(session_ctx);
 
         self.sync_pending_interactions(session_id)?;
@@ -6049,15 +5978,6 @@ fn map_api_message(message: &MessageInfo) -> Message {
         queued: message.queued,
         acknowledged: false,
         parts,
-    }
-}
-
-fn map_api_revert(revert: &SessionRevertInfo) -> RevertInfo {
-    RevertInfo {
-        message_id: revert.message_id.clone(),
-        part_id: revert.part_id.clone(),
-        snapshot: revert.snapshot.clone(),
-        diff: revert.diff.clone(),
     }
 }
 

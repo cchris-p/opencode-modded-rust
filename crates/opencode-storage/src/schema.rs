@@ -22,9 +22,6 @@ CREATE TABLE IF NOT EXISTS sessions (
     summary_files INTEGER DEFAULT 0,
     summary_diffs TEXT,
     
-    -- Revert info (JSON)
-    revert TEXT,
-    
     -- Permission ruleset (JSON)
     permission TEXT,
     

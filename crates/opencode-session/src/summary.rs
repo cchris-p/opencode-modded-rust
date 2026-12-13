@@ -3,9 +3,8 @@ use serde::{Deserialize, Serialize};
 use opencode_core::bus::Bus;
 use opencode_provider::{ChatRequest, Content, Message, Provider, Role};
 
-use crate::message_v2::{MessageInfo, MessageWithParts, Part, StepFinishPart, StepStartPart};
+use crate::message_v2::{MessageInfo, MessageWithParts};
 use crate::session::{FileDiff as SessionFileDiff, Session, SessionSummary as SessionSummaryInfo};
-use crate::snapshot::Snapshot;
 use crate::{MessageRole, PartType};
 
 // ============================================================================
@@ -135,57 +134,13 @@ pub fn unquote_git_path(input: &str) -> String {
 /// Scans messages for step-start and step-finish parts to find the earliest
 /// "from" snapshot and the latest "to" snapshot, then computes a full git diff.
 pub fn compute_diff(
-    messages: &[MessageWithParts],
-    worktree: &std::path::Path,
+    _messages: &[MessageWithParts],
+    _worktree: &std::path::Path,
 ) -> Vec<SummaryFileDiff> {
-    let mut from: Option<String> = None;
-    let mut to: Option<String> = None;
-
-    for msg in messages {
-        for part in &msg.parts {
-            match part {
-                Part::StepStart(StepStartPart { snapshot, .. }) => {
-                    if from.is_none() {
-                        if let Some(ref s) = snapshot {
-                            if !s.is_empty() {
-                                from = Some(s.clone());
-                            }
-                        }
-                    }
-                }
-                Part::StepFinish(StepFinishPart { snapshot, .. }) => {
-                    if let Some(ref s) = snapshot {
-                        if !s.is_empty() {
-                            to = Some(s.clone());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if let (Some(ref from_ref), Some(ref to_ref)) = (&from, &to) {
-        match Snapshot::diff_full(worktree, from_ref, to_ref) {
-            Ok(diffs) => {
-                return diffs
-                    .into_iter()
-                    .map(|d| SummaryFileDiff {
-                        file: d.path,
-                        additions: d.additions,
-                        deletions: d.deletions,
-                    })
-                    .collect();
-            }
-            Err(e) => {
-                tracing::warn!("Failed to compute snapshot diff: {}", e);
-            }
-        }
-    }
-
+    // Step snapshots were never persisted, so there was no diff data to compute.
+    // Revert (the only consumer) is removed; keep an empty result for API parity.
     Vec::new()
 }
-
 // ============================================================================
 // Summarize (matches TS SessionSummary.summarize)
 // ============================================================================

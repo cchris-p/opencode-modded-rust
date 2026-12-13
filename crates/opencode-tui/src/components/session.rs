@@ -135,7 +135,6 @@ pub struct SessionView {
     line_to_message: Vec<Option<String>>,
     copy_rows: HashMap<usize, CopyRow>,
     layout_cache: HashMap<String, CachedMessageLayout>,
-    revert_layout: Option<(u64, usize)>,
     sidebar_state: SidebarState,
     sidebar_close_button_area: Option<Rect>,
     sidebar_open_button_area: Option<Rect>,
@@ -165,7 +164,6 @@ impl SessionView {
             line_to_message: Vec::new(),
             copy_rows: HashMap::new(),
             layout_cache: HashMap::new(),
-            revert_layout: None,
             sidebar_state: SidebarState::default(),
             sidebar_close_button_area: None,
             sidebar_open_button_area: None,
@@ -742,16 +740,6 @@ impl SessionView {
             .messages
             .get(&self.session_id)
             .unwrap_or(&empty_messages);
-        // Only render a revert card when there is an actual diff to show. A
-        // marker-only revert (no snapshot/diff) is the misleading state from
-        // BUG-108 and must never paint "Revert pending" over an unreverted
-        // transcript.
-        let revert_info = session_ctx
-            .revert
-            .get(&self.session_id)
-            .filter(|revert| revert.diff.as_deref().is_some_and(|d| !d.trim().is_empty()))
-            .cloned();
-
         let last_assistant_idx = messages
             .iter()
             .rposition(|m| matches!(m.role, MessageRole::Assistant));
@@ -769,7 +757,6 @@ impl SessionView {
         awaiting_input.hash(&mut globals_hasher);
         last_assistant_idx.hash(&mut globals_hasher);
         pending_assistant_idx.hash(&mut globals_hasher);
-        revert_info.is_some().hash(&mut globals_hasher);
         toggle_state_hash(
             &self.collapsed_reasoning,
             &self.expanded_tool_calls,
@@ -815,30 +802,6 @@ impl SessionView {
         // explicit `queued` marker for the QUEUED badge.
         let order = render_order(messages);
 
-        // Revert card: rendered only when its inputs change, otherwise reused.
-        if revert_info.is_none() {
-            self.revert_layout = None;
-        }
-        let mut revert_height = 0usize;
-        if let Some(revert) = revert_info.as_ref() {
-            let sig = hash_revert(revert, content_width);
-            revert_height = match self.revert_layout {
-                Some((cached_sig, cached_height)) if cached_sig == sig => cached_height,
-                _ => {
-                    let card = super::revert_card::render_revert_card(revert, &theme);
-                    let painted = paint_block_lines(
-                        card,
-                        theme.background_panel,
-                        theme.warning,
-                        content_width,
-                    );
-                    let height = painted.len();
-                    self.revert_layout = Some((sig, height));
-                    height
-                }
-            };
-        }
-
         // Pass 1: ensure every message has a valid cached height. Only messages
         // whose rendering inputs changed are laid out here; the rest reuse the
         // cached line count. This is what keeps per-frame layout bounded.
@@ -865,12 +828,6 @@ impl SessionView {
         // Virtual whole-session line total so scroll, follow and scrollbar keep
         // whole-session semantics even though only a window is laid out.
         let mut total_lines = 0usize;
-        if revert_info.is_some() {
-            total_lines += revert_height;
-            if !messages.is_empty() {
-                total_lines += 1;
-            }
-        }
         for (pos, &idx) in order.iter().enumerate() {
             total_lines += ordered_spacing(messages, &order, pos) + heights[idx];
         }
@@ -906,34 +863,6 @@ impl SessionView {
         let mut window_start_line = 0usize;
         let mut started = false;
         let mut cursor = 0usize;
-
-        if let Some(revert) = revert_info.as_ref() {
-            if cursor < window_end && cursor + revert_height > window_start {
-                if !started {
-                    window_start_line = cursor;
-                    started = true;
-                }
-                let card = super::revert_card::render_revert_card(revert, &theme);
-                let painted =
-                    paint_block_lines(card, theme.background_panel, theme.warning, content_width);
-                append_non_message_lines(&mut lines, &mut line_to_message, painted);
-                line_is_queued.resize(lines.len(), false);
-                copy_rows.resize(lines.len(), CopyRow::Normal);
-            }
-            cursor += revert_height;
-            if !messages.is_empty() {
-                if cursor < window_end && cursor + 1 > window_start {
-                    if !started {
-                        window_start_line = cursor;
-                        started = true;
-                    }
-                    push_spacing_lines(&mut lines, &mut line_to_message, 1);
-                    line_is_queued.resize(lines.len(), false);
-                    copy_rows.resize(lines.len(), CopyRow::Normal);
-                }
-                cursor += 1;
-            }
-        }
 
         for (pos, &idx) in order.iter().enumerate() {
             let msg = &messages[idx];
@@ -1322,10 +1251,6 @@ impl SessionView {
             .position(|&idx| messages[idx].id == message_id)?;
 
         let mut total = 0usize;
-        if session_ctx.revert.contains_key(&self.session_id) {
-            total += self.revert_layout.map(|(_, height)| height).unwrap_or(0);
-            total += 1;
-        }
         for prev_pos in 0..pos {
             let idx = order[prev_pos];
             let msg = &messages[idx];
@@ -1584,16 +1509,6 @@ fn toggle_state_hash(
         acc ^= h.finish().wrapping_mul(31);
     }
     acc
-}
-
-fn hash_revert(revert: &crate::context::RevertInfo, content_width: usize) -> u64 {
-    let mut h = DefaultHasher::new();
-    revert.message_id.hash(&mut h);
-    revert.part_id.hash(&mut h);
-    revert.snapshot.hash(&mut h);
-    revert.diff.hash(&mut h);
-    content_width.hash(&mut h);
-    h.finish()
 }
 
 /// A tool-call step is finalized with `finish_reason` set before its tools run,
@@ -2277,20 +2192,6 @@ fn append_message_lines(
     let marker = Some(message_id.to_string());
     for _ in 0..new_lines.len() {
         line_to_message.push(marker.clone());
-    }
-    lines.extend(new_lines);
-}
-
-fn append_non_message_lines(
-    lines: &mut Vec<Line<'static>>,
-    line_to_message: &mut Vec<Option<String>>,
-    new_lines: Vec<Line<'static>>,
-) {
-    if new_lines.is_empty() {
-        return;
-    }
-    for _ in 0..new_lines.len() {
-        line_to_message.push(None);
     }
     lines.extend(new_lines);
 }
@@ -4672,72 +4573,6 @@ mod tests {
             frame.fg,
             palette::selected_message_border(&theme),
             "selected message bar must be the accent orange"
-        );
-    }
-
-    #[test]
-    fn marker_only_revert_does_not_render_a_revert_card() {
-        use crate::context::RevertInfo;
-        use ratatui::backend::TestBackend;
-        use ratatui::Terminal;
-
-        let context = Arc::new(AppContext::new());
-        let session_id = "revert-session".to_string();
-        context.session.write().set_messages(
-            &session_id,
-            vec![message("m1", MessageRole::User, "hello", true)],
-        );
-
-        let prompt = Prompt::new(context.clone());
-        let mut session = SessionView::new(context.clone(), session_id.clone());
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
-        fn draw(terminal: &mut Terminal<TestBackend>, session: &mut SessionView, prompt: &Prompt) {
-            terminal
-                .draw(|frame| {
-                    session.render(frame, frame.size(), prompt);
-                })
-                .expect("draw");
-        }
-        draw(&mut terminal, &mut session, &prompt);
-        draw(&mut terminal, &mut session, &prompt);
-        let no_revert_lines = session.rendered_line_count;
-
-        // A marker-only revert (no snapshot/diff) must contribute no card.
-        context.session.write().revert.insert(
-            session_id.clone(),
-            RevertInfo {
-                message_id: "m1".to_string(),
-                part_id: None,
-                snapshot: None,
-                diff: None,
-            },
-        );
-        draw(&mut terminal, &mut session, &prompt);
-        draw(&mut terminal, &mut session, &prompt);
-        assert_eq!(
-            session.rendered_line_count, no_revert_lines,
-            "a marker-only revert must not add a card"
-        );
-        assert!(
-            row_containing(&terminal, "Revert").is_empty(),
-            "a marker-only revert must not paint a misleading card"
-        );
-
-        // A revert marker that actually carries a diff still contributes a card.
-        context.session.write().revert.insert(
-            session_id.clone(),
-            RevertInfo {
-                message_id: "m1".to_string(),
-                part_id: None,
-                snapshot: None,
-                diff: Some("--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n".to_string()),
-            },
-        );
-        draw(&mut terminal, &mut session, &prompt);
-        draw(&mut terminal, &mut session, &prompt);
-        assert!(
-            session.rendered_line_count > no_revert_lines,
-            "a diff-bearing revert must still render its card"
         );
     }
 

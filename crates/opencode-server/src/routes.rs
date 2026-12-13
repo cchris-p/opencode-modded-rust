@@ -122,11 +122,6 @@ fn session_routes() -> Router<Arc<ServerState>> {
             "/{id}/summary",
             get(get_session_summary).patch(set_session_summary),
         )
-        .route(
-            "/{id}/revert",
-            post(session_revert).delete(clear_session_revert),
-        )
-        .route("/{id}/unrevert", post(session_unrevert))
         .route("/{id}/compaction", post(start_compaction))
         .route("/{id}/summarize", post(summarize_session))
         .route("/{id}/init", post(init_session))
@@ -182,7 +177,6 @@ pub struct SessionInfo {
     pub time: SessionTimeInfo,
     pub summary: Option<SessionSummaryInfo>,
     pub share: Option<SessionShareInfo>,
-    pub revert: Option<SessionRevertInfo>,
     pub permission: Option<PermissionRulesetInfo>,
     pub task: Option<opencode_types::SessionTask>,
 }
@@ -205,14 +199,6 @@ pub struct SessionSummaryInfo {
 #[derive(Debug, Serialize)]
 pub struct SessionShareInfo {
     pub url: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SessionRevertInfo {
-    pub message_id: String,
-    pub part_id: Option<String>,
-    pub snapshot: Option<String>,
-    pub diff: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -247,12 +233,6 @@ fn session_to_info(session: &opencode_session::Session) -> SessionInfo {
             .share
             .as_ref()
             .map(|s| SessionShareInfo { url: s.url.clone() }),
-        revert: session.revert.as_ref().map(|r| SessionRevertInfo {
-            message_id: r.message_id.clone(),
-            part_id: r.part_id.clone(),
-            snapshot: r.snapshot.clone(),
-            diff: r.diff.clone(),
-        }),
         permission: session.permission.as_ref().map(|p| PermissionRulesetInfo {
             allow: p.allow.clone(),
             deny: p.deny.clone(),
@@ -897,51 +877,6 @@ async fn set_session_summary(
                 diffs: None,
             },
         )
-        .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
-    let info = session_to_info(&updated);
-    drop(sessions);
-    persist_sessions_if_enabled(&state).await;
-    Ok(Json(info))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct RevertRequest {
-    pub message_id: String,
-    pub part_id: Option<String>,
-    pub snapshot: Option<String>,
-    pub diff: Option<String>,
-}
-
-async fn session_revert(
-    State(state): State<Arc<ServerState>>,
-    Path(id): Path<String>,
-    Json(req): Json<RevertRequest>,
-) -> Result<Json<SessionInfo>> {
-    let mut sessions = state.sessions.lock().await;
-    let updated = sessions
-        .set_revert(
-            &id,
-            opencode_session::SessionRevert {
-                message_id: req.message_id,
-                part_id: req.part_id,
-                snapshot: req.snapshot,
-                diff: req.diff,
-            },
-        )
-        .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
-    let info = session_to_info(&updated);
-    drop(sessions);
-    persist_sessions_if_enabled(&state).await;
-    Ok(Json(info))
-}
-
-async fn clear_session_revert(
-    State(state): State<Arc<ServerState>>,
-    Path(id): Path<String>,
-) -> Result<Json<SessionInfo>> {
-    let mut sessions = state.sessions.lock().await;
-    let updated = sessions
-        .clear_revert(&id)
         .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
     let info = session_to_info(&updated);
     drop(sessions);
@@ -5925,12 +5860,6 @@ async fn summarize_session(
 ) -> Result<Json<serde_json::Value>> {
     Ok(Json(
         serde_json::json!({ "summarized": true, "message": "Session summarized successfully" }),
-    ))
-}
-
-async fn session_unrevert(Path(_id): Path<String>) -> Result<Json<serde_json::Value>> {
-    Ok(Json(
-        serde_json::json!({ "unreverted": true, "message": "Session unreverted successfully" }),
     ))
 }
 

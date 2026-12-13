@@ -23,7 +23,6 @@ use opencode_provider::{
     ConfigModel as BootstrapConfigModel, ConfigProvider as BootstrapConfigProvider,
     ProviderRegistry, StreamEvent,
 };
-use opencode_session::snapshot::Snapshot;
 use opencode_session::system::{EnvironmentContext, SystemPrompt};
 use opencode_storage::{Database, MessageRepository, SessionRepository};
 use opencode_tool::skill::list_available_skills;
@@ -514,11 +513,6 @@ enum DebugCommands {
         #[arg(long, value_name = "PATH")]
         out: Option<String>,
     },
-    #[command(about = "Snapshot debugging utilities")]
-    Snapshot {
-        #[command(subcommand)]
-        action: DebugSnapshotCommands,
-    },
     #[command(about = "File system debugging utilities")]
     File {
         #[command(subcommand)]
@@ -558,22 +552,6 @@ enum DebugCommands {
         /// Intentionally detached servers in other projects are also reaped.
         #[arg(long, default_value_t = false, requires = "clean")]
         all: bool,
-    },
-}
-
-#[derive(Subcommand)]
-enum DebugSnapshotCommands {
-    #[command(about = "Track current snapshot state")]
-    Track,
-    #[command(about = "Show patch for a snapshot hash")]
-    Patch {
-        #[arg(value_name = "HASH")]
-        hash: String,
-    },
-    #[command(about = "Show diff for a snapshot hash")]
-    Diff {
-        #[arg(value_name = "HASH")]
-        hash: String,
     },
 }
 
@@ -4591,9 +4569,6 @@ async fn handle_generate_command() -> anyhow::Result<()> {
         ("/session/{id}/permission", "patch", "sessionSetPermission"),
         ("/session/{id}/summary", "get", "sessionSummaryGet"),
         ("/session/{id}/summary", "patch", "sessionSummarySet"),
-        ("/session/{id}/revert", "post", "sessionRevert"),
-        ("/session/{id}/revert", "delete", "sessionRevertClear"),
-        ("/session/{id}/unrevert", "post", "sessionUnrevert"),
         ("/session/{id}/compaction", "post", "sessionCompaction"),
         ("/session/{id}/summarize", "post", "sessionSummarize"),
         ("/session/{id}/init", "post", "sessionInit"),
@@ -5941,29 +5916,6 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                 target_pid,
                 out_path.display()
             );
-        }
-        DebugCommands::Snapshot { action } => {
-            let cwd = std::env::current_dir()?;
-            match action {
-                DebugSnapshotCommands::Track => {
-                    println!("{}", Snapshot::track(&cwd)?);
-                }
-                DebugSnapshotCommands::Patch { hash } => {
-                    let output = ProcessCommand::new("git")
-                        .args(["show", "--no-color", &hash])
-                        .output()
-                        .map_err(|e| anyhow::anyhow!("Failed to run git show: {}", e))?;
-                    if output.status.success() {
-                        print!("{}", String::from_utf8_lossy(&output.stdout));
-                    } else {
-                        anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr));
-                    }
-                }
-                DebugSnapshotCommands::Diff { hash } => {
-                    let diffs = Snapshot::diff(&cwd, &hash)?;
-                    println!("{}", serde_json::to_string_pretty(&diffs)?);
-                }
-            }
         }
         DebugCommands::File { action } => match action {
             DebugFileCommands::Search { query } => {
@@ -8265,7 +8217,6 @@ mod tests {
             messages: Vec::new(),
             summary: None,
             share: None,
-            revert: None,
             permission: None,
             usage: None,
             status: Default::default(),
@@ -8479,7 +8430,6 @@ mod tests {
             messages: Vec::new(),
             summary: None,
             share: None,
-            revert: None,
             permission: None,
             usage: Some(zero_usage),
             status: SessionStatus::default(),

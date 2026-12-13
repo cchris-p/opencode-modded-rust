@@ -26,8 +26,6 @@ pub struct SessionInfo {
     pub title: String,
     pub version: String,
     pub time: SessionTimeInfo,
-    #[serde(default)]
-    pub revert: Option<SessionRevertInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,17 +34,6 @@ pub struct SessionTimeInfo {
     pub updated: i64,
     pub compacting: Option<i64>,
     pub archived: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionRevertInfo {
-    pub message_id: String,
-    #[serde(default)]
-    pub part_id: Option<String>,
-    #[serde(default)]
-    pub snapshot: Option<String>,
-    #[serde(default)]
-    pub diff: Option<String>,
 }
 
 /// Explicit fork boundary, mirroring vanilla's `{type:"through"}` and
@@ -414,16 +401,6 @@ pub struct CompactResponse {
     pub compacted: bool,
     #[serde(default)]
     pub summary: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RevertRequest {
-    pub message_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RevertResponse {
-    pub success: bool,
 }
 
 pub struct ApiClient {
@@ -1191,29 +1168,6 @@ impl ApiClient {
             );
         }
         Ok(response.json::<CompactResponse>()?)
-    }
-
-    pub fn revert_session(
-        &self,
-        session_id: &str,
-        message_id: &str,
-    ) -> anyhow::Result<RevertResponse> {
-        let url = format!("{}/session/{}/revert", self.base_url, session_id);
-        let request = RevertRequest {
-            message_id: message_id.to_string(),
-        };
-        let response = self.client.post(&url).json(&request).send()?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let text = response.text().unwrap_or_default();
-            anyhow::bail!(
-                "Failed to revert session `{}`: {} - {}",
-                session_id,
-                status,
-                text
-            );
-        }
-        Ok(response.json::<RevertResponse>()?)
     }
 
     /// Explicit fork boundary, mirroring vanilla's `{type:"through"}` and

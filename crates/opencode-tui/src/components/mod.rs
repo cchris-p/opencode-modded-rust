@@ -13,7 +13,6 @@ mod message_palette;
 mod permission;
 mod prompt;
 mod question;
-mod revert_card;
 pub mod semantic_highlight;
 mod session;
 mod session_message;

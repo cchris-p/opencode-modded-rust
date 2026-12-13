@@ -29,7 +29,6 @@ struct SessionRow {
     summary_deletions: Option<i64>,
     summary_files: Option<i64>,
     summary_diffs: Option<String>,
-    revert: Option<String>,
     permission: Option<String>,
     usage_input_tokens: Option<i64>,
     usage_output_tokens: Option<i64>,
@@ -83,7 +82,6 @@ impl SessionRow {
             messages: vec![],
             summary,
             share: self.share_url.map(|url| SessionShare { url }),
-            revert: self.revert.and_then(|r| serde_json::from_str(&r).ok()),
             permission: self.permission.and_then(|p| serde_json::from_str(&p).ok()),
             usage: if self.usage_input_tokens.is_some() {
                 Some(SessionUsage {
@@ -162,11 +160,6 @@ impl SessionRepository {
             .as_ref()
             .and_then(|s| serde_json::to_string(&s.diffs).ok());
 
-        let revert_json = session
-            .revert
-            .as_ref()
-            .and_then(|r| serde_json::to_string(r).ok());
-
         let permission_json = session
             .permission
             .as_ref()
@@ -181,11 +174,11 @@ impl SessionRepository {
             INSERT INTO sessions (
                 id, project_id, parent_id, slug, directory, workspace_identity, title, version, share_url,
                 summary_additions, summary_deletions, summary_files, summary_diffs,
-                revert, permission,
+                permission,
                 usage_input_tokens, usage_output_tokens, usage_reasoning_tokens,
                 usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
                 status, created_at, updated_at, time_compacting, time_archived
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(&session.id)
@@ -219,7 +212,6 @@ impl SessionRepository {
                 .unwrap_or(0),
         )
         .bind(summary_diffs)
-        .bind(revert_json)
         .bind(permission_json)
         .bind(usage.map(|u| u.input_tokens as i64).unwrap_or(0))
         .bind(usage.map(|u| u.output_tokens as i64).unwrap_or(0))
@@ -246,7 +238,7 @@ impl SessionRepository {
             r#"SELECT 
                 id, project_id, parent_id, slug, directory, workspace_identity, title, version, share_url,
                 summary_additions, summary_deletions, summary_files, summary_diffs,
-                revert, permission,
+                permission,
                 usage_input_tokens, usage_output_tokens, usage_reasoning_tokens,
                 usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
                 status, created_at, updated_at, time_compacting, time_archived
@@ -276,7 +268,7 @@ impl SessionRepository {
                 r#"SELECT 
                         id, project_id, parent_id, slug, directory, workspace_identity, title, version, share_url,
                         summary_additions, summary_deletions, summary_files, summary_diffs,
-                        revert, permission,
+                        permission,
                         usage_input_tokens, usage_output_tokens, usage_reasoning_tokens,
                         usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
                         status, created_at, updated_at, time_compacting, time_archived
@@ -292,7 +284,7 @@ impl SessionRepository {
                 r#"SELECT 
                         id, project_id, parent_id, slug, directory, workspace_identity, title, version, share_url,
                         summary_additions, summary_deletions, summary_files, summary_diffs,
-                        revert, permission,
+                        permission,
                         usage_input_tokens, usage_output_tokens, usage_reasoning_tokens,
                         usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
                         status, created_at, updated_at, time_compacting, time_archived
@@ -321,11 +313,6 @@ impl SessionRepository {
             .as_ref()
             .and_then(|s| serde_json::to_string(&s.diffs).ok());
 
-        let revert_json = session
-            .revert
-            .as_ref()
-            .and_then(|r| serde_json::to_string(r).ok());
-
         let permission_json = session
             .permission
             .as_ref()
@@ -340,7 +327,7 @@ impl SessionRepository {
             UPDATE sessions SET
                 workspace_identity = ?, title = ?, version = ?, share_url = ?,
                 summary_additions = ?, summary_deletions = ?, summary_files = ?, summary_diffs = ?,
-                revert = ?, permission = ?,
+                permission = ?,
                 usage_input_tokens = ?, usage_output_tokens = ?, usage_reasoning_tokens = ?,
                 usage_cache_write_tokens = ?, usage_cache_read_tokens = ?, usage_total_cost = ?,
                 status = ?, updated_at = ?, time_compacting = ?, time_archived = ?
@@ -373,7 +360,6 @@ impl SessionRepository {
                 .unwrap_or(0),
         )
         .bind(summary_diffs)
-        .bind(revert_json)
         .bind(permission_json)
         .bind(usage.map(|u| u.input_tokens as i64).unwrap_or(0))
         .bind(usage.map(|u| u.output_tokens as i64).unwrap_or(0))
@@ -410,7 +396,7 @@ impl SessionRepository {
             r#"SELECT 
                 id, project_id, parent_id, slug, directory, workspace_identity, title, version, share_url,
                 summary_additions, summary_deletions, summary_files, summary_diffs,
-                revert, permission,
+                permission,
                 usage_input_tokens, usage_output_tokens, usage_reasoning_tokens,
                 usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
                 status, created_at, updated_at, time_compacting, time_archived
@@ -1422,7 +1408,6 @@ mod tests {
             messages: vec![],
             summary: None,
             share: None,
-            revert: None,
             permission: None,
             usage: None,
             status: SessionStatus::Active,

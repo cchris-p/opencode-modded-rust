@@ -249,8 +249,6 @@ impl Prompt {
                 "/actions".to_string(),
                 "/compact".to_string(),
                 "/timeline".to_string(),
-                "/undo".to_string(),
-                "/redo".to_string(),
                 "/copy".to_string(),
                 "/themes".to_string(),
                 "/timestamps".to_string(),
