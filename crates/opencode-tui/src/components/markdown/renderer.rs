@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::{
     layout::Rect,
@@ -15,6 +17,10 @@ pub struct MarkdownRenderer {
     theme: Theme,
     code_theme: CodeTheme,
     concealed: bool,
+    /// Code block indices that stay expanded even while rendering concealed.
+    /// Used for reasoning/thinking bodies where each fenced block is an
+    /// independently collapsible snippet.
+    concealed_expanded: HashSet<usize>,
 }
 
 /// Rendered markdown plus the raw source lines of every fenced/indented code
@@ -23,6 +29,25 @@ pub struct MarkdownRenderer {
 pub struct RenderedMarkdown {
     pub lines: Vec<Line<'static>>,
     pub code_blocks: Vec<Vec<String>>,
+    /// Code block toggle regions, in document order. Populated for concealed
+    /// renders so the caller can register click hits; empty otherwise.
+    pub code_block_hits: Vec<RenderCodeBlockHit>,
+}
+
+/// Where a code block's toggle sits in the rendered lines, plus the full block
+/// extent when expanded.
+#[derive(Clone, Copy, Debug)]
+pub struct RenderCodeBlockHit {
+    pub block_index: usize,
+    pub expanded: bool,
+    /// First and last rendered rows that toggle this block (the summary line,
+    /// or the expanded header line).
+    pub toggle_start: usize,
+    pub toggle_end: usize,
+    /// Inclusive rendered row range of the whole block (label through footer
+    /// when expanded; the single summary row when collapsed).
+    pub block_start: usize,
+    pub block_end: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -136,11 +161,17 @@ impl MarkdownRenderer {
             theme,
             code_theme,
             concealed: false,
+            concealed_expanded: HashSet::new(),
         }
     }
 
     pub fn with_concealed(mut self, concealed: bool) -> Self {
         self.concealed = concealed;
+        self
+    }
+
+    pub fn with_concealed_expanded(mut self, expanded: HashSet<usize>) -> Self {
+        self.concealed_expanded = expanded;
         self
     }
 
@@ -166,6 +197,8 @@ impl MarkdownRenderer {
 
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut code_blocks: Vec<Vec<String>> = Vec::new();
+        let mut code_block_hits: Vec<RenderCodeBlockHit> = Vec::new();
+        let mut code_block_index = 0usize;
         let mut current: Vec<Span<'static>> = Vec::new();
         let mut styles = vec![Style::default().fg(self.theme.text)];
         let mut list_stack: Vec<ListState> = Vec::new();
@@ -184,7 +217,14 @@ impl MarkdownRenderer {
                     Event::End(TagEnd::CodeBlock) => {
                         if let Some((language, content)) = code_block.take() {
                             code_blocks.push(code_source_lines(&content));
-                            self.render_code_block(language, &content, &mut lines);
+                            self.render_code_block(
+                                language,
+                                &content,
+                                &mut lines,
+                                code_block_index,
+                                &mut code_block_hits,
+                            );
+                            code_block_index += 1;
                         }
                         push_blank_line(&mut lines);
                     }
@@ -468,7 +508,11 @@ impl MarkdownRenderer {
         while lines.last().is_some_and(line_is_blank) {
             lines.pop();
         }
-        RenderedMarkdown { lines, code_blocks }
+        RenderedMarkdown {
+            lines,
+            code_blocks,
+            code_block_hits,
+        }
     }
 
     fn render_code_block(
@@ -476,19 +520,66 @@ impl MarkdownRenderer {
         language: Option<String>,
         code: &str,
         lines: &mut Vec<Line<'static>>,
+        block_index: usize,
+        hits: &mut Vec<RenderCodeBlockHit>,
     ) {
+        let lang_label = language.as_deref().unwrap_or("code");
+
         if self.concealed {
-            lines.push(Line::from(vec![
-                Span::styled("▶ ", Style::default().fg(self.theme.primary)),
-                Span::styled(
-                    format!(
-                        "[{} - {} lines]",
-                        language.as_deref().unwrap_or("code"),
-                        code.lines().count()
+            if !self.concealed_expanded.contains(&block_index) {
+                let at = lines.len();
+                lines.push(Line::from(vec![
+                    Span::styled("▶ ", Style::default().fg(self.theme.primary)),
+                    Span::styled(
+                        format!("[{} - {} lines]", lang_label, code.lines().count()),
+                        Style::default().fg(self.theme.text_muted),
                     ),
+                ]));
+                hits.push(RenderCodeBlockHit {
+                    block_index,
+                    expanded: false,
+                    toggle_start: at,
+                    toggle_end: at,
+                    block_start: at,
+                    block_end: at,
+                });
+                return;
+            }
+
+            let block_start = lines.len();
+            lines.push(Line::from(vec![
+                Span::styled("▾ ", Style::default().fg(self.theme.primary)),
+                Span::styled(
+                    format!(" {} ", lang_label),
                     Style::default().fg(self.theme.text_muted),
                 ),
+                Span::styled(
+                    "─".repeat(20),
+                    Style::default().fg(self.theme.markdown_horizontal_rule),
+                ),
             ]));
+            let code_block = CodeBlock::new(language.clone(), code.to_string());
+            for code_spans in code_block.to_lines(&self.code_theme) {
+                let mut line_spans = vec![Span::styled(
+                    "│ ",
+                    Style::default().fg(self.theme.markdown_horizontal_rule),
+                )];
+                line_spans.extend(code_spans);
+                lines.push(Line::from(line_spans));
+            }
+            lines.push(Line::from(Span::styled(
+                "╰───",
+                Style::default().fg(self.theme.markdown_horizontal_rule),
+            )));
+            let block_end = lines.len() - 1;
+            hits.push(RenderCodeBlockHit {
+                block_index,
+                expanded: true,
+                toggle_start: block_start,
+                toggle_end: block_start,
+                block_start,
+                block_end,
+            });
             return;
         }
 
@@ -500,7 +591,7 @@ impl MarkdownRenderer {
                 Style::default().fg(self.theme.markdown_horizontal_rule),
             ),
             Span::styled(
-                format!(" {} ", language.as_deref().unwrap_or("code")),
+                format!(" {} ", lang_label),
                 Style::default().fg(self.theme.text_muted),
             ),
             Span::styled(

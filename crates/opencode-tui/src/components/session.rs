@@ -38,6 +38,13 @@ struct ThinkingToggleHit {
     reasoning_id: String,
 }
 
+/// Click target for a concealed code block nested inside a reasoning body.
+struct ThinkingCodeToggleHit {
+    start_line: usize,
+    end_line: usize,
+    code_id: String,
+}
+
 struct ToolToggleHit {
     line_index: usize,
     tool_id: String,
@@ -59,6 +66,7 @@ struct RenderedBody {
     lines: Vec<Line<'static>>,
     copy_rows: Vec<CopyRow>,
     thinking_hits: Vec<ThinkingToggleHit>,
+    thinking_code_hits: Vec<ThinkingCodeToggleHit>,
     tool_hits: Vec<ToolToggleHit>,
 }
 
@@ -80,6 +88,7 @@ struct MessageRenderCtx<'a> {
     show_terminal_output: bool,
     semantic_hl: bool,
     collapsed_reasoning: &'a HashSet<String>,
+    expanded_reasoning_code: &'a HashSet<String>,
     expanded_tool_calls: &'a HashSet<String>,
     keybind: &'a crate::context::KeybindRegistry,
     include_background_subagents: bool,
@@ -98,7 +107,9 @@ pub struct SessionView {
     measured_line_count: usize,
     messages_viewport_height: usize,
     collapsed_reasoning: HashSet<String>,
+    expanded_reasoning_code: HashSet<String>,
     thinking_toggle_hits: Vec<ThinkingToggleHit>,
+    thinking_code_toggle_hits: Vec<ThinkingCodeToggleHit>,
     expanded_tool_calls: HashSet<String>,
     tool_toggle_hits: Vec<ToolToggleHit>,
     last_messages_area: Option<Rect>,
@@ -131,7 +142,9 @@ impl SessionView {
             measured_line_count: 0,
             messages_viewport_height: 0,
             collapsed_reasoning: HashSet::new(),
+            expanded_reasoning_code: HashSet::new(),
             thinking_toggle_hits: Vec::new(),
+            thinking_code_toggle_hits: Vec::new(),
             expanded_tool_calls: HashSet::new(),
             tool_toggle_hits: Vec::new(),
             last_messages_area: None,
@@ -738,8 +751,12 @@ impl SessionView {
         last_assistant_idx.hash(&mut globals_hasher);
         pending_assistant_idx.hash(&mut globals_hasher);
         revert_info.is_some().hash(&mut globals_hasher);
-        toggle_state_hash(&self.collapsed_reasoning, &self.expanded_tool_calls)
-            .hash(&mut globals_hasher);
+        toggle_state_hash(
+            &self.collapsed_reasoning,
+            &self.expanded_tool_calls,
+            &self.expanded_reasoning_code,
+        )
+        .hash(&mut globals_hasher);
         keybind
             .leader_chord("session_child_first")
             .hash(&mut globals_hasher);
@@ -762,6 +779,7 @@ impl SessionView {
             show_terminal_output,
             semantic_hl,
             collapsed_reasoning: &self.collapsed_reasoning,
+            expanded_reasoning_code: &self.expanded_reasoning_code,
             expanded_tool_calls: &self.expanded_tool_calls,
             keybind: &keybind,
             include_background_subagents,
@@ -862,6 +880,7 @@ impl SessionView {
         let mut copy_rows: Vec<CopyRow> = Vec::new();
         let mut line_to_message: Vec<Option<String>> = Vec::new();
         let mut thinking_hits: Vec<ThinkingToggleHit> = Vec::new();
+        let mut thinking_code_hits: Vec<ThinkingCodeToggleHit> = Vec::new();
         let mut tool_hits: Vec<ToolToggleHit> = Vec::new();
         let mut window_start_line = 0usize;
         let mut started = false;
@@ -925,6 +944,13 @@ impl SessionView {
                         reasoning_id: hit.reasoning_id.clone(),
                     });
                 }
+                for hit in &body.thinking_code_hits {
+                    thinking_code_hits.push(ThinkingCodeToggleHit {
+                        start_line: base + hit.start_line,
+                        end_line: base + hit.end_line,
+                        code_id: hit.code_id.clone(),
+                    });
+                }
                 for hit in &body.tool_hits {
                     tool_hits.push(ToolToggleHit {
                         line_index: base + hit.line_index,
@@ -952,6 +978,7 @@ impl SessionView {
 
         self.line_to_message = line_to_message;
         self.thinking_toggle_hits = thinking_hits;
+        self.thinking_code_toggle_hits = thinking_code_hits;
         self.tool_toggle_hits = tool_hits;
         self.copy_rows.clear();
         if !started {
@@ -1021,6 +1048,19 @@ impl SessionView {
         {
             if !self.expanded_tool_calls.insert(tool_id.clone()) {
                 self.expanded_tool_calls.remove(&tool_id);
+            }
+            self.pending_message_click = None;
+            return true;
+        }
+
+        if let Some(code_id) = self
+            .thinking_code_toggle_hits
+            .iter()
+            .find(|hit| hit.start_line <= line_index && line_index <= hit.end_line)
+            .map(|hit| hit.code_id.clone())
+        {
+            if !self.expanded_reasoning_code.insert(code_id.clone()) {
+                self.expanded_reasoning_code.remove(&code_id);
             }
             self.pending_message_click = None;
             return true;
@@ -1446,7 +1486,11 @@ fn message_sig(ctx: &MessageRenderCtx, msg: &Message, idx: usize, globals_hash: 
 }
 
 /// Order-independent hash of the collapse/expand toggle sets.
-fn toggle_state_hash(collapsed: &HashSet<String>, expanded: &HashSet<String>) -> u64 {
+fn toggle_state_hash(
+    collapsed: &HashSet<String>,
+    expanded: &HashSet<String>,
+    expanded_code: &HashSet<String>,
+) -> u64 {
     let mut acc: u64 =
         (collapsed.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (expanded.len() as u64);
     for id in collapsed {
@@ -1458,6 +1502,11 @@ fn toggle_state_hash(collapsed: &HashSet<String>, expanded: &HashSet<String>) ->
         let mut h = DefaultHasher::new();
         id.hash(&mut h);
         acc ^= h.finish();
+    }
+    for id in expanded_code {
+        let mut h = DefaultHasher::new();
+        id.hash(&mut h);
+        acc ^= h.finish().wrapping_mul(31);
     }
     acc
 }
@@ -1632,9 +1681,21 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                                 }
                                 let reasoning_id = format!("{}:{part_idx}", msg.id);
                                 let collapsed = ctx.collapsed_reasoning.contains(&reasoning_id);
+                                let code_id_prefix = format!("{}:{part_idx}:code:", msg.id);
+                                let expanded_code_blocks: HashSet<usize> = ctx
+                                    .expanded_reasoning_code
+                                    .iter()
+                                    .filter_map(|id| {
+                                        id.strip_prefix(&code_id_prefix)
+                                            .and_then(|suffix| suffix.parse::<usize>().ok())
+                                    })
+                                    .collect();
                                 let start_line = lines.len();
                                 let rendered = super::session_text::render_reasoning_part(
-                                    text, ctx.theme, collapsed,
+                                    text,
+                                    ctx.theme,
+                                    collapsed,
+                                    &expanded_code_blocks,
                                 );
                                 if !rendered.lines.is_empty() {
                                     let collapsible = rendered.collapsible;
@@ -1660,6 +1721,33 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                                             })
                                             .unwrap_or(0)
                                     };
+                                    // Map reasoning-body line indices to painted rows before
+                                    // the lines are consumed. `paint_block_lines` prepends one
+                                    // padding row and wraps every logical line.
+                                    let mut painted_offsets =
+                                        Vec::with_capacity(rendered.lines.len());
+                                    let mut painted_cursor = 0usize;
+                                    for line in &rendered.lines {
+                                        painted_offsets.push(painted_cursor);
+                                        painted_cursor +=
+                                            painted_line_height(line, ctx.content_width);
+                                    }
+                                    let code_hit_rows: Vec<ThinkingCodeToggleHit> = rendered
+                                        .code_hits
+                                        .iter()
+                                        .map(|hit| ThinkingCodeToggleHit {
+                                            start_line: start_line
+                                                + 1
+                                                + painted_offsets[hit.start_line],
+                                            end_line: start_line
+                                                + 1
+                                                + painted_offsets[hit.end_line],
+                                            code_id: format!(
+                                                "{}:{}:code:{}",
+                                                msg.id, part_idx, hit.block_index
+                                            ),
+                                        })
+                                        .collect();
                                     let painted = paint_block_lines(
                                         rendered.lines,
                                         message_thinking_bg,
@@ -1672,6 +1760,7 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                                         &msg.id,
                                         painted,
                                     );
+                                    out.thinking_code_hits.extend(code_hit_rows);
                                     if collapsible {
                                         let header_start = start_line + 1;
                                         let header_end =
@@ -3967,6 +4056,87 @@ mod tests {
             row_containing(&terminal, "[click to collapse]").len(),
             1,
             "block must expand again after clicking the header"
+        );
+    }
+
+    #[test]
+    fn clicking_a_concealed_reasoning_code_block_expands_it_in_place() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        *context.show_thinking.write() = true;
+        let session_id = "test-session".to_string();
+        context.session.write().set_messages(
+            &session_id,
+            vec![reasoning_message(
+                "m1",
+                "before\n```rust\nfn main() {}\n```\nafter",
+            )],
+        );
+
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id.clone());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+
+        fn draw(terminal: &mut Terminal<TestBackend>, session: &mut SessionView, prompt: &Prompt) {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), prompt);
+                })
+                .expect("draw");
+        }
+
+        draw(&mut terminal, &mut session, &prompt);
+        draw(&mut terminal, &mut session, &prompt);
+
+        assert_eq!(
+            row_containing(&terminal, "▶ [rust - 1 lines]").len(),
+            1,
+            "collapsed inner code block should show its summary"
+        );
+        assert!(
+            row_containing(&terminal, "fn main").is_empty(),
+            "code must stay hidden until expanded"
+        );
+
+        let summary_row =
+            u16::try_from(row_containing(&terminal, "▶ [rust - 1 lines]")[0]).expect("fits u16");
+        let area = session.last_messages_area.expect("messages area");
+        assert!(
+            session.handle_click(area.x + 1, summary_row),
+            "clicking the concealed code summary must register as a toggle"
+        );
+
+        draw(&mut terminal, &mut session, &prompt);
+        assert!(
+            !row_containing(&terminal, "fn main").is_empty(),
+            "expanded inner code block must render its source"
+        );
+        assert!(
+            row_containing(&terminal, "▶ [rust - 1 lines]").is_empty(),
+            "summary is replaced by the expanded block"
+        );
+        assert_eq!(
+            row_containing(&terminal, "[click to collapse]").len(),
+            1,
+            "the enclosing thinking block must remain expanded"
+        );
+
+        let label_row = u16::try_from(row_containing(&terminal, "▾")[0]).expect("fits u16");
+        assert!(
+            session.handle_click(area.x + 1, label_row),
+            "clicking the expanded label must collapse the inner block"
+        );
+        draw(&mut terminal, &mut session, &prompt);
+        assert_eq!(
+            row_containing(&terminal, "▶ [rust - 1 lines]").len(),
+            1,
+            "inner block collapses back to its summary"
+        );
+        assert!(
+            row_containing(&terminal, "fn main").is_empty(),
+            "collapsed inner block hides its source again"
         );
     }
 
