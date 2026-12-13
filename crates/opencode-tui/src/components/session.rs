@@ -4687,15 +4687,6 @@ mod tests {
             &session_id,
             vec![message("m1", MessageRole::User, "hello", true)],
         );
-        context.session.write().revert.insert(
-            session_id.clone(),
-            RevertInfo {
-                message_id: "m1".to_string(),
-                part_id: None,
-                snapshot: None,
-                diff: None,
-            },
-        );
 
         let prompt = Prompt::new(context.clone());
         let mut session = SessionView::new(context.clone(), session_id.clone());
@@ -4709,12 +4700,30 @@ mod tests {
         }
         draw(&mut terminal, &mut session, &prompt);
         draw(&mut terminal, &mut session, &prompt);
+        let no_revert_lines = session.rendered_line_count;
+
+        // A marker-only revert (no snapshot/diff) must contribute no card.
+        context.session.write().revert.insert(
+            session_id.clone(),
+            RevertInfo {
+                message_id: "m1".to_string(),
+                part_id: None,
+                snapshot: None,
+                diff: None,
+            },
+        );
+        draw(&mut terminal, &mut session, &prompt);
+        draw(&mut terminal, &mut session, &prompt);
+        assert_eq!(
+            session.rendered_line_count, no_revert_lines,
+            "a marker-only revert must not add a card"
+        );
         assert!(
             row_containing(&terminal, "Revert").is_empty(),
             "a marker-only revert must not paint a misleading card"
         );
 
-        // Positive control: a revert marker that carries a diff still renders.
+        // A revert marker that actually carries a diff still contributes a card.
         context.session.write().revert.insert(
             session_id.clone(),
             RevertInfo {
@@ -4727,7 +4736,7 @@ mod tests {
         draw(&mut terminal, &mut session, &prompt);
         draw(&mut terminal, &mut session, &prompt);
         assert!(
-            !row_containing(&terminal, "Revert").is_empty(),
+            session.rendered_line_count > no_revert_lines,
             "a diff-bearing revert must still render its card"
         );
     }
