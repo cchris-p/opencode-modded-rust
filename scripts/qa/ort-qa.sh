@@ -40,6 +40,10 @@ ORT self-QA checks:
   tui-thinking-hidden  Reasoning is hidden on a fresh launch; `/thinking`
                    reveals it and persists the override. Regression net for
                    FEAT-089.
+  tui-mouse        Real TUI mouse flow on a scrolled session: click a message ->
+                   Message Actions -> Fork -> entry -> a new (fork #N) session
+                   becomes active with the source retained. Regression net for
+                   BUG-106 / BUG-107 / FEAT-095.
 EOF
 }
 
@@ -53,6 +57,7 @@ run() {
     tui-permission-pause) exec "$HERE/ort-qa-tui-pause.sh" permission "${@:2}" ;;
     tui-settings-back)    exec "$HERE/ort-qa-tui-settings-back.sh" "${@:2}" ;;
     tui-thinking-hidden)  exec "$HERE/ort-qa-tui-thinking.sh" "${@:2}" ;;
+    tui-mouse)            exec "$HERE/ort-qa-tui-mouse.sh" "${@:2}" ;;
     *)
       echo "unknown check: $1" >&2
       list_checks >&2
@@ -73,6 +78,7 @@ case "${1:-}" in
     "$HERE/ort-qa-tui-pause.sh" permission
     "$HERE/ort-qa-tui-settings-back.sh"
     "$HERE/ort-qa-tui-thinking.sh"
+    "$HERE/ort-qa-tui-mouse.sh"
     echo "ort-qa: ALL CHECKS PASSED"
     ;;
   *) run "$@" ;;

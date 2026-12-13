@@ -1615,6 +1615,41 @@ impl App {
                 Ok(true)
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                let area = self.terminal.size()?;
+                let col = mouse_event.column;
+                let row = mouse_event.row;
+
+                // Message Actions and Fork are mouse-operable: a click on a row
+                // selects and fires it, a click inside the frame is swallowed,
+                // and only a backdrop click closes the dialog.
+                if self.message_actions_dialog.is_open() {
+                    if let Some(index) = self.message_actions_dialog.row_at(area, col, row) {
+                        let enabled = self.message_actions_dialog.select_row(index);
+                        if enabled {
+                            self.confirm_selected_message_action();
+                        }
+                        self.event_caused_change = true;
+                        return Ok(true);
+                    }
+                    if self.message_actions_dialog.contains(area, col, row) {
+                        self.event_caused_change = false;
+                        return Ok(true);
+                    }
+                }
+
+                if self.fork_dialog.is_open() {
+                    if let Some(index) = self.fork_dialog.row_at(area, col, row) {
+                        self.fork_dialog.select_row(index);
+                        self.confirm_selected_fork();
+                        self.event_caused_change = true;
+                        return Ok(true);
+                    }
+                    if self.fork_dialog.contains(area, col, row) {
+                        self.event_caused_change = false;
+                        return Ok(true);
+                    }
+                }
+
                 self.event_caused_change = self.close_top_dialog();
                 Ok(true)
             }
@@ -2263,23 +2298,7 @@ impl App {
                 KeyCode::Esc => self.message_actions_dialog.close(),
                 KeyCode::Up => self.message_actions_dialog.move_up(),
                 KeyCode::Down => self.message_actions_dialog.move_down(),
-                KeyCode::Enter => {
-                    let action = self.message_actions_dialog.selected_action();
-                    let session_id = self
-                        .message_actions_dialog
-                        .session_id()
-                        .map(|s| s.to_string());
-                    let message_id = self
-                        .message_actions_dialog
-                        .message_id()
-                        .map(|s| s.to_string());
-                    self.message_actions_dialog.close();
-                    if let (Some(action), Some(session_id), Some(message_id)) =
-                        (action, session_id, message_id)
-                    {
-                        self.run_message_action(action, session_id, message_id);
-                    }
-                }
+                KeyCode::Enter => self.confirm_selected_message_action(),
                 _ => {}
             }
             return Ok(true);
@@ -2290,14 +2309,7 @@ impl App {
                 KeyCode::Esc => self.fork_dialog.close(),
                 KeyCode::Up => self.fork_dialog.move_up(),
                 KeyCode::Down => self.fork_dialog.move_down(),
-                KeyCode::Enter => {
-                    let session_id = self.fork_dialog.session_id().map(|s| s.to_string());
-                    let boundary = self.fork_dialog.selected_boundary();
-                    self.fork_dialog.close();
-                    if let (Some(sid), Some(boundary)) = (session_id, boundary) {
-                        self.perform_fork(&sid, boundary);
-                    }
-                }
+                KeyCode::Enter => self.confirm_selected_fork(),
                 _ => {}
             }
             return Ok(true);
@@ -3390,6 +3402,37 @@ impl App {
             MessageAction::Revert => self.handle_revert_message(&session_id, &message_id),
             MessageAction::Copy => self.handle_copy_message(&session_id, &message_id),
             MessageAction::Fork => self.open_fork_dialog(Some(&message_id)),
+        }
+    }
+
+    /// Confirm the focused Message Actions row. Closes the dialog and runs the
+    /// action when the row is enabled; a disabled row simply closes (keyboard
+    /// Enter parity). Shared by the Enter key and mouse row clicks.
+    fn confirm_selected_message_action(&mut self) {
+        let action = self.message_actions_dialog.selected_action();
+        let session_id = self
+            .message_actions_dialog
+            .session_id()
+            .map(|s| s.to_string());
+        let message_id = self
+            .message_actions_dialog
+            .message_id()
+            .map(|s| s.to_string());
+        self.message_actions_dialog.close();
+        if let (Some(action), Some(session_id), Some(message_id)) = (action, session_id, message_id)
+        {
+            self.run_message_action(action, session_id, message_id);
+        }
+    }
+
+    /// Confirm the selected fork entry. Shared by the Enter key and mouse row
+    /// clicks.
+    fn confirm_selected_fork(&mut self) {
+        let session_id = self.fork_dialog.session_id().map(|s| s.to_string());
+        let boundary = self.fork_dialog.selected_boundary();
+        self.fork_dialog.close();
+        if let (Some(sid), Some(boundary)) = (session_id, boundary) {
+            self.perform_fork(&sid, boundary);
         }
     }
 

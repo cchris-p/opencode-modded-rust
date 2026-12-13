@@ -123,6 +123,10 @@ pub struct SessionView {
     /// Most recently clicked or jumped-to message, used by the keyboard action
     /// path (`/actions`) when it needs a focused message.
     focused_message: Option<String>,
+    /// Absolute transcript line at which the current `line_to_message` Vec
+    /// begins. `line_to_message` is window-relative, so a click that resolves an
+    /// absolute line must subtract this before indexing.
+    window_start_line: usize,
     line_to_message: Vec<Option<String>>,
     copy_rows: HashMap<usize, CopyRow>,
     layout_cache: HashMap<String, CachedMessageLayout>,
@@ -151,6 +155,7 @@ impl SessionView {
             follow_suspended: false,
             pending_message_click: None,
             focused_message: None,
+            window_start_line: 0,
             line_to_message: Vec::new(),
             copy_rows: HashMap::new(),
             layout_cache: HashMap::new(),
@@ -984,6 +989,7 @@ impl SessionView {
         if !started {
             window_start_line = self.scroll_offset;
         }
+        self.window_start_line = window_start_line;
         for (idx, row) in copy_rows.into_iter().enumerate() {
             self.copy_rows.insert(window_start_line + idx, row);
         }
@@ -1084,9 +1090,13 @@ impl SessionView {
         // A plain transcript click lands on a message: remember it so the app
         // can open Message Actions on mouse-up when this was not a drag
         // selection. Non-message rows (spacing, footer chrome) clear the target.
-        let message_id = self
-            .line_to_message
-            .get(line_index)
+        //
+        // `line_index` is absolute, but `line_to_message` is built relative to
+        // the render window, so translate into window coordinates first (the
+        // same way `copy_rows` and the tool/thinking hit maps are indexed).
+        let message_id = line_index
+            .checked_sub(self.window_start_line)
+            .and_then(|relative| self.line_to_message.get(relative))
             .and_then(|id| id.clone());
         self.focused_message = message_id.clone();
         self.pending_message_click = message_id;
@@ -4365,6 +4375,87 @@ mod tests {
         assert_eq!(session.take_pending_message_click().as_deref(), Some("m1"));
         assert_eq!(session.focused_message(), Some("m1"));
         assert_eq!(session.take_pending_message_click(), None);
+    }
+
+    #[test]
+    fn scrolled_click_maps_to_the_correct_message() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        let session_id = "scrolled-click-session".to_string();
+        let messages: Vec<Message> = (0..200)
+            .map(|i| {
+                let role = if i % 2 == 0 {
+                    MessageRole::User
+                } else {
+                    MessageRole::Assistant
+                };
+                message(&format!("m{i}"), role, &format!("unique-body-{i:04}"), true)
+            })
+            .collect();
+        context.session.write().set_messages(&session_id, messages);
+
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id.clone());
+        let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
+        for _ in 0..2 {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), &prompt);
+                })
+                .expect("draw");
+        }
+        session.scroll_to_bottom();
+        terminal
+            .draw(|frame| {
+                session.render(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+
+        let area = session.messages_area().expect("messages area");
+        assert!(
+            session.scroll_offset() > 0,
+            "the session must be scrolled so the window offset is non-zero"
+        );
+
+        // Find a message that is actually visible in the scrolled window and
+        // click the row its text occupies. The resolved target must be that
+        // message (regression: BUG-106 indexed the window-relative map with an
+        // absolute line and returned None or the wrong message).
+        let mut target = None;
+        for i in (0..200).rev() {
+            let token = format!("unique-body-{i:04}");
+            if let Some(&row) = row_containing(&terminal, &token).first() {
+                target = Some((row as u16, format!("m{i}")));
+                break;
+            }
+        }
+        let (row, expected) = target.expect("a visible message row in the scrolled window");
+        assert!(row >= area.y && row < area.y + area.height);
+        assert!(
+            !session.handle_click(area.x + 1, row),
+            "a plain message click is not a toggle"
+        );
+        assert_eq!(
+            session.take_pending_message_click(),
+            Some(expected),
+            "a click on a scrolled message must target that exact message"
+        );
+
+        // The first and last visible rows must map consistently too (they may
+        // be spacing rows with no message, which is fine as long as both sides
+        // agree on the absolute -> window translation).
+        for row in [area.y, area.y + area.height - 1] {
+            let line = session.scroll_offset() + usize::from(row - area.y);
+            let expected = session
+                .line_to_message
+                .get(line.saturating_sub(session.window_start_line))
+                .cloned()
+                .flatten();
+            assert!(!session.handle_click(area.x + 1, row));
+            assert_eq!(session.take_pending_message_click(), expected);
+        }
     }
 
     #[test]
