@@ -7,45 +7,49 @@ The last delivered streams were **H-030 (Message Actions / Fork parity)** and **
 handoff is archived (commit `8bfc44a`). H-028's BUG-095/096/FUTURE-PROOFING-019 were
 re-verified by the agent on the current build (`ort-qa.sh all` — ALL CHECKS PASSED),
 promoted to `done`, and its handoff archived (commit `a29cee6`). The `doing` lane is
-empty. The `qa` lane is still deep (107+ cards at `status: qa`), so verification has
-outrun implementation. The decision-layer program is hard-gated on the owner
-(`SCOPE-020` -> `DECISION-019`), so it is not startable now.
+empty. The `qa` lane is still deep (107+ cards at `status: qa`). The decision-layer
+program is hard-gated on the owner (`SCOPE-020` -> `DECISION-019`).
 
 ## Needs Human Intervention
 
 - **SCOPE-020** (todo): `attention: "Owner-only gate: live ScopeMux usage + explicit owner QA sign-off; also blocks all DECISION-* implementation until passed"` — paused, do not auto-resume.
 - **DECISION-019** (todo): `attention: "Owner-only confirmation gate; blocked by SCOPE-020; blocks all DECISION-* implementation"` — paused.
-- **FEAT-082** (hold): parked 2026-12-10; §2/§3 need a refinement pass reviewing OpenCode session data before any work. Do not start §2.
-- **H-025** (handoff, `needs_human`): owner-only ScopeMux live-usage + QA sign-off, then DECISION-019 — blocked, not ordinary next work.
+- **FEAT-082** (hold): parked 2026-12-10; §2/§3 need a refinement pass. Do not start §2.
+- **H-025** (handoff, `needs_human`): owner-only ScopeMux gate — blocked.
+
+## Blocked / Needs Refinement
+
+- **FEAT-098 Real Revert** — NOT implementation-ready (card updated, commit `ac31976`). Per-step snapshots are computed but never persisted (`take_patches()` has no callers; `step_start_snapshot`/`step_finish_snapshot` are read but never written), `RevertManager::revert` tracks the current worktree instead of the message snapshot, and `SessionRevert` has no storage for truncated messages (no reliable undo). Recommended split: a prerequisite card that persists step snapshots, then FEAT-098. Needs owner OK to create the prerequisite card.
 
 ## Stale Handoffs
 
-- **H-030** (Message Actions/Fork parity): **archived**; 7 cards moved `qa -> done` (commit `8bfc44a`).
-- **H-028** (Qwen tool-reliability shim set): **done + archived**; QA re-verified on current build, 3 cards promoted to `done` (commit `a29cee6`).
-- **H-029** (Session resource containment): `status: ready`, but BUG-102 (PR #265) and BUG-103 (PR #266) are already merged and in `qa` -> **implementation-complete, QA pending**; the remaining manual checks are Linux/`mb1`-host specific (PDEATHSIG, OOM bound), so not runnable on this macOS checkout.
-- **H-023** (Boards-workflow streamlining): `status: ready`, but its items (DECISION-011, DECISION-018) are blocked by the decision gate and FEAT-082 is on hold -> **blocked, not a ready packet**; do not treat as next work.
+- **H-030**: archived; 7 cards moved `qa -> done` (commit `8bfc44a`).
+- **H-028**: done + archived; QA re-verified, 3 cards promoted (commit `a29cee6`).
+- **H-029**: implementation-complete (PR #265/#266), QA pending; manual checks are Linux/`mb1`-host specific, not runnable on this macOS checkout.
+- **H-023**: blocked (DECISION gate + FEAT-082 hold); not a ready packet.
 
 ## Doing Review
 
-- `doing` lane: empty. Nothing in progress to resume.
-- QA drift from H-030 and H-028 is resolved.
-- QA backlog: 107+ cards remain `status: qa` with no per-card verification recorded in this pass. This is a program-level audit, not a single next step.
+- `doing` lane: empty.
+- QA backlog: 107+ cards remain `status: qa` with no per-card verification in this pass — a program-level audit, not one step.
 
 ## Recommended Order
 
-1. **Implement FEAT-098 Real Revert** — P1, unblocked, fresh follow-up to BUG-108; snapshot/revert plumbing already exists, the route just bypasses `RevertManager`. Best real implementation step.
-2. **BUG-084** P1 (pending question/permission still renders as "running") and **INFRA-019** P2 (`SCOPEMUX_SKIP_NATIVE_BUILD` link failure) — unblocked cleanup/bug wins.
-3. **Human gate** — SCOPE-020 -> DECISION-019 unblocks the entire DECISION-* / workspace-intelligence program; cannot proceed without owner sign-off.
+1. **BUG-084** — P1, unblocked, contained bug: pending question/permission prompt still renders as "thinking/running". Safe to implement next.
+2. **INFRA-019** — P2, contained: `SCOPEMUX_SKIP_NATIVE_BUILD=1` test builds fail to link (`undefined project_context_*`). Quick win.
+3. **FEAT-098 Real Revert** — P1 but blocked on the missing snapshot-persistence prerequisite; refine/split before implementation (needs owner OK to create the prerequisite card).
+4. **Human gate** — SCOPE-020 -> DECISION-019 unblocks the DECISION-* / workspace-intelligence program.
 
 ## Completed
 
 - **H-030 closeout** — handoff archived, 7 done cards moved `qa -> done` (commit `8bfc44a`).
 - **H-028 QA + closeout** — `ort-qa.sh all` ALL CHECKS PASSED on rebuilt current binary; BUG-095/096/FUTURE-PROOFING-019 promoted to `done`; handoff archived (commit `a29cee6`).
+- **FEAT-098 readiness audit** — blocker grounded and recorded on the card (commit `ac31976`).
 
 ## Best Next Step
 
-- **Implement FEAT-098 Real Revert** — the last merged message-action follow-up, now unblocked and implementation-ready.
+- **BUG-084** (contained P1) while FEAT-098 awaits its prerequisite split.
 
 ## Offer
 
-- Continuing in order, one at a time, trimming this file as each is done. Next: FEAT-098.
+- Continuing in order. Next: BUG-084, unless you'd rather refine/split FEAT-098 first.
