@@ -290,7 +290,6 @@ impl ModelsRegistry {
     pub async fn get_with_customization(&self, enable_experimental: bool) -> ModelsData {
         let mut data = self.get().await;
         crate::bootstrap::apply_custom_loaders(&mut data);
-        crate::bootstrap::ensure_openai_codex_models(&mut data);
         crate::bootstrap::filter_models_by_status(&mut data, enable_experimental);
         data
     }

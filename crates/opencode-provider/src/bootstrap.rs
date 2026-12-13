@@ -391,36 +391,6 @@ fn ensure_sail_provider(data: &mut ModelsData) {
         .or_insert_with(sail_models_provider);
 }
 
-/// BUG-104: models.dev does not carry the Codex-family model ids that the
-/// ChatGPT/Codex OAuth backend serves, and its catalog replaces the bundled
-/// provider list. Merge the bundled Codex models into the openai provider so
-/// the OAuth path always has selectable models (e.g. `gpt-5.3-codex`).
-pub(crate) fn ensure_openai_codex_models(data: &mut ModelsData) {
-    let bundled = bundled_v1_models_data();
-    let Some(bundled_openai) = bundled.get("openai") else {
-        return;
-    };
-    let codex: Vec<(String, ModelInfo)> = bundled_openai
-        .models
-        .iter()
-        .filter(|(id, _)| id.to_ascii_lowercase().contains("codex"))
-        .map(|(id, model)| (id.clone(), model.clone()))
-        .collect();
-    if codex.is_empty() {
-        return;
-    }
-    match data.get_mut("openai") {
-        Some(openai) => {
-            for (id, model) in codex {
-                openai.models.entry(id).or_insert(model);
-            }
-        }
-        None => {
-            data.insert("openai".to_string(), bundled_openai.clone());
-        }
-    }
-}
-
 fn bundled_v1_models_data() -> ModelsData {
     fn model(
         id: &str,
@@ -3450,14 +3420,12 @@ fn load_models_dev_cache() -> ModelsData {
     let Ok(raw) = fs::read_to_string(cache_path) else {
         let mut data = bundled_v1_models_data();
         ensure_sail_provider(&mut data);
-        ensure_openai_codex_models(&mut data);
         return data;
     };
 
     if let Ok(mut parsed) = serde_json::from_str::<ModelsData>(&raw) {
         ensure_ollama_provider(&mut parsed);
         ensure_sail_provider(&mut parsed);
-        ensure_openai_codex_models(&mut parsed);
         return parsed;
     }
 
@@ -3465,13 +3433,11 @@ fn load_models_dev_cache() -> ModelsData {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
         let mut data = bundled_v1_models_data();
         ensure_sail_provider(&mut data);
-        ensure_openai_codex_models(&mut data);
         return data;
     };
     let Some(map) = value.as_object() else {
         let mut data = bundled_v1_models_data();
         ensure_sail_provider(&mut data);
-        ensure_openai_codex_models(&mut data);
         return data;
     };
 
@@ -3497,12 +3463,10 @@ fn load_models_dev_cache() -> ModelsData {
     if data.is_empty() {
         let mut data = bundled_v1_models_data();
         ensure_sail_provider(&mut data);
-        ensure_openai_codex_models(&mut data);
         data
     } else {
         ensure_ollama_provider(&mut data);
         ensure_sail_provider(&mut data);
-        ensure_openai_codex_models(&mut data);
         data
     }
 }
@@ -4057,25 +4021,6 @@ mod tests {
 
         let provider = create_concrete_provider("openai", &state).expect("provider should exist");
         assert_eq!(provider.id(), "openai");
-    }
-
-    #[test]
-    fn ensure_openai_codex_models_merges_codex_into_models_dev_catalog() {
-        let mut openai = bundled_v1_models_data()
-            .get("openai")
-            .cloned()
-            .expect("bundled openai provider");
-        openai
-            .models
-            .retain(|id, _| !id.to_ascii_lowercase().contains("codex"));
-        assert!(!openai.models.keys().any(|id| id.contains("codex")));
-        let mut data: ModelsData = HashMap::new();
-        data.insert("openai".to_string(), openai);
-        ensure_openai_codex_models(&mut data);
-        assert!(
-            data["openai"].models.contains_key("gpt-5.3-codex"),
-            "ensure_openai_codex_models must add gpt-5.3-codex"
-        );
     }
 
     #[test]

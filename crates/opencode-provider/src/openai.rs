@@ -1093,7 +1093,6 @@ impl Provider for OpenAIProvider {
         if self.prefers_legacy_route() {
             return self.chat_legacy(request).await;
         }
-        codex_oauth_model_gate(&request.model, get_custom_fetch_proxy("openai").is_some())?;
 
         let response_model = self.responses_model(&request.model);
         let options = self.responses_generate_options(&request);
@@ -1131,7 +1130,6 @@ impl Provider for OpenAIProvider {
         if self.prefers_legacy_route() {
             return self.chat_stream_legacy(request).await;
         }
-        codex_oauth_model_gate(&request.model, get_custom_fetch_proxy("openai").is_some())?;
 
         let response_model = self.responses_model(&request.model);
         let options = StreamOptions {
@@ -1159,29 +1157,6 @@ impl Provider for OpenAIProvider {
         )
         .await
     }
-}
-
-/// Models the ChatGPT/Codex OAuth backend (`chatgpt.com/backend-api/codex`)
-/// serves. The Codex backend only accepts Codex-family model ids; the rest of
-/// the OpenAI catalog (for example `gpt-5.6`) requires an API key.
-fn is_codex_served_model(model: &str) -> bool {
-    model.to_ascii_lowercase().contains("codex")
-}
-
-fn codex_oauth_model_gate(model: &str, proxy_active: bool) -> Result<(), ProviderError> {
-    if proxy_active && !is_codex_served_model(model) {
-        return Err(oauth_openai_model_error(model));
-    }
-    Ok(())
-}
-
-fn oauth_openai_model_error(model: &str) -> ProviderError {
-    ProviderError::InvalidRequest(format!(
-        "openai/{model} is not available with the stored ChatGPT/Codex OAuth credential. \
-         The Codex backend serves Codex-family models (for example `gpt-5.3-codex`); \
-         `{model}` requires an OpenAI API key. Select a Codex model or switch the openai \
-         provider to API-key auth."
-    ))
 }
 
 fn openai_reasoning_effort(model_id: &str, variant: Option<&str>) -> Option<&'static str> {
@@ -1517,27 +1492,5 @@ mod tests {
             OpenAIProvider::request_headers(&request),
             vec![("x-opencode-session".to_string(), "ses_abc".to_string())]
         );
-    }
-
-    #[test]
-    fn codex_served_model_detection() {
-        assert!(is_codex_served_model("gpt-5.3-codex"));
-        assert!(is_codex_served_model("codex-mini-latest"));
-        assert!(!is_codex_served_model("gpt-5.6"));
-        assert!(!is_codex_served_model("gpt-5.6-luna"));
-        assert!(!is_codex_served_model("gpt-4o"));
-    }
-
-    #[test]
-    fn oauth_gate_rejects_non_codex_model_only_when_proxy_active() {
-        let err = codex_oauth_model_gate("gpt-5.6", true)
-            .expect_err("non-Codex model must be rejected under OAuth");
-        let message = err.to_string();
-        assert!(message.contains("gpt-5.6"), "message: {message}");
-        assert!(message.contains("Codex"), "message: {message}");
-        assert!(message.contains("API key"), "message: {message}");
-
-        assert!(codex_oauth_model_gate("gpt-5.3-codex", true).is_ok());
-        assert!(codex_oauth_model_gate("gpt-5.6", false).is_ok());
     }
 }
