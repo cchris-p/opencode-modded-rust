@@ -53,6 +53,45 @@ path only stored a marker.
 - Redo/undo round-trips without data loss; recoverability is verified.
 - A local QA check covers a file-changing turn followed by revert + redo.
 
+## Readiness block (2026-12-13, agent)
+
+Not implementation-ready yet — a **missing prerequisite** makes "wire the route
+through `RevertManager`" unsafe (destructive, no reliable undo). Grounded findings:
+
+- **Per-step snapshots are computed but never persisted.** `StreamProcessor`
+  tracks a hash at `StartStep` (`crates/opencode-session/src/llm.rs:579-591`) and
+  pushes `SnapshotPatch { hash, files }` on `FinishStep`/flush
+  (`llm.rs:628-652`, `:685-709`), but `take_patches()` (`llm.rs:226`) has **no
+  callers** and `SnapshotPatch` is never written to a message.
+- **The readers read data nobody writes.** `RevertManager::compute_diff`
+  (`revert.rs:224-250`) reads `step_start_snapshot` / `step_finish_snapshot`
+  from message metadata, and `prompt.rs:3449-3462` reads them for V2 parts, but a
+  repo-wide grep finds **no writer** of those metadata keys.
+- **`RevertManager::revert` reverts to the wrong snapshot.** It `Snapshot::track`s
+  the *current* worktree (`revert.rs:104-118`) instead of the selected message's
+  recorded pre-change snapshot, so the diff is empty and the check-out target is
+  wrong.
+- **No undo storage.** `SessionRevert` (`session.rs:62-71`) has no field for the
+  messages truncated by a revert, so `unrevert` (`revert.rs:135-160`) cannot
+  restore the transcript; `cleanup` clears the marker.
+- **Apply vs confirm is unspecified.** Message Actions is a single click; there is
+  no confirm UI, so "on confirm" in Scope is undefined.
+- **`/undo` and `/redo` are prompt-only today.** `handle_undo` restores the last
+  user prompt and `handle_redo` re-submits it (`app.rs:3100-3160`); real revert
+  would redefine them, which needs an explicit decision.
+
+### Proposed split (needs owner OK before implementation)
+
+1. **Prerequisite card:** persist each step's snapshot hash + changed-file list
+   onto the message during the prompt loop (make `take_patches` write into
+   `Patch`/metadata), so revert has real data to target. Add round-trip tests.
+2. **FEAT-098 (this card):** wire the route through `RevertManager` using the
+   persisted snapshots, apply reverse patches, truncate, store truncated messages
+   + pre-revert snapshot for `unrevert`, populate the diff preview, restore the
+   `Revert` label, add the QA script.
+
+Do not implement destructive revert before step 1 lands.
+
 ## Related
 
 - `BUG-108` (rename/guard, merged)
