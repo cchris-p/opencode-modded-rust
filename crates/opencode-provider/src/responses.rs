@@ -1076,6 +1076,9 @@ impl OpenAIResponsesLanguageModel {
     pub async fn get_args(&self, options: &GenerateOptions) -> Result<PreparedArgs, ProviderError> {
         let model_config = get_responses_model_config(&self.model_id);
         let provider_options = options.provider_options.clone().unwrap_or_default();
+        // The ChatGPT/Codex backend (custom-fetch proxy) rejects stored responses
+        // with `Store must be set to false`, so force store=false on that path.
+        let codex_proxy_active = get_custom_fetch_proxy(&self.config.provider).is_some();
         let mut warnings = validate_responses_settings(
             &model_config,
             &provider_options,
@@ -1105,7 +1108,11 @@ impl OpenAIResponsesLanguageModel {
             })
             .unwrap_or(false);
 
-        let store = provider_options.store.unwrap_or(true);
+        let store = if codex_proxy_active {
+            false
+        } else {
+            provider_options.store.unwrap_or(true)
+        };
         let (input, convert_warnings) = convert_to_openai_responses_input(
             &options.prompt,
             model_config.system_message_mode,
@@ -1276,7 +1283,15 @@ impl OpenAIResponsesLanguageModel {
                 })?,
             );
         }
-        insert_opt_bool(obj, "store", provider_options.store);
+        insert_opt_bool(
+            obj,
+            "store",
+            if codex_proxy_active {
+                Some(false)
+            } else {
+                provider_options.store
+            },
+        );
         insert_opt_string(obj, "user", provider_options.user);
 
         let web_search_tool_name = options.tools.as_deref().and_then(|tools| {
@@ -2482,6 +2497,31 @@ mod runtime_tests {
         register_custom_fetch_proxy, unregister_custom_fetch_proxy, CustomFetchProxy,
         CustomFetchRequest, CustomFetchResponse, CustomFetchStreamResponse,
     };
+
+    #[tokio::test]
+    async fn codex_proxy_forces_store_false() {
+        register_custom_fetch_proxy("test-provider-store", Arc::new(FakeCustomFetchProxy));
+        let model = OpenAIResponsesLanguageModel::new(
+            "gpt-5.6-luna",
+            OpenAIResponsesConfig {
+                provider: "test-provider-store".to_string(),
+                ..Default::default()
+            },
+        );
+        let args = model
+            .get_args(&GenerateOptions {
+                prompt: vec![Message::user("hi".to_string())],
+                ..Default::default()
+            })
+            .await
+            .expect("args");
+        assert_eq!(
+            args.body.get("store"),
+            Some(&serde_json::Value::Bool(false)),
+            "Codex proxy must force store=false"
+        );
+        unregister_custom_fetch_proxy("test-provider-store");
+    }
 
     struct FakeCustomFetchProxy;
 
