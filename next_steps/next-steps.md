@@ -2,19 +2,13 @@
 
 ## Where We Left Off
 
-**Revert is fully removed from the product.** The UI now offers **Copy** and **Fork** only
-("Rewind prompt" dropped; `4eb4b43`), the cards are archived (`0fe96c7`), and the dead
-plumbing is gone (`062f02a`): `POST /session/{id}/revert`, `DELETE .../revert`,
-`POST .../unrevert`, `RevertManager` (`revert.rs`), the worktree `Snapshot`
-(`snapshot.rs`), `revert_card.rs`, `SessionRevert`/`Session.revert`, the SQLite `revert`
-column read/write, the `/undo` + `/redo` commands/handlers/keybindings, the CLI
-`debug snapshot` subcommands, and the now-unused summary snapshot diff.
-
-Verification: `cargo check --workspace` clean; `cargo test` — session 193 (only the two
-pre-existing macOS `instruction::test_find_up_*` failures), TUI 325, storage 8, server 96;
-rebuilt binary; `scripts/qa/ort-qa.sh all` → **ALL CHECKS PASSED** (incl. `tui-mouse`:
-Message Actions → Fork). Earlier this session: H-030 closed (`8bfc44a`), H-028 QA'd +
-closed (`a29cee6`), INFRA-019 fixed (`580100f`, in `qa`).
+**Revert is fully removed from the product** (UI Copy+Fork only, cards archived, all
+plumbing deleted; `4eb4b43`, `0fe96c7`, `062f02a`) and all tests plus `ort-qa.sh all`
+pass. **BUG-084 was refined** into a code-level vanilla parity evaluation with explicit
+done criteria (`569b5da`): compare the pending question/permission suspend contract in
+ORT against vanilla's source (not the binary), and move BUG-084 to `done` if checks #1-#2
+pass and any remaining difference is vanilla-identical or separately tracked. Earlier:
+H-030 closed (`8bfc44a`), H-028 QA'd + closed (`a29cee6`), INFRA-019 fixed (`580100f`).
 
 `doing` is empty; the `qa` lane is still deep. The decision-layer program is owner-gated
 (`SCOPE-020` -> `DECISION-019`).
@@ -26,13 +20,20 @@ closed (`a29cee6`), INFRA-019 fixed (`580100f`, in `qa`).
 - **FEAT-082** (hold): §2/§3 need a refinement pass. Do not start §2.
 - **H-025** (handoff, `needs_human`): owner-only ScopeMux gate — blocked.
 
-## Notes
+## BUG-084 — ready to evaluate (not implemented)
 
-- DB: the `sessions.revert` column was dropped from the schema for new databases. Existing
-  databases keep the now-unused nullable column; no query reads or writes it, so no
-  migration is required.
-- `PartType::Snapshot` (message part) and `SessionUpdate::Snapshot` (session state) are
-  unrelated and retained.
+Refined card criteria (read `boards/todo/BUG-084-...`):
+- **Reference is code-level only:** vanilla source in `$HOME/repos/opencode-modded` on
+  `dev`, fetched fresh; record the commit. **That checkout does not exist on this
+  machine today**, so step 1 of the evaluation is to provision it.
+- **Do not run the vanilla binary.** Full OpenCode parity is deferred; only the
+  pending question/permission suspend contract is in scope.
+- **Done rule:** if checks #1 (main question) and #2 (main permission) pass and every
+  other difference is vanilla-identical or tracked separately, move BUG-084 to `done`;
+  otherwise keep only the concrete main-session gap.
+- **Known candidate divergence:** a `task` subagent permission ask has no callback in
+  the child runner, so it auto-approves (`routes.rs`); the evaluation must confirm
+  vanilla's behavior and either match it or file the follow-up.
 
 ## Stale Handoffs
 
@@ -48,20 +49,23 @@ closed (`a29cee6`), INFRA-019 fixed (`580100f`, in `qa`).
 
 ## Recommended Order
 
-1. **QA-lane audit** — triage the `qa` cards for done-but-unmoved vs truly pending.
-2. **BUG-084** — P1 display/state honesty recurrence; deep (live repro, descendant permission aggregation, subagent permission callback, pending-sync-while-running).
+1. **Run the BUG-084 parity evaluation** — provision `$HOME/repos/opencode-modded` (`dev`),
+   compare the six-item table against vanilla source, run the four `ort-qa` pause checks,
+   then apply the done rule.
+2. **QA-lane audit** — triage the `qa` cards for done-but-unmoved vs truly pending.
 3. **Human gate** — SCOPE-020 -> DECISION-019 unblocks the DECISION-* program.
 
 ## Completed
 
 - **H-030 closeout** (`8bfc44a`), **H-028 QA + closeout** (`a29cee6`), **INFRA-019 fix** (`580100f`).
-- **Revert declined** — cards archived, menu Copy+Fork, `4eb4b43` + `0fe96c7`.
-- **Revert plumbing removed** — routes, RevertManager, snapshots, card, session field, DB column, undo/redo, CLI debug (`062f02a`); all tests + `ort-qa.sh all` PASS.
+- **Revert declined + fully removed**, all tests + `ort-qa.sh all` PASS (`4eb4b43`, `0fe96c7`, `062f02a`).
+- **BUG-084 refined** into a code-level vanilla parity evaluation with done criteria (`569b5da`).
 
 ## Best Next Step
 
-- **Triage the QA lane**, then BUG-084. The revert decision and cleanup are fully closed.
+- **Execute the BUG-084 parity evaluation**: first clone/fetch the vanilla reference
+  at `$HOME/repos/opencode-modded` (`dev`), then work the six-item table.
 
 ## Offer
 
-- Start the QA-lane audit, or take BUG-084 next? [awaiting your pick]
+- Start the BUG-084 evaluation next session, or take the QA-lane audit? [awaiting your pick]
