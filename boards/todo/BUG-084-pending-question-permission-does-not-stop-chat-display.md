@@ -1,16 +1,61 @@
 ---
 id: "BUG-084"
-title: "Pending question/permission prompt leaves the chat looking like it is still thinking/running"
+title: "Parity evaluation: pending question/permission prompt must not leave the chat looking active (vs vanilla, code-level)"
 priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
 status: "todo"
 created: "2026-12-04"
-updated: "2026-12-06"
+updated: "2026-12-13"
 ---
 
-# Pending question/permission prompt leaves the chat looking like it is still thinking/running
+# Parity evaluation: pending question/permission prompt must not leave the chat looking active
+
+## Parity evaluation (2026-12-13)
+
+Reframed by the owner: stop chasing an absolute "100% parity" (that was hyperbole,
+and full OpenCode parity is deferred per the product stance). Evaluate **only**
+whether ORT matches vanilla's code-level behavior for the pending
+question/permission suspend contract, and close this bug if the owner-visible
+defect is absent.
+
+- **Reference (code-level only):** the vanilla source in `$HOME/repos/opencode-modded`
+  (mirror of `anomalyco/opencode`) on branch `dev`, fetched fresh before comparing;
+  record the exact commit used. **Do not run the vanilla binary.** The last recorded
+  pin `f54ce313b99a6661d7758ad042f7a6e05c8e0972` (`1.18.31`, `GATE-004`) is history,
+  not the comparison target. *This checkout is absent on this machine today, so the
+  evaluation's first step is to provision it and fetch `dev`.*
+- **Non-goals:** byte-for-byte TUI rendering parity, and general OpenCode parity.
+
+### Parity checks (each: ORT behavior vs vanilla source)
+
+| # | Surface | Vanilla behavior to confirm in code | ORT today |
+|---|---|---|---|
+| 1 | Question pending, main session | loop suspends; no second provider step/tool call; TUI waiting state; input blocked | fixed via `awaiting_input`; re-verify |
+| 2 | Permission pending, main session | same as #1 | fixed; re-verify |
+| 3 | Child `task` question | child question surfaces/aggregates | covered by `BUG-056` option A |
+| 4 | Child `task` permission | vanilla behavior (prompt vs auto-allow) | child runner installs no permission callback, so `ask_permission` auto-approves (`routes.rs`); candidate divergence |
+| 5 | Pending discovery while `Running` | event not dropped/coalesced | ORT skips full sync while running, relies on `session.updated` + 200 ms throttle |
+| 6 | TUI active-state derivation | not solely `SessionStatus` | `awaiting_input` derived from prompt-open booleans |
+
+### Evidence to record
+
+- `scripts/qa/ort-qa.sh question-pause permission-pause tui-question-pause tui-permission-pause`
+  — record PASS + the pane text (`waiting for your answer`, no spinner/running).
+- Map each ORT code path above to the vanilla source function it claims parity with.
+- For #3/#4, state whether vanilla prompts for a `task` subagent permission and
+  whether ORT matches; if it diverges, link the follow-up card.
+
+### Disposition rule (establishes done criteria)
+
+- **If checks #1-#2 pass and every remaining difference (#3-#6) is either
+  vanilla-identical or tracked on its own card, move `BUG-084` to `done`** with the
+  filled table as the evidence record.
+- **If a real main-session question/permission divergence remains, keep it in `todo`**
+  with only that gap and its scope. Do not reopen the full recurrence list.
+
+The sections below are the historical investigation trail for this card.
 
 ## Summary
 
