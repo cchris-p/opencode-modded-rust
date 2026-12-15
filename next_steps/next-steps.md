@@ -1,14 +1,17 @@
-# Where We Left Off - 2026-12-15 13:17 EST
+# Where We Left Off - 2026-12-15 17:12 EST
 
 ## Where We Left Off
 
-Completed the **BUG-084 parity evaluation** against vanilla `dev` at
-`f54ce313b99a6661d7758ad042f7a6e05c8e0972` (checkout provisioned at
-`$HOME/repos/opencode-modded`). All four pause QA checks PASS; checks #1-#2 pass,
-#3/#5/#6 are vanilla-identical or behaviorally equivalent, and the one remaining
-divergence (#4: child `task` permission asks auto-approve) is tracked as
-**BUG-111**. BUG-084 moved to `done`. `doing` is still empty; `qa` holds 105
-cards; decision-layer work remains owner-gated.
+**BUG-111 is implemented and merged** (PR #276, merge `2cabd42`): child `task`
+subagent permission asks now install the shared ask callback, evaluate agent +
+derived subagent rules, park until answered, surface on the parent via
+descendant-inclusive `GET /session/{id}/permission` + ancestor `session.updated`
+broadcasts, and appear in the TUI. Local verification: cargo fmt clean,
+opencode-server 101 tests + opencode-tui 325 tests pass, `scripts/qa/ort-qa.sh
+all` ALL CHECKS PASSED (including new `child-permission-pause` and
+`tui-child-permission-pause`). Card is in `qa` with the QA evidence recorded.
+`doing` is empty; `qa` holds the 106-card backlog; decision-layer work remains
+owner-gated.
 
 ## Needs Human Intervention
 
@@ -32,10 +35,9 @@ cards; decision-layer work remains owner-gated.
 
 ## Recommended Order
 
-1. **QA-lane audit** — triage the 105 `qa` cards for done-but-unmoved vs truly pending (start with H-029's `BUG-102`/`BUG-103`).
+1. **QA-lane audit** — triage the 106 `qa` cards for done-but-unmoved vs truly pending (start with H-029's `BUG-102`/`BUG-103`; BUG-111 has full QA evidence).
 2. **Human gate** — SCOPE-020 -> DECISION-019 unblocks the DECISION-* program.
-3. **BUG-111** — child task permission ask parity (new follow-up from BUG-084).
-4. **BUG-098** — P3 quick win: stop non-Ollama runs printing an Ollama probe failure (`boards/todo/BUG-098-...`).
+3. **BUG-098** — P3 quick win: stop non-Ollama runs printing an Ollama probe failure (`boards/todo/BUG-098-...`).
 
 ## Best Next Step
 
@@ -43,7 +45,8 @@ cards; decision-layer work remains owner-gated.
 
 ## Completed
 
-- **BUG-084 parity evaluation** (2026-12-15): QA pause checks PASS; card moved to `done`; follow-up **BUG-111** filed (`boards/todo/BUG-111-child-task-permission-asks-auto-approve.md`).
+- **BUG-111 child permission ask parity** (2026-12-15): merged in PR #276 (`2cabd42`); all tests + `ort-qa.sh all` PASS; card in `qa` with QA evidence.
+- **BUG-084 parity evaluation** (2026-12-15): QA pause checks PASS; card moved to `done`; follow-up **BUG-111** filed.
 - **H-030 closeout** (`8bfc44a`), **H-028 QA + closeout** (`a29cee6`), **INFRA-019 fix** (`580100f`).
 - **Revert declined + fully removed**, all tests + `ort-qa.sh all` PASS (`4eb4b43`, `0fe96c7`, `062f02a`).
 

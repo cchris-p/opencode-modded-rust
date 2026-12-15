@@ -83,8 +83,8 @@ Mirror the `BUG-056` option-A pattern already used for child questions:
 
 ## Dev Notes (2026-12-15)
 
-Implemented on branch `bug/BUG-111-child-task-permission-asks` (PR target
-`development`):
+Implemented on branch `bug/BUG-111-child-task-permission-asks` and merged into
+`development` via PR #276 (merge commit `2cabd42`):
 
 - `crates/opencode-server/src/routes.rs`:
   - Extracted the main runner's permission ask logic into
