@@ -71,6 +71,27 @@ fn can_start_stream_sync(last_sync: Instant, now: Instant) -> bool {
     now.saturating_duration_since(last_sync) >= STREAM_SYNC_MIN_INTERVAL
 }
 
+/// True when `session_id` is `active_session_id` or descends from it through
+/// parent links. Used so an external reply to a child/subagent permission ask
+/// refreshes the parent session's TUI prompt without touching unrelated sessions.
+fn is_session_or_descendant(
+    session_id: &str,
+    active_session_id: &str,
+    parent_of: impl Fn(&str) -> Option<String>,
+) -> bool {
+    let mut current = session_id.to_string();
+    for _ in 0..16 {
+        if current == active_session_id {
+            return true;
+        }
+        match parent_of(&current) {
+            Some(parent) if !parent.is_empty() && parent != current => current = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct TranscriptOptions {
     include_thinking: bool,
@@ -1135,12 +1156,17 @@ impl App {
                 }) => {
                     // External replies (Watchdog, another client) must close the
                     // matching TUI prompt immediately, even while a turn is
-                    // streaming and full transcript syncs are coalesced. Only
-                    // the session that owned the request is refreshed; another
-                    // session's prompt stays untouched.
+                    // streaming and full transcript syncs are coalesced. A child
+                    // (`task`) permission ask surfaces in its parent TUI, so
+                    // refresh when the replied session is the active session or
+                    // one of its descendants; unrelated sessions stay untouched.
                     if let Route::Session { session_id: active } = self.context.current_route() {
-                        if active == *session_id {
-                            let _ = self.sync_pending_interactions(session_id);
+                        if active == *session_id
+                            || is_session_or_descendant(session_id, &active, |candidate| {
+                                self.session_parent_id(candidate)
+                            })
+                        {
+                            let _ = self.sync_pending_interactions(&active);
                             self.sync_prompt_spinner_state();
                             self.event_caused_change = true;
                         }
@@ -6741,6 +6767,23 @@ fn open_initial_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_or_descendant_matches_active_parent_and_rejects_siblings() {
+        let parent = |id: &str| -> Option<String> {
+            match id {
+                "child" => Some("parent".to_string()),
+                "grandchild" => Some("child".to_string()),
+                "sibling" => Some("other".to_string()),
+                _ => None,
+            }
+        };
+        assert!(is_session_or_descendant("parent", "parent", parent));
+        assert!(is_session_or_descendant("child", "parent", parent));
+        assert!(is_session_or_descendant("grandchild", "parent", parent));
+        assert!(!is_session_or_descendant("sibling", "parent", parent));
+        assert!(!is_session_or_descendant("parent", "child", parent));
+    }
 
     #[test]
     fn permission_replied_event_forwards_an_immediate_reconcile_signal() {

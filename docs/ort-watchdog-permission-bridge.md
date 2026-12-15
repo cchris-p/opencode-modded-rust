@@ -51,14 +51,16 @@ turn is streaming and full transcript syncs are coalesced. Replies for another
 session do not clear the active session's prompt, and one reply only removes
 that request (other same-session requests remain visible).
 
-## Subagent gap
+## Subagent asks
 
-Child/subagent permission asks are currently auto-approved (`BUG-111`) and
-therefore do not reach `GET /permission`/the TUI today. Once BUG-111 installs
-the child ask callback (and descendant-inclusive TUI aggregation), those asks
-will appear through the same server-wide `/permission` contract without a
-Watchdog API change. The Watchdog MVP covers every ask that reaches
-`GET /permission` today.
+`BUG-111` (child/subagent permission asks) landed on `development` (PR #276):
+child asks now park via the permission callback, `GET /permission` remains
+server-wide and includes them, and the parent TUI aggregates descendant asks
+through `GET /session/{id}/permission`. External replies to a child ask
+broadcast `permission.replied` with the child session id; the TUI refreshes the
+active parent prompt when the replied session is the active session or one of
+its descendants. Watchdog needs no API change: all ORT sessions, including
+subagent asks, are covered.
 
 ## Permanent-allow reliability (BUG-050)
 
