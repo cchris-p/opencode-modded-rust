@@ -53,7 +53,7 @@ ORT only: no vanilla `opencode` process, server, store, or session is in scope.
   `BUG-050` linked). The broken session-scoped `always` behavior is not required
   for the streamlined Watchdog flow and should not be offered by Watchdog.
 - **All-session asks:** child/subagent asks must be visible in `GET /permission`
-  once `BUG-084` installs the ask callback there; this card links that defect
+  once `BUG-111` installs the ask callback there; this card links that defect
   rather than duplicating it.
 
 ## Current evidence
@@ -71,7 +71,7 @@ ORT only: no vanilla `opencode` process, server, store, or session is in scope.
   prints only human-readable pid/ppid/orphaned/cwd/args (`main.rs:5795`).
 - `same_exe` already recognizes `opencode-modded-rust`/`scopemux-code`
   (`crates/opencode-cli/src/server_lifecycle.rs:238`).
-- Related defects: `BUG-084` (subagent asks currently auto-approved/not in
+- Related defects: `BUG-111` (subagent asks currently auto-approved/not in
   permission list), `BUG-050` (permanent-allow write failures).
 
 ## Non-Goals
@@ -89,7 +89,7 @@ ORT only: no vanilla `opencode` process, server, store, or session is in scope.
       process on the host with workspace, bind host, port, base URL, pid/ppid,
       orphaned flag, and health; vanilla `opencode` processes never appear.
 - [ ] `GET /permission` returns pending asks from all ORT sessions on a server
-      (including multiple workspaces and child sessions once `BUG-084` lands),
+      (including multiple workspaces and child sessions once `BUG-111` lands),
       and `GET /session/{id}` supplies display context for a pending request.
 - [ ] An external `POST /permission/{id}/reply` (`once`, `reject`, `permanent`)
       resolves the waiter, clears the matching TUI prompt, and continues/denies
@@ -110,7 +110,7 @@ ORT only: no vanilla `opencode` process, server, store, or session is in scope.
 
 ## Related Items
 
-- `BUG-084` - child/subagent permission asks must reach the server list.
+- `BUG-111` - child/subagent permission asks must reach the server list.
 - `BUG-050` - permanent-allow config write reliability.
 - `FEAT-027` - permanent-allow option and project-local config contract.
 - `CLI-011` - Watchdog-compatible local web server launch contract.
