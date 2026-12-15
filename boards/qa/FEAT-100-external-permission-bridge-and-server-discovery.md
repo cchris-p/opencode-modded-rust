@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: ""
-status: "doing"
+status: "qa"
 created: "2026-12-15"
 updated: "2026-12-15"
 ---
@@ -115,11 +115,11 @@ ORT only: no vanilla `opencode` process, server, store, or session is in scope.
   parse errors surfaced without clobbering, resolved workspace directory
   required with no CWD fallback). Watchdog may expose `permanent` and surface
   `path`/`error`; the broken session-scoped `always` flow is not offered.
-- **Subagent asks are not an immediate MVP blocker.** `BUG-111` remains a
-  separate safety defect. The Watchdog MVP covers every ask that reaches
-  `GET /permission` today; because `/permission` is server-wide, child asks
-  will appear automatically once `BUG-111` installs the child ask callback.
-  Do not claim subagent coverage until then.
+- **Subagent asks:** `BUG-111` landed on `development` (PR #276), so child asks
+  are included in all-session coverage now. Watchdog needs no API change because
+  `GET /permission` is server-wide and includes child sessions; the TUI
+  external-reply reconcile also refreshes an active parent when the replied
+  request belongs to a descendant session.
 - **Relay path:** dedicated OpenBao-managed service SSH identity/config
   (`secret/standards/ssh/watchdog-relay`, standards `utilities/watchdog-ssh-relay`),
   provisioned and rendered for reporting systems; archive-host identity is not
@@ -146,3 +146,18 @@ ORT only: no vanilla `opencode` process, server, store, or session is in scope.
 - `CLI-011` - Watchdog-compatible local web server launch contract.
 - Watchdog `CP-086` - Watchdog relay for ORT pending permission requests.
 - Watchdog `CP-087` - Watchdog ORT pending permission approval panel.
+
+## QA verification (2026-12-15)
+
+- Package tests: `opencode-config` (72+5), `opencode-cli server_lifecycle::tests`
+  (25), `opencode-tui` permission reply tests, `opencode-server`
+  permission_grant_tests; `cargo fmt --all -- --check`; PR #277 CI (fmt, check,
+  clippy, test, native) passed.
+- Live QA on `matrillobase1`: two ORT TUIs in separate workspaces triggered
+  `external_directory` asks; one vanilla `opencode` session was present; Watchdog
+  completed API resolved one ask (`once`, audit #1) and the matching TUI prompt
+  cleared + tool resumed, while the second TUI prompt stayed; Watchdog listed
+  only the remaining ask and never listed vanilla. Second ask rejected via
+  Watchdog (`reject`, audit #2) cleared its TUI prompt.
+- Follow-up: descendant-session external-reply reconcile + test added after
+  BUG-111 landed.
