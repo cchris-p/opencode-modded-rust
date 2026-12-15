@@ -552,6 +552,9 @@ enum DebugCommands {
         /// Intentionally detached servers in other projects are also reaped.
         #[arg(long, default_value_t = false, requires = "clean")]
         all: bool,
+        /// Emit machine-readable JSON for all live ORT servers on this host.
+        #[arg(long, default_value_t = false)]
+        json: bool,
     },
 }
 
@@ -5767,25 +5770,63 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                     .unwrap_or_else(|| "<disabled>".to_string())
             );
         }
-        DebugCommands::Servers { clean, all } => {
+        DebugCommands::Servers { clean, all, json } => {
+            let out = |message: String| {
+                if json {
+                    eprintln!("{message}");
+                } else {
+                    println!("{message}");
+                }
+            };
             let cwd = std::env::current_dir()?;
             let workspace = std::fs::canonicalize(&cwd).unwrap_or(cwd);
             let current_exe = std::env::current_exe().unwrap_or_default();
-            let servers = server_lifecycle::serve_processes();
-            if servers.is_empty() {
-                println!("No opencode-modded-rust server processes found.");
-            }
-            for process in &servers {
-                let orphaned =
-                    server_lifecycle::is_orphaned_serve(process, &workspace, &current_exe);
-                println!(
-                    "pid={} ppid={} orphaned={} cwd={} args={}",
-                    process.pid,
-                    process.ppid,
-                    orphaned,
-                    process.cwd.display(),
-                    process.args.join(" ")
-                );
+            let servers = server_lifecycle::ort_serve_processes();
+            if json {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_millis(750))
+                    .build()
+                    .unwrap_or_else(|_| reqwest::Client::new());
+                let checks = servers.iter().map(|process| {
+                    let endpoint = server_lifecycle::parse_serve_endpoint(&process.args);
+                    let base_url = endpoint.client_base_url();
+                    let orphaned = server_lifecycle::is_orphaned(process);
+                    let client = client.clone();
+                    async move {
+                        let healthy = match client.get(format!("{base_url}/health")).send().await {
+                            Ok(response) => response.status().is_success(),
+                            Err(_) => false,
+                        };
+                        serde_json::json!({
+                            "pid": process.pid,
+                            "ppid": process.ppid,
+                            "orphaned": orphaned,
+                            "workspace": process.cwd.display().to_string(),
+                            "bind_host": endpoint.bind_host,
+                            "port": endpoint.port,
+                            "base_url": base_url,
+                            "healthy": healthy,
+                        })
+                    }
+                });
+                let entries = futures::future::join_all(checks).await;
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else {
+                if servers.is_empty() {
+                    println!("No opencode-modded-rust server processes found.");
+                }
+                for process in &servers {
+                    let orphaned =
+                        server_lifecycle::is_orphaned_serve(process, &workspace, &current_exe);
+                    println!(
+                        "pid={} ppid={} orphaned={} cwd={} args={}",
+                        process.pid,
+                        process.ppid,
+                        orphaned,
+                        process.cwd.display(),
+                        process.args.join(" ")
+                    );
+                }
             }
             if clean {
                 let reaped = if all {
@@ -5795,22 +5836,22 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                 };
                 if reaped.is_empty() {
                     if all {
-                        println!("No orphaned servers to reap.");
+                        out("No orphaned servers to reap.".to_string());
                     } else {
-                        println!("No orphaned servers to reap for this workspace.");
+                        out("No orphaned servers to reap for this workspace.".to_string());
                     }
                 } else {
                     let pids: Vec<String> = reaped.iter().map(|pid| pid.to_string()).collect();
-                    println!("Reaped orphaned servers: {}", pids.join(", "));
+                    out(format!("Reaped orphaned servers: {}", pids.join(", ")));
                 }
                 // BUG-102: also clear orphaned `plugin-host.ts` children.
                 let plugin_hosts = server_lifecycle::reap_orphaned_plugin_hosts();
                 if plugin_hosts.is_empty() {
-                    println!("No orphaned plugin hosts to reap.");
+                    out("No orphaned plugin hosts to reap.".to_string());
                 } else {
                     let pids: Vec<String> =
                         plugin_hosts.iter().map(|pid| pid.to_string()).collect();
-                    println!("Reaped orphaned plugin hosts: {}", pids.join(", "));
+                    out(format!("Reaped orphaned plugin hosts: {}", pids.join(", ")));
                 }
             }
         }

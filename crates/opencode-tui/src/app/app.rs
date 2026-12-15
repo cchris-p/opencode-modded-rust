@@ -1129,6 +1129,23 @@ impl App {
                     self.state = AppState::Exiting;
                     self.event_caused_change = true;
                 }
+                CustomEvent::StateChanged(StateChange::PermissionReplied {
+                    session_id,
+                    request_id: _,
+                }) => {
+                    // External replies (Watchdog, another client) must close the
+                    // matching TUI prompt immediately, even while a turn is
+                    // streaming and full transcript syncs are coalesced. Only
+                    // the session that owned the request is refreshed; another
+                    // session's prompt stays untouched.
+                    if let Route::Session { session_id: active } = self.context.current_route() {
+                        if active == *session_id {
+                            let _ = self.sync_pending_interactions(session_id);
+                            self.sync_prompt_spinner_state();
+                            self.event_caused_change = true;
+                        }
+                    }
+                }
                 CustomEvent::StateChanged(StateChange::SessionUpdated(session_id)) => {
                     trace::record_session_updated();
                     if let Route::Session { session_id: active } = self.context.current_route() {
@@ -6371,6 +6388,22 @@ fn forward_server_event(data_lines: &[String], event_tx: &Sender<Event>) {
                 StateChange::SessionUpdated(session_id.to_string()),
             )));
         }
+        Some("permission.replied") => {
+            let Some(session_id) = session_id else {
+                return;
+            };
+            let request_id = value
+                .get("requestID")
+                .and_then(|item| item.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+                StateChange::PermissionReplied {
+                    session_id: session_id.to_string(),
+                    request_id,
+                },
+            )));
+        }
         Some("message.part.delta") => {
             let Some(session_id) = session_id else {
                 return;
@@ -6709,6 +6742,25 @@ fn open_initial_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_replied_event_forwards_an_immediate_reconcile_signal() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        forward_server_event(
+            &[r#"{"type":"permission.replied","requestID":"perm_1","sessionID":"ses_a","reply":"once"}"#.to_string()],
+            &tx,
+        );
+        match rx.try_recv() {
+            Ok(Event::Custom(CustomEvent::StateChanged(StateChange::PermissionReplied {
+                session_id,
+                request_id,
+            }))) => {
+                assert_eq!(session_id, "ses_a");
+                assert_eq!(request_id, "perm_1");
+            }
+            other => panic!("unexpected event: {:?}", other),
+        }
+    }
 
     #[test]
     fn message_actions_offer_copy_and_fork_only() {

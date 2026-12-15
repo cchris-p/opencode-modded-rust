@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "todo"
+status: "qa"
 created: "2026-09-26"
 ---
 
@@ -204,3 +204,20 @@ Directory-resolution context:
 - `update_global_config` already creates its parent directory (`loader.rs:1540-1542`); the project
   `update_config` deliberately or accidentally does not. Any fix should not blindly create arbitrary
   workspace directories, which is why H2 needs the path recorded first.
+
+## Fix evidence (2026-12-15)
+
+- Confirmed root causes for the intermittent failure path: non-atomic
+  truncate-write read-modify-write with no serialization (racing model/provider
+  writes), no parent validation/creation for project config, `unwrap_or_default`
+  silently discarding an unparsable existing file, and a fallback to server CWD
+  when the session workspace directory was missing.
+- `opencode-config` now serializes in-process writers, requires an absolute
+  existing workspace directory, surfaces parse/read errors while leaving the
+  existing file intact, and writes atomically via same-directory temp file +
+  fsync + rename. `reply_permission` no longer falls back to server CWD; an
+  unresolvable session workspace returns `ok:false` with a clear `error`.
+- Tests added in `opencode-config` for missing target, invalid existing JSON,
+  atomic cleanup, concurrent writers (no lost grants), and directory collision;
+  existing preserve-keys/idempotency tests pass.
+- `cargo test -p opencode-config`: 72 unit + 5 integration tests pass.

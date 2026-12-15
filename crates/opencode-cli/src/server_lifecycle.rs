@@ -195,6 +195,80 @@ pub fn is_orphaned_ppid(ppid: u32) -> bool {
     !process_exists(ppid)
 }
 
+/// Network endpoint parsed from a live `serve` process command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServeEndpoint {
+    pub bind_host: String,
+    pub port: u16,
+}
+
+impl ServeEndpoint {
+    pub fn client_base_url(&self) -> String {
+        base_url_for(&self.bind_host, self.port)
+    }
+}
+
+/// Return ORT `serve` processes only (never vanilla `opencode` server processes).
+pub fn ort_serve_processes() -> Vec<ServeProcess> {
+    let current_exe = std::env::current_exe().unwrap_or_default();
+    serve_processes()
+        .into_iter()
+        .filter(|process| same_exe(&process.exe, &current_exe))
+        .collect()
+}
+
+/// Parse the bind host/port a `serve` invocation actually uses.
+///
+/// Mirrors the CLI defaults: `--hostname 127.0.0.1`, port `0` resolves to the
+/// default `3000`, and `--mdns` upgrades the default loopback host to `0.0.0.0`.
+pub fn parse_serve_endpoint(args: &[String]) -> ServeEndpoint {
+    let mut hostname = "127.0.0.1".to_string();
+    let mut port: u16 = 0;
+    let mut mdns = false;
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "--hostname" {
+            if let Some(value) = iter.next() {
+                hostname = value.clone();
+            }
+        } else if let Some(value) = arg.strip_prefix("--hostname=") {
+            hostname = value.to_string();
+        } else if arg == "--port" {
+            if let Some(value) = iter.next() {
+                if let Ok(parsed) = value.parse::<u16>() {
+                    port = parsed;
+                }
+            }
+        } else if let Some(value) = arg.strip_prefix("--port=") {
+            if let Ok(parsed) = value.parse::<u16>() {
+                port = parsed;
+            }
+        } else if arg == "--mdns" {
+            mdns = true;
+        }
+    }
+    let bind_host = if mdns && hostname == "127.0.0.1" {
+        "0.0.0.0".to_string()
+    } else {
+        hostname
+    };
+    ServeEndpoint {
+        bind_host,
+        port: if port == 0 { 3000 } else { port },
+    }
+}
+
+/// Loopback-friendly base URL for probing a serve process from the host itself.
+pub fn base_url_for(bind_host: &str, port: u16) -> String {
+    let host = match bind_host {
+        "0.0.0.0" => "127.0.0.1".to_string(),
+        "::" | "[::]" => "[::1]".to_string(),
+        value if value.contains(':') && !value.starts_with('[') => format!("[{}]", value),
+        value => value.to_string(),
+    };
+    format!("http://{}:{}", host, port)
+}
+
 // --- purity helpers (unit tested) -----------------------------------------
 
 fn is_serve_invocation(args: &[String]) -> bool {
@@ -582,6 +656,69 @@ mod tests {
             cwd: PathBuf::from(cwd),
             args: args.iter().map(|arg| arg.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn parse_serve_endpoint_handles_flags_and_defaults() {
+        let args: Vec<String> = [
+            "opencode-modded-rust",
+            "serve",
+            "--port",
+            "3188",
+            "--hostname",
+            "127.0.0.1",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let endpoint = parse_serve_endpoint(&args);
+        assert_eq!(endpoint.bind_host, "127.0.0.1");
+        assert_eq!(endpoint.port, 3188);
+        assert_eq!(endpoint.client_base_url(), "http://127.0.0.1:3188");
+
+        let defaults: Vec<String> = ["opencode-modded-rust", "serve", "--port", "0"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let endpoint = parse_serve_endpoint(&defaults);
+        assert_eq!(endpoint.bind_host, "127.0.0.1");
+        assert_eq!(endpoint.port, 3000);
+
+        let equals: Vec<String> = [
+            "scopemux-code",
+            "serve",
+            "--port=3199",
+            "--hostname=0.0.0.0",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let endpoint = parse_serve_endpoint(&equals);
+        assert_eq!(endpoint.bind_host, "0.0.0.0");
+        assert_eq!(endpoint.port, 3199);
+
+        let mdns: Vec<String> = ["opencode-modded-rust", "serve", "--mdns"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let endpoint = parse_serve_endpoint(&mdns);
+        assert_eq!(endpoint.bind_host, "0.0.0.0");
+        assert_eq!(endpoint.port, 3000);
+    }
+
+    #[test]
+    fn base_url_maps_wildcard_bind_to_loopback_and_brackets_ipv6() {
+        assert_eq!(base_url_for("0.0.0.0", 3187), "http://127.0.0.1:3187");
+        assert_eq!(base_url_for("::", 3187), "http://[::1]:3187");
+        assert_eq!(base_url_for("127.0.0.1", 3187), "http://127.0.0.1:3187");
+    }
+
+    #[test]
+    fn vanilla_opencode_is_not_an_ort_serve_process() {
+        let ort = Path::new("/opt/ort/opencode-modded-rust");
+        assert!(same_exe(Path::new("/opt/ort/opencode-modded-rust"), ort));
+        assert!(same_exe(Path::new("/opt/other/scopemux-code"), ort));
+        assert!(!same_exe(Path::new("/usr/local/bin/opencode"), ort));
     }
 
     #[test]
