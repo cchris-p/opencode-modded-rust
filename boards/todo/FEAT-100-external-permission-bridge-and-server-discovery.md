@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: ""
-status: "todo"
+status: "doing"
 created: "2026-12-15"
 updated: "2026-12-15"
 ---
@@ -107,6 +107,36 @@ ORT only: no vanilla `opencode` process, server, store, or session is in scope.
   TUI prompt closes and a vanilla `opencode` process on the host is ignored.
 - Run `cargo test` for touched crates, `cargo fmt --all -- --check`, clippy, and
   a live check of the installed artifact.
+
+## Delivery decisions (2026-12-15)
+
+- **Permanent allow stays in scope.** ORT `BUG-050` is fixed first in this
+  branch (atomic temp+fsync+rename project config write, serialized writers,
+  parse errors surfaced without clobbering, resolved workspace directory
+  required with no CWD fallback). Watchdog may expose `permanent` and surface
+  `path`/`error`; the broken session-scoped `always` flow is not offered.
+- **Subagent asks are not an immediate MVP blocker.** `BUG-111` remains a
+  separate safety defect. The Watchdog MVP covers every ask that reaches
+  `GET /permission` today; because `/permission` is server-wide, child asks
+  will appear automatically once `BUG-111` installs the child ask callback.
+  Do not claim subagent coverage until then.
+- **Relay path:** dedicated OpenBao-managed service SSH identity/config
+  (`secret/standards/ssh/watchdog-relay`, standards `utilities/watchdog-ssh-relay`),
+  provisioned and rendered for reporting systems; archive-host identity is not
+  reused.
+
+## Implementation evidence (2026-12-15)
+
+- `debug servers --json` lists live ORT serve processes only (vanilla excluded)
+  with pid/ppid/orphaned/workspace/bind_host/port/base_url/healthy; health is a
+  bounded `/health` probe; human output format kept.
+- TUI handles `permission.replied` with an immediate active-session pending sync
+  (works while streaming/coalesced); unrelated sessions and sibling same-session
+  requests stay intact.
+- ORT `BUG-050` fixed in `update_config` / `reply_permission`; tests cover
+  missing/invalid/relative targets, atomic write, concurrent writers, and
+  preserving unrelated keys.
+- Contract documented in `docs/ort-watchdog-permission-bridge.md`.
 
 ## Related Items
 

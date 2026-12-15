@@ -8,7 +8,77 @@ use jsonc_parser::{parse_to_serde_value, ParseOptions};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+/// Serializes in-process read-modify-write updates to project/global config.
+static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
+static CONFIG_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn write_config_atomic(config_path: &Path, json: &str) -> Result<()> {
+    let parent = config_path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Config path has no parent directory: {:?}", config_path))?;
+    if !parent.is_dir() {
+        anyhow::bail!("Config directory does not exist: {:?}", parent);
+    }
+    let file_name = config_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("opencode.json");
+    let sequence = CONFIG_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_path = parent.join(format!(
+        ".{}.tmp.{}.{}",
+        file_name,
+        std::process::id(),
+        sequence
+    ));
+
+    let write_result = (|| -> Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&temp_path)
+            .with_context(|| format!("Failed to create temporary config {:?}", temp_path))?;
+        file.write_all(json.as_bytes())
+            .with_context(|| format!("Failed to write temporary config {:?}", temp_path))?;
+        file.sync_all()
+            .with_context(|| format!("Failed to sync temporary config {:?}", temp_path))?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temp_path, config_path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error).with_context(|| {
+            format!(
+                "Failed to replace config {:?} atomically from {:?}",
+                config_path, temp_path
+            )
+        });
+    }
+    Ok(())
+}
+
+fn read_existing_config(config_path: &Path) -> Result<Config> {
+    if !config_path.exists() {
+        return Ok(Config::default());
+    }
+    let content = fs::read_to_string(config_path)
+        .with_context(|| format!("Failed to read config file: {:?}", config_path))?;
+    parse_jsonc(&content)
+        .with_context(|| format!("Failed to parse existing config file: {:?}", config_path))
+}
 
 /// Product-owned default model.
 ///
@@ -1535,21 +1605,30 @@ pub async fn load_config_with_remote<P: AsRef<Path>>(project_dir: P) -> Result<C
 
 /// Update project-level config by merging a patch.
 pub fn update_config(project_dir: &Path, patch: &Config) -> Result<()> {
+    if project_dir.as_os_str().is_empty() || !project_dir.is_absolute() {
+        anyhow::bail!(
+            "Cannot update project config: workspace directory is missing or relative: {:?}",
+            project_dir
+        );
+    }
+    if !project_dir.is_dir() {
+        anyhow::bail!(
+            "Cannot update project config: workspace directory does not exist: {:?}",
+            project_dir
+        );
+    }
+    let _guard = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let config_path = project_dir.join("opencode.json");
-
-    let existing = if config_path.exists() {
-        let content = fs::read_to_string(&config_path)?;
-        parse_jsonc(&content).unwrap_or_default()
-    } else {
-        Config::default()
-    };
+    let existing = read_existing_config(&config_path)?;
 
     let mut merged = existing;
     merged.merge(patch.clone());
 
     let json =
         serde_json::to_string_pretty(&merged).with_context(|| "Failed to serialize config")?;
-    fs::write(&config_path, json)
+    write_config_atomic(&config_path, &json)
         .with_context(|| format!("Failed to write config to {:?}", config_path))?;
 
     Ok(())
@@ -1557,6 +1636,9 @@ pub fn update_config(project_dir: &Path, patch: &Config) -> Result<()> {
 
 /// Update global config by merging a patch.
 pub fn update_global_config(patch: &Config) -> Result<()> {
+    let _guard = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let global_path = get_global_config_path();
 
     // Try to find existing global config file
@@ -1571,19 +1653,14 @@ pub fn update_global_config(patch: &Config) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
 
-    let existing = if config_path.exists() {
-        let content = fs::read_to_string(&config_path)?;
-        parse_jsonc(&content).unwrap_or_default()
-    } else {
-        Config::default()
-    };
+    let existing = read_existing_config(&config_path)?;
 
     let mut merged = existing;
     merged.merge(patch.clone());
 
     let json =
         serde_json::to_string_pretty(&merged).with_context(|| "Failed to serialize config")?;
-    fs::write(&config_path, json)
+    write_config_atomic(&config_path, &json)
         .with_context(|| format!("Failed to write global config to {:?}", config_path))?;
 
     Ok(())
@@ -1605,18 +1682,20 @@ pub fn load_config_with_source<P: AsRef<Path>>(project_dir: P) -> Result<(Config
 /// report what was touched. Other keys in that file (for example permission
 /// grants) are preserved.
 pub fn reset_project_model_selection(project_dir: &Path) -> Result<Option<PathBuf>> {
+    let _guard = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let config_path = project_dir.join("opencode.json");
     if !config_path.exists() {
         return Ok(None);
     }
 
-    let content = fs::read_to_string(&config_path)?;
-    let mut config = parse_jsonc(&content).unwrap_or_default();
+    let mut config = read_existing_config(&config_path)?;
     if config.model.is_some() {
         config.model = None;
         let json =
             serde_json::to_string_pretty(&config).with_context(|| "Failed to serialize config")?;
-        fs::write(&config_path, json)
+        write_config_atomic(&config_path, &json)
             .with_context(|| format!("Failed to write config to {:?}", config_path))?;
     }
 
@@ -2269,6 +2348,94 @@ mod tests {
         let input = format!(r#"{{"api_key": "{{file:{}}}"}}"#, secret_path.display());
         let result = resolve_file_references(&input, &temp.path).unwrap();
         assert!(result.contains("absolute-secret"));
+    }
+
+    #[test]
+    fn test_update_config_rejects_missing_workspace_directory() {
+        let temp = TestDir::new("opencode_update_missing");
+        let missing = temp.path.join("does-not-exist");
+        let patch = Config {
+            model: Some("nope".to_string()),
+            ..Default::default()
+        };
+        let err = update_config(&missing, &patch).unwrap_err().to_string();
+        assert!(err.contains("does not exist"), "unexpected error: {err}");
+        assert!(!temp.path.join("opencode.json").exists());
+    }
+
+    #[test]
+    fn test_update_config_rejects_invalid_existing_json_without_overwriting() {
+        let temp = TestDir::new("opencode_update_invalid");
+        let path = temp.path.join("opencode.json");
+        let original = r#"{ "model": "keep-me", "permission": { "bash": "allow" "#;
+        fs::write(&path, original).unwrap();
+        let patch = Config {
+            model: Some("new-model".to_string()),
+            ..Default::default()
+        };
+        let err = update_config(&temp.path, &patch).unwrap_err().to_string();
+        assert!(err.contains("parse"), "unexpected error: {err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let leftovers: Vec<_> = fs::read_dir(&temp.path)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "atomic write left temp files behind");
+    }
+
+    #[test]
+    fn test_update_config_serializes_concurrent_writers_without_lost_grants() {
+        let temp = TestDir::new("opencode_update_concurrent");
+        let path = temp.path.clone();
+        let handles: Vec<_> = (0..4)
+            .map(|index| {
+                let dir = path.clone();
+                std::thread::spawn(move || {
+                    let patch = Config {
+                        permission: Some(PermissionConfig {
+                            rules: HashMap::from([(
+                                "bash".to_string(),
+                                PermissionRule::Object(HashMap::from([(
+                                    format!("cargo test {index}"),
+                                    PermissionAction::Allow,
+                                )])),
+                            )]),
+                        }),
+                        ..Default::default()
+                    };
+                    update_config(&dir, &patch).unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let written = fs::read_to_string(temp.path.join("opencode.json")).unwrap();
+        let parsed: Config = parse_jsonc(&written).unwrap();
+        let rules = parsed.permission.unwrap().rules;
+        let PermissionRule::Object(patterns) = rules.get("bash").unwrap() else {
+            panic!("expected pattern map for bash");
+        };
+        for index in 0..4 {
+            assert_eq!(
+                patterns.get(&format!("cargo test {index}")),
+                Some(&PermissionAction::Allow),
+                "lost concurrent grant {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_update_config_surfaces_directory_as_opencode_json() {
+        let temp = TestDir::new("opencode_update_dir_conflict");
+        fs::create_dir_all(temp.path.join("opencode.json")).unwrap();
+        let patch = Config {
+            model: Some("new-model".to_string()),
+            ..Default::default()
+        };
+        let err = update_config(&temp.path, &patch).unwrap_err().to_string();
+        assert!(err.contains("opencode.json"), "unexpected error: {err}");
     }
 
     #[test]

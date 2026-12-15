@@ -7188,23 +7188,29 @@ async fn reply_permission(
                 .get(&permission.session_id)
                 .map(|session| PathBuf::from(session.directory.clone()))
         };
-        let target_dir = session_dir
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .or_else(|| current_project_dir().ok())
-            .unwrap_or_default();
-
-        match update_config(&target_dir, &permanent_config_patch(&permission)) {
-            Ok(()) => {
-                response.path = Some(
-                    target_dir
-                        .join("opencode.json")
-                        .to_string_lossy()
-                        .to_string(),
-                );
+        match session_dir.filter(|dir| !dir.as_os_str().is_empty()) {
+            Some(target_dir) => {
+                match update_config(&target_dir, &permanent_config_patch(&permission)) {
+                    Ok(()) => {
+                        response.path = Some(
+                            target_dir
+                                .join("opencode.json")
+                                .to_string_lossy()
+                                .to_string(),
+                        );
+                    }
+                    Err(error) => {
+                        response.ok = false;
+                        response.error = Some(error.to_string());
+                    }
+                }
             }
-            Err(error) => {
+            None => {
                 response.ok = false;
-                response.error = Some(error.to_string());
+                response.error = Some(format!(
+                    "Cannot persist permanent permission: session {} has no workspace directory",
+                    permission.session_id
+                ));
             }
         }
 
@@ -7226,13 +7232,6 @@ async fn reply_permission(
             reply: req.reply.clone(),
             message: req.message.clone(),
         });
-    }
-
-    if req.reply == "reject" {
-        PERMISSION_REQUESTS
-            .write()
-            .await
-            .retain(|_, item| item.session_id != permission.session_id);
     }
 
     state.broadcast(
