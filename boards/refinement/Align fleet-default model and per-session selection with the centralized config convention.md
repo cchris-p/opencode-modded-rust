@@ -7,7 +7,7 @@ area: "FEAT"
 spec: "invariants/model-selection.md"
 status: "refinement"
 created: "2026-12-13"
-updated: "2026-12-13"
+updated: "2026-12-15"
 ---
 
 # Align fleet-default model and per-session selection with the centralized config convention
@@ -24,6 +24,26 @@ the product match the convention. It also plans the durable invariants in
 
 This is a planning/refinement card. No behavior change may land until the owner
 approves the invariant doc and the picker-semantics change below.
+
+## Context recap (for a returning owner)
+
+- The fleet declares defaults once: `~/standards/opencode/opencode.base.json`
+  (+ optional per-host `host-config.json`) is rendered by `opencode-config` to
+  `~/.config/opencode/opencode.json`. That is the centralized convention.
+- ORT today does three things that fight it: (1) uses a compiled
+  `DEFAULT_MODEL` instead of the centralized base; (2) lets an inherited
+  `OPENCODE_TUI_MODEL` seed a model in every workspace; (3) the TUI picker
+  writes `<workspace>/opencode.json`, but the loader ignores that file's
+  `model` when a tracked `opencode.jsonc` exists.
+- Owner's expected invariant (recorded this session): only a hardcoded workspace
+  `opencode.json{,c}` overrides the fleet default; a pick applies to that
+  session only (durable across leave/return/restart); no workspace model ⇒ fleet
+  default for every new session.
+- Approved direction: **T3** (picker is session-scoped; explicit "set workspace
+  default" writes the tracked `jsonc`) and **T4** (no ambient env default;
+  remove the `OPENCODE_TUI_MODEL` env transport by threading `--model`/`serve
+  --model` explicitly). Invariants are in `invariants/model-selection.md`.
+- Still open: the three owner decisions below.
 
 ## Owner expectation (recorded this session)
 
@@ -238,6 +258,38 @@ Low value, optional:
 - `ProviderSetupInfo.authoritative_path` (`routes.rs:9417,9645`) is always the
   literal `"Settings > Provider"`; the UI could render a constant instead.
 
+## Open decisions (owner sign-off)
+
+Each has a recommended default; none blocks the invariants doc.
+
+### D1 — May `OPENCODE_CONFIG` / `OPENCODE_CONFIG_CONTENT` set the chat model?
+- **A (recommended):** No. Only an invocation's `--model` and tracked workspace
+  config may set the model. Env config files still load providers/permissions,
+  but their `model` is ignored. This deletes `MODEL_SOURCE_CUSTOM_CONFIG`,
+  `MODEL_SOURCE_ENV_CONFIG_CONTENT`, and the model-only suppression logic.
+- **B:** Yes. Keep them as explicit per-invocation profile overrides; the
+  suppression logic stays and the "only hardcoded workspace config" rule is
+  looser.
+- Impact of A: the colab-glm / colab-qwen4 overlays and `opencode-use-auto` must
+  pass `--model` instead of relying on an overlay `model`. Cross-repo standards
+  change; schedule before switching.
+
+### D2 — What happens to reset-to-default?
+- **A (recommended):** Repoint the existing `d` reset to clear the tracked
+  `opencode.jsonc` "set workspace default" pin (with confirmation). One reset
+  experience.
+- **B:** Remove the reset API/route/shortcut; users edit the tracked config
+  directly.
+- Note: today's reset targets `<workspace>/opencode.json`, which is ignored when
+  a `jsonc` sibling exists, so it is already dead/misleading either way.
+
+### D3 — Fold the remaining `OPENCODE_TUI_*` env vars into an explicit `TuiLaunch`?
+- **A (recommended):** Now — one struct for `base_url`, `model`, `prompt`,
+  `agent`, `session`. Removes the env set/read path and the `resolve_tui_base_url`
+  localhost probe in the same migration. Larger diff but avoids a second pass.
+- **B:** Defer — do only `model` (required by T4) and leave the other env vars
+  for a follow-up card.
+
 ## Gates
 
 - **Owner approval required** for the invariant doc and for changing the picker
@@ -256,7 +308,8 @@ is drafted and uncommitted.
 `crates/opencode-config/src/loader.rs` (lines 23, 169, 223), and
 `crates/opencode-tui/src/app/app.rs` (`persist_model_selection`,
 `apply_session_model`).
-**First action:** get owner sign-off on the target-policy invariants and on the
-picker-semantics change; then split implementation into reviewable sub-items.
-**Do not:** change FEAT-015 behavior or the fleet default without explicit owner
-direction.
+**First action:** T3 and T4 are approved. Resolve the three open decisions
+(D1 env-config model, D2 reset behavior, D3 `TuiLaunch` scope) in the "Open
+decisions" section, then split implementation into reviewable sub-items.
+**Do not:** change FEAT-015 behavior beyond the approved session-scoped picker,
+or change the fleet default, without explicit owner direction.
