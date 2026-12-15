@@ -43,6 +43,11 @@ It is distinct from:
     growth until it is answered, then resume (BUG-056 / BUG-084).
   - `tui-question-pause` / `tui-permission-pause` - the real TUI shows the
     prompt, the run stays parked, and it resumes after the answer.
+  - `child-permission-pause` - a permission ask inside a `task` subagent parks
+    the child run and surfaces on the parent session's scoped permission route
+    (BUG-111).
+  - `tui-child-permission-pause` - the real TUI shows the child subagent's
+    permission prompt on the parent session and stays parked until answered.
   - `tui-settings-back` - `Settings > Provider` opened from a session and exited
     with `Esc` returns to that session (its transcript is still on screen), not
     a blank Home. Regression net for BUG-085.
@@ -68,6 +73,8 @@ scripts/qa/ort-qa.sh question-pause
 scripts/qa/ort-qa.sh permission-pause
 scripts/qa/ort-qa.sh tui-question-pause
 scripts/qa/ort-qa.sh tui-permission-pause
+scripts/qa/ort-qa.sh child-permission-pause
+scripts/qa/ort-qa.sh tui-child-permission-pause
 scripts/qa/ort-qa.sh tui-settings-back
 scripts/qa/ort-qa.sh tui-thinking-hidden
 scripts/qa/ort-qa.sh tui-mouse

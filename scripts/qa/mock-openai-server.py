@@ -25,6 +25,12 @@ Scenarios (env `MOCK_SCENARIO`):
                     out-of-workspace path (always asks permission), then
                     finishes; later steps finish with text. Used to prove a
                     pending permission parks the run.
+  child_permission_call
+                    first parent step calls the `task` tool; the child subagent's
+                    first step emits a `read` tool call for an out-of-workspace
+                    path (asks permission on the child session); after resolution
+                    both child and parent finish with text. Used to prove child
+                    permission asks park and surface on the parent session.
 
 Env:
   MOCK_PORT       port to bind (default 0 = ephemeral; printed on stdout)
@@ -52,6 +58,8 @@ LOG_PATH = os.environ.get("MOCK_LOG", "")
 _lock = threading.Lock()
 _next_id = 0
 _tool_call_emitted = False
+_task_tool_emitted = False
+_child_tool_emitted = False
 _log_fh = None
 
 
@@ -110,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        global _next_id, _tool_call_emitted
+        global _next_id, _tool_call_emitted, _task_tool_emitted, _child_tool_emitted
         length = int(self.headers.get("Content-Length", "0") or 0)
         body = {}
         try:
@@ -135,6 +143,18 @@ class Handler(BaseHTTPRequestHandler):
             for m in (body.get("messages") or [])
             if isinstance(m, dict)
         ]
+        # A child subagent request carries the child prompt as a user message.
+        # Only user content is checked, so the parent's assistant tool-call
+        # arguments (which embed the same marker) do not misclassify the parent.
+        is_child = False
+        for m in body.get("messages") or []:
+            if not isinstance(m, dict) or m.get("role") != "user":
+                continue
+            content = m.get("content")
+            text = content if isinstance(content, str) else json.dumps(content)
+            if "CHILD_PERMISSION_QA" in (text or ""):
+                is_child = True
+                break
         # A "conversation" step is one the agent runtime issues with the tool
         # catalogue, as opposed to the title/summary side requests. Only these
         # count toward a "second model step while a prompt is pending" signal.
@@ -156,6 +176,87 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             self._send_headers()
+
+            if SCENARIO == "child_permission_call":
+                emit_tool = False
+                with _lock:
+                    if is_conversation and is_child and not _child_tool_emitted:
+                        _child_tool_emitted = True
+                        emit_tool = True
+                    elif is_conversation and not is_child and not _task_tool_emitted:
+                        _task_tool_emitted = True
+                        emit_tool = True
+                log(
+                    "step",
+                    id=req_id,
+                    emit_tool=emit_tool,
+                    conversation=is_conversation,
+                    child=is_child,
+                )
+                if emit_tool:
+                    if is_child:
+                        name = "read"
+                        args = {"file_path": "/etc/hostname"}
+                    else:
+                        name = "task"
+                        args = {
+                            "description": "QA child permission",
+                            "prompt": "CHILD_PERMISSION_QA: read the hostname",
+                            "subagent_type": "general",
+                        }
+                    self._chunk(
+                        sse(
+                            {
+                                "choices": [
+                                    {
+                                        "delta": {
+                                            "tool_calls": [
+                                                {
+                                                    "index": 0,
+                                                    "id": "call_%d" % req_id,
+                                                    "type": "function",
+                                                    "function": {
+                                                        "name": name,
+                                                        "arguments": json.dumps(args),
+                                                    },
+                                                }
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        )
+                    )
+                    time.sleep(DELTA_MS / 1000.0)
+                    self._chunk(
+                        sse({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+                    )
+                    self._chunk(b"data: [DONE]\n\n")
+                    self._chunk(b"")  # terminal chunk
+                    log(
+                        "closed",
+                        id=req_id,
+                        reason="tool_call",
+                        tool=name,
+                        child=is_child,
+                        secs=round(time.time() - started, 3),
+                    )
+                    return
+
+                content = "QA mock child follow-up." if is_child else "QA mock follow-up."
+                self._chunk(sse({"choices": [{"delta": {"content": content}}]}))
+                time.sleep(DELTA_MS / 1000.0)
+                self._chunk(sse({"choices": [{"delta": {}, "finish_reason": "stop"}]}))
+                self._chunk(b"data: [DONE]\n\n")
+                self._chunk(b"")  # terminal chunk
+                log(
+                    "closed",
+                    id=req_id,
+                    reason="finished",
+                    child=is_child,
+                    secs=round(time.time() - started, 3),
+                )
+                return
 
             if SCENARIO in ("question_call", "permission_call"):
                 # Emit a single tool call on the first conversation step, then a

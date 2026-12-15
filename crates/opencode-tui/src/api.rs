@@ -897,6 +897,22 @@ impl ApiClient {
         Ok(response.json::<Vec<PermissionRequestInfo>>()?)
     }
 
+    pub fn list_session_permissions(
+        &self,
+        session_id: &str,
+    ) -> anyhow::Result<Vec<PermissionRequestInfo>> {
+        let url = format!("{}/session/{}/permission", self.base_url, session_id);
+        let response = self.client.get(&url).send()?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().unwrap_or_default();
+            anyhow::bail!("Failed to list session permissions: {} - {}", status, text);
+        }
+
+        Ok(response.json::<Vec<PermissionRequestInfo>>()?)
+    }
+
     pub fn reply_permission(
         &self,
         request_id: &str,

@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "todo"
+status: "qa"
 created: "2026-12-15"
 updated: "2026-12-15"
 ---
@@ -80,3 +80,46 @@ Mirror the `BUG-056` option-A pattern already used for child questions:
 - `BUG-056` - child `question` suspend/aggregation (option A); the pattern to
   mirror.
 - `BUG-084` - origin of this finding (moved to `done` 2026-12-15).
+
+## Dev Notes (2026-12-15)
+
+Implemented on branch `bug/BUG-111-child-task-permission-asks` (PR target
+`development`):
+
+- `crates/opencode-server/src/routes.rs`:
+  - Extracted the main runner's permission ask logic into
+    `permission_callback_for(state, session_id, agent_rules)` so both runners
+    share rule evaluation, waiter parking, allow/deny/ask handling, and
+    permanent grants.
+  - `prompt_child_subagent` now installs `.with_ask_callback(...)` with the
+    child's agent rules merged with the derived `subagent_permission` ruleset
+    (parsed once and reused for tool disabling too).
+  - Added `GET /session/{id}/permission` (`list_session_permissions` /
+    `pending_permissions_for_session`) using `session_scope_ids`, so child and
+    grandchild asks are visible from the parent session route (root first).
+  - Added `broadcast_session_updated_with_ancestors` so a child permission
+    request/reply wakes the TUI viewing the parent session (the child-only
+    `session.updated` id did not match the active parent route while streaming).
+- `crates/opencode-tui/src/api.rs`: added `list_session_permissions`.
+- `crates/opencode-tui/src/app/app.rs`: `sync_pending_interactions` now uses the
+  session-scoped permission route instead of filtering the global list to the
+  exact active session.
+- `scripts/qa/mock-openai-server.py`: new `child_permission_call` scenario
+  (parent calls `task`; child calls `read /etc/hostname`).
+- `scripts/qa/ort-qa-lib.sh`, `ort-qa-pause.sh`, `ort-qa-tui-pause.sh`,
+  `ort-qa.sh`, `docs/qa-self-qa.md`: new `child-permission-pause` and
+  `tui-child-permission-pause` checks.
+
+### Verification
+
+- `cargo fmt --all -- --check`: clean.
+- `cargo test -p opencode-server --lib`: 101 passed (includes 5 new
+  `permission_callback_tests` covering descendant listing, park+reject,
+  park+once, allow-without-prompt, deny-without-prompt).
+- `cargo test -p opencode-tui --lib`: 325 passed.
+- `scripts/qa/ort-qa.sh child-permission-pause`: PASS (child session
+  `ses_83db...` parked; resumed only after reject).
+- `scripts/qa/ort-qa.sh tui-child-permission-pause`: PASS (TUI showed
+  `Permission` prompt + `waiting for your answer`, stayed parked 4s, resumed).
+- Existing pause regressions re-run: `question-pause`, `permission-pause`,
+  `tui-question-pause`, `tui-permission-pause` all PASS.

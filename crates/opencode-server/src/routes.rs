@@ -117,7 +117,10 @@ fn session_routes() -> Router<Arc<ServerState>> {
         .route("/{id}/share", post(share_session).delete(unshare_session))
         .route("/{id}/archive", post(archive_session))
         .route("/{id}/title", patch(set_session_title))
-        .route("/{id}/permission", patch(set_session_permission))
+        .route(
+            "/{id}/permission",
+            get(list_session_permissions).patch(set_session_permission),
+        )
         .route(
             "/{id}/summary",
             get(get_session_summary).patch(set_session_summary),
@@ -4077,17 +4080,27 @@ async fn prompt_child_subagent(
     // child's tool set (default `todowrite`/`task` denies unless the subagent
     // already permits them).
     let mut resolved = resolved;
-    if let Some(rules) = child.metadata.get("subagent_permission").and_then(|value| {
-        serde_json::from_value::<opencode_permission::PermissionRuleset>(value.clone()).ok()
-    }) {
+    let derived_rules: opencode_permission::PermissionRuleset = child
+        .metadata
+        .get("subagent_permission")
+        .and_then(|value| {
+            serde_json::from_value::<opencode_permission::PermissionRuleset>(value.clone()).ok()
+        })
+        .unwrap_or_default();
+    if !derived_rules.is_empty() {
         let tool_names: Vec<String> = resolved
             .tools
             .iter()
             .map(|tool| tool.name.clone())
             .collect();
-        let disabled = opencode_permission::disabled(&tool_names, &rules);
+        let disabled = opencode_permission::disabled(&tool_names, &derived_rules);
         resolved.tools.retain(|tool| !disabled.contains(&tool.name));
     }
+    // BUG-111: child tool permission asks must evaluate the subagent's agent
+    // rules plus its derived session ruleset, matching vanilla's
+    // `Permission.merge(agent.permission, session.permission)`.
+    let child_agent_rules =
+        crate::agentic::merged_ruleset(&resolved.agent.permission, &derived_rules);
 
     child
         .metadata
@@ -4106,6 +4119,13 @@ async fn prompt_child_subagent(
         opencode_session::SessionStateManager::new(),
     )))
     .with_lsp_registry(state.lsp_registry.clone())
+    // BUG-111: subagent permission asks must park and surface exactly like the
+    // main prompt instead of auto-approving through a missing callback.
+    .with_ask_callback(permission_callback_for(
+        state.clone(),
+        child_id.clone(),
+        child_agent_rules,
+    ))
     // BUG-056: subagent runs must park on a `question` exactly like the main
     // prompt, so the ask becomes a real blocking tool result instead of a
     // no-callback error that lets the turn continue.
@@ -4886,109 +4906,8 @@ async fn run_prompt_turn(
         let _ = update_tx.send(update);
     });
 
-    let permission_state = task_state.clone();
-    let permission_session_id = session_id.clone();
-    let permission_rules = agent_rules.clone();
-    let permission_callback: opencode_tool::AskCallback = Arc::new(move |request| {
-        let state = permission_state.clone();
-        let session_id = permission_session_id.clone();
-        let rules = permission_rules.clone();
-        Box::pin(async move {
-            // Evaluate the request against the resolved agent ruleset plus the
-            // session-level permission overlay so `Allow` tool calls run silently
-            // instead of prompting on every invocation (BUG-004 parity). Only
-            // `Ask` reaches the TUI.
-            use opencode_agent::PermissionDecision as AskDecision;
-            let session_rules = {
-                let sessions = state.sessions.lock().await;
-                sessions
-                    .get(&session_id)
-                    .and_then(|session| session.permission.clone())
-                    .map(|p| crate::agentic::ruleset_from_session(&p))
-                    .unwrap_or_default()
-            };
-            let permanent_rules = {
-                let permanent = PERMANENT_RULES.read().await;
-                permanent.get(&session_id).cloned().unwrap_or_default()
-            };
-            let merged = crate::agentic::merged_ruleset(
-                &crate::agentic::merged_ruleset(&rules, &session_rules),
-                &permanent_rules,
-            );
-            match crate::agentic::classify_permission(
-                &merged,
-                &request.permission,
-                &request.patterns,
-            ) {
-                AskDecision::Allow => return Ok(()),
-                AskDecision::Deny => {
-                    return Err(opencode_tool::ToolError::PermissionDenied(format!(
-                        "Tool '{}' is denied by agent permission rules",
-                        request
-                            .metadata
-                            .get("tool")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or(&request.permission)
-                    )));
-                }
-                AskDecision::Ask => {}
-            }
-
-            let request_id = format!("perm_{}", Uuid::new_v4().simple());
-            let tool_name = request
-                .metadata
-                .get("tool")
-                .and_then(|value| value.as_str())
-                .unwrap_or(&request.permission)
-                .to_string();
-            let message = if request.patterns.is_empty() {
-                request.permission.clone()
-            } else {
-                format!("{}: {}", request.permission, request.patterns.join(", "))
-            };
-            let info = PermissionRequestInfo {
-                id: request_id.clone(),
-                session_id: session_id.clone(),
-                permission: request.permission.clone(),
-                patterns: request.patterns.clone(),
-                tool: tool_name,
-                input: serde_json::json!(request.metadata),
-                message,
-            };
-            let (tx, rx) = oneshot::channel();
-            PERMISSION_REQUESTS
-                .write()
-                .await
-                .insert(request_id.clone(), info);
-            PERMISSION_WAITERS
-                .write()
-                .await
-                .insert(request_id.clone(), tx);
-            state.broadcast(
-                &serde_json::json!({
-                    "type": "session.updated",
-                    "sessionID": session_id,
-                    "source": "permission.request",
-                })
-                .to_string(),
-            );
-
-            match rx.await {
-                Ok(reply) if reply.reply == "reject" => {
-                    Err(opencode_tool::ToolError::PermissionDenied(
-                        reply
-                            .message
-                            .unwrap_or_else(|| "Permission request rejected".to_string()),
-                    ))
-                }
-                Ok(_) => Ok(()),
-                Err(_) => Err(opencode_tool::ToolError::ExecutionError(
-                    "Permission request dropped before reply".to_string(),
-                )),
-            }
-        })
-    });
-
+    let permission_callback =
+        permission_callback_for(task_state.clone(), session_id.clone(), agent_rules.clone());
     // BUG-056: one factory for the question callback, so every runner that can
     // execute the `question` tool (main prompt and `task` subagents) blocks on
     // the ask instead of erroring and continuing the turn.
@@ -7137,6 +7056,36 @@ async fn list_permissions() -> Json<Vec<PermissionRequestInfo>> {
     Json(result)
 }
 
+async fn list_session_permissions(
+    State(state): State<Arc<ServerState>>,
+    Path(session_id): Path<String>,
+) -> Json<Vec<PermissionRequestInfo>> {
+    Json(pending_permissions_for_session(&state, &session_id).await)
+}
+
+/// BUG-111: pending permissions for a session and its descendant (`task`)
+/// sessions, so a subagent ask is visible while the operator is in the parent
+/// session. Mirrors `pending_questions_for_session`; the root session's own
+/// requests are listed first.
+async fn pending_permissions_for_session(
+    state: &Arc<ServerState>,
+    session_id: &str,
+) -> Vec<PermissionRequestInfo> {
+    let scope = session_scope_ids(state, session_id).await;
+    let pending = PERMISSION_REQUESTS.read().await;
+    let mut result: Vec<_> = pending
+        .values()
+        .filter(|request| scope.contains(&request.session_id))
+        .cloned()
+        .collect();
+    result.sort_by(|a, b| {
+        let a_is_root = a.session_id == session_id;
+        let b_is_root = b.session_id == session_id;
+        b_is_root.cmp(&a_is_root).then_with(|| a.id.cmp(&b.id))
+    });
+    result
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ReplyPermissionRequest {
     pub reply: String,
@@ -7297,14 +7246,8 @@ async fn reply_permission(
         })
         .to_string(),
     );
-    state.broadcast(
-        &serde_json::json!({
-            "type": "session.updated",
-            "sessionID": permission.session_id,
-            "source": "permission.reply",
-        })
-        .to_string(),
-    );
+    broadcast_session_updated_with_ancestors(&state, &permission.session_id, "permission.reply")
+        .await;
     Ok(Json(response))
 }
 
@@ -7831,6 +7774,156 @@ fn question_resolution_result(
 
 /// Removes a pending question request and its waiter when the ask callback is
 /// dropped without being resolved (for example an aborted task, a cancelled run,
+/// Broadcast `session.updated` for a session and every ancestor session.
+///
+/// BUG-111: a `task` child session's permission ask must wake the TUI that is
+/// viewing its parent session. The child id alone does not match the active
+/// parent route, so the parent (and any higher ancestor) is notified too.
+async fn broadcast_session_updated_with_ancestors(
+    state: &Arc<ServerState>,
+    session_id: &str,
+    source: &str,
+) {
+    let mut ids = vec![session_id.to_string()];
+    {
+        let sessions = state.sessions.lock().await;
+        let mut cursor = sessions
+            .get(session_id)
+            .and_then(|session| session.parent_id.clone());
+        let mut depth = 0usize;
+        while let Some(parent_id) = cursor {
+            if ids.contains(&parent_id) {
+                break;
+            }
+            ids.push(parent_id.clone());
+            depth += 1;
+            if depth > 64 {
+                break;
+            }
+            cursor = sessions
+                .get(&parent_id)
+                .and_then(|session| session.parent_id.clone());
+        }
+    }
+    for id in ids {
+        state.broadcast(
+            &serde_json::json!({
+                "type": "session.updated",
+                "sessionID": id,
+                "source": source,
+            })
+            .to_string(),
+        );
+    }
+}
+
+/// Build the `ask` callback for tool permission requests in a session.
+///
+/// BUG-111: every runner that can execute permission-gated tools (main prompt
+/// and `task` subagents) must install this callback, so an `Ask` decision parks
+/// the run and surfaces to the TUI instead of auto-approving. `agent_rules`
+/// should already include any derived subagent session ruleset so parent
+/// denies and external-directory rules are honored.
+fn permission_callback_for(
+    state: Arc<ServerState>,
+    session_id: String,
+    agent_rules: opencode_permission::PermissionRuleset,
+) -> opencode_tool::AskCallback {
+    Arc::new(move |request| {
+        let state = state.clone();
+        let session_id = session_id.clone();
+        let rules = agent_rules.clone();
+        Box::pin(async move {
+            // Evaluate the request against the resolved agent ruleset plus the
+            // session-level permission overlay so `Allow` tool calls run silently
+            // instead of prompting on every invocation (BUG-004 parity). Only
+            // `Ask` reaches the TUI.
+            use opencode_agent::PermissionDecision as AskDecision;
+            let session_rules = {
+                let sessions = state.sessions.lock().await;
+                sessions
+                    .get(&session_id)
+                    .and_then(|session| session.permission.clone())
+                    .map(|p| crate::agentic::ruleset_from_session(&p))
+                    .unwrap_or_default()
+            };
+            let permanent_rules = {
+                let permanent = PERMANENT_RULES.read().await;
+                permanent.get(&session_id).cloned().unwrap_or_default()
+            };
+            let merged = crate::agentic::merged_ruleset(
+                &crate::agentic::merged_ruleset(&rules, &session_rules),
+                &permanent_rules,
+            );
+            match crate::agentic::classify_permission(
+                &merged,
+                &request.permission,
+                &request.patterns,
+            ) {
+                AskDecision::Allow => return Ok(()),
+                AskDecision::Deny => {
+                    return Err(opencode_tool::ToolError::PermissionDenied(format!(
+                        "Tool '{}' is denied by agent permission rules",
+                        request
+                            .metadata
+                            .get("tool")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or(&request.permission)
+                    )));
+                }
+                AskDecision::Ask => {}
+            }
+
+            let request_id = format!("perm_{}", Uuid::new_v4().simple());
+            let tool_name = request
+                .metadata
+                .get("tool")
+                .and_then(|value| value.as_str())
+                .unwrap_or(&request.permission)
+                .to_string();
+            let message = if request.patterns.is_empty() {
+                request.permission.clone()
+            } else {
+                format!("{}: {}", request.permission, request.patterns.join(", "))
+            };
+            let info = PermissionRequestInfo {
+                id: request_id.clone(),
+                session_id: session_id.clone(),
+                permission: request.permission.clone(),
+                patterns: request.patterns.clone(),
+                tool: tool_name,
+                input: serde_json::json!(request.metadata),
+                message,
+            };
+            let (tx, rx) = oneshot::channel();
+            PERMISSION_REQUESTS
+                .write()
+                .await
+                .insert(request_id.clone(), info);
+            PERMISSION_WAITERS
+                .write()
+                .await
+                .insert(request_id.clone(), tx);
+            broadcast_session_updated_with_ancestors(&state, &session_id, "permission.request")
+                .await;
+
+            match rx.await {
+                Ok(reply) if reply.reply == "reject" => {
+                    Err(opencode_tool::ToolError::PermissionDenied(
+                        reply
+                            .message
+                            .unwrap_or_else(|| "Permission request rejected".to_string()),
+                    ))
+                }
+                Ok(_) => Ok(()),
+                Err(_) => Err(opencode_tool::ToolError::ExecutionError(
+                    "Permission request dropped before reply".to_string(),
+                )),
+            }
+        })
+    })
+}
+
 /// BUG-056: build the `question` tool callback for a specific session.
 ///
 /// The callback inserts the pending request, broadcasts `question.asked`, and
@@ -8468,6 +8561,255 @@ mod question_tests {
         let err = question_resolution_result(rx.await).unwrap_err();
 
         assert!(matches!(err, opencode_tool::ToolError::ExecutionError(_)));
+    }
+}
+
+#[cfg(test)]
+mod permission_callback_tests {
+    use super::*;
+
+    fn test_permission(request_id: &str, session_id: &str) -> PermissionRequestInfo {
+        PermissionRequestInfo {
+            id: request_id.to_string(),
+            session_id: session_id.to_string(),
+            permission: "external_directory".to_string(),
+            patterns: vec!["/etc/*".to_string()],
+            tool: "read".to_string(),
+            input: serde_json::json!({"file_path": "/etc/hostname"}),
+            message: "external_directory: /etc/*".to_string(),
+        }
+    }
+
+    async fn insert_pending_permission(
+        request_id: &str,
+        session_id: &str,
+    ) -> oneshot::Receiver<ReplyPermissionRequest> {
+        let (tx, rx) = oneshot::channel();
+        PERMISSION_REQUESTS.write().await.insert(
+            request_id.to_string(),
+            test_permission(request_id, session_id),
+        );
+        PERMISSION_WAITERS
+            .write()
+            .await
+            .insert(request_id.to_string(), tx);
+        rx
+    }
+
+    async fn remove_pending_permission(request_id: &str) {
+        PERMISSION_REQUESTS.write().await.remove(request_id);
+        PERMISSION_WAITERS.write().await.remove(request_id);
+    }
+
+    async fn pending_id_for_session(session_id: &str) -> Option<String> {
+        PERMISSION_REQUESTS
+            .read()
+            .await
+            .values()
+            .find(|request| request.session_id == session_id)
+            .map(|request| request.id.clone())
+    }
+
+    /// BUG-111: a `task` subagent permission ask must surface on the parent
+    /// session's permission route (descendant-inclusive), with parent requests
+    /// listed first.
+    #[tokio::test]
+    async fn session_permission_list_includes_descendant_subagent_requests() {
+        let state = Arc::new(ServerState::new());
+        let unrelated_id = "test-perm-unrelated-session";
+        {
+            let mut sessions = state.sessions.lock().await;
+            let parent = opencode_session::Session::new("proj", ".");
+            let mut child = opencode_session::Session::new("proj", ".");
+            child.parent_id = Some(parent.id.clone());
+            let mut grandchild = opencode_session::Session::new("proj", ".");
+            grandchild.parent_id = Some(child.id.clone());
+            sessions.update(parent);
+            sessions.update(child);
+            sessions.update(grandchild);
+        }
+        let (parent_id, child_id, grandchild_id) = {
+            let sessions = state.sessions.lock().await;
+            let parent = sessions
+                .list()
+                .into_iter()
+                .find(|session| session.parent_id.is_none())
+                .expect("parent exists")
+                .id
+                .clone();
+            let child = sessions
+                .list()
+                .into_iter()
+                .find(|session| session.parent_id.as_deref() == Some(parent.as_str()))
+                .expect("child exists")
+                .id
+                .clone();
+            let grandchild = sessions
+                .list()
+                .into_iter()
+                .find(|session| session.parent_id.as_deref() == Some(child.as_str()))
+                .expect("grandchild exists")
+                .id
+                .clone();
+            (parent, child, grandchild)
+        };
+
+        let parent_perm = "test-perm-parent";
+        let child_perm = "test-perm-child";
+        let grandchild_perm = "test-perm-grandchild";
+        let unrelated_perm = "test-perm-unrelated";
+        let _a = insert_pending_permission(parent_perm, &parent_id).await;
+        let _b = insert_pending_permission(child_perm, &child_id).await;
+        let _c = insert_pending_permission(grandchild_perm, &grandchild_id).await;
+        let _d = insert_pending_permission(unrelated_perm, unrelated_id).await;
+
+        let permissions = pending_permissions_for_session(&state, &parent_id).await;
+        let ids: Vec<&str> = permissions.iter().map(|p| p.id.as_str()).collect();
+
+        assert_eq!(
+            permissions.len(),
+            3,
+            "descendants must be included: {ids:?}"
+        );
+        assert_eq!(ids[0], parent_perm, "parent permission listed first");
+        assert!(ids.contains(&child_perm));
+        assert!(ids.contains(&grandchild_perm));
+        assert!(!ids.contains(&unrelated_perm));
+
+        for id in [parent_perm, child_perm, grandchild_perm, unrelated_perm] {
+            remove_pending_permission(id).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn permission_callback_parks_ask_and_reject_returns_permission_denied() {
+        let state = Arc::new(ServerState::new());
+        let session_id = "test-perm-callback-reject";
+        let rules: opencode_permission::PermissionRuleset = Vec::new();
+        let callback = permission_callback_for(state.clone(), session_id.to_string(), rules);
+
+        let handle = tokio::spawn(async move {
+            callback(
+                opencode_tool::PermissionRequest::new("external_directory").with_pattern("/etc/*"),
+            )
+            .await
+        });
+
+        let mut request_id = None;
+        for _ in 0..100 {
+            if let Some(id) = pending_id_for_session(session_id).await {
+                request_id = Some(id);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let request_id = request_id.expect("Ask decision must create a pending request");
+        assert!(!handle.is_finished(), "Ask decision must park the run");
+
+        let _ = reply_permission(
+            State(state.clone()),
+            Path(request_id),
+            Json(ReplyPermissionRequest {
+                reply: "reject".to_string(),
+                message: None,
+            }),
+        )
+        .await
+        .expect("reply should resolve");
+
+        let result = handle.await.expect("callback task should complete");
+        assert!(matches!(
+            result,
+            Err(opencode_tool::ToolError::PermissionDenied(_))
+        ));
+        assert!(pending_id_for_session(session_id).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn permission_callback_parks_ask_and_once_reply_resumes() {
+        let state = Arc::new(ServerState::new());
+        let session_id = "test-perm-callback-once";
+        let callback = permission_callback_for(
+            state.clone(),
+            session_id.to_string(),
+            Vec::<opencode_permission::PermissionRule>::new(),
+        );
+
+        let handle = tokio::spawn(async move {
+            callback(
+                opencode_tool::PermissionRequest::new("external_directory").with_pattern("/etc/*"),
+            )
+            .await
+        });
+
+        let mut request_id = None;
+        for _ in 0..100 {
+            if let Some(id) = pending_id_for_session(session_id).await {
+                request_id = Some(id);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let request_id = request_id.expect("Ask decision must create a pending request");
+
+        let _ = reply_permission(
+            State(state.clone()),
+            Path(request_id),
+            Json(ReplyPermissionRequest {
+                reply: "once".to_string(),
+                message: None,
+            }),
+        )
+        .await
+        .expect("reply should resolve");
+
+        let result = handle.await.expect("callback task should complete");
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn permission_callback_allows_without_prompt_when_ruleset_allows() {
+        use opencode_permission::{PermissionAction, PermissionRule};
+        let state = Arc::new(ServerState::new());
+        let session_id = "test-perm-callback-allow";
+        let rules: opencode_permission::PermissionRuleset = vec![PermissionRule {
+            permission: "external_directory".to_string(),
+            pattern: "*".to_string(),
+            action: PermissionAction::Allow,
+        }];
+        let callback = permission_callback_for(state.clone(), session_id.to_string(), rules);
+
+        let result = callback(
+            opencode_tool::PermissionRequest::new("external_directory").with_pattern("/etc/*"),
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert!(pending_id_for_session(session_id).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn permission_callback_denies_without_prompt_when_ruleset_denies() {
+        use opencode_permission::{PermissionAction, PermissionRule};
+        let state = Arc::new(ServerState::new());
+        let session_id = "test-perm-callback-deny";
+        let rules: opencode_permission::PermissionRuleset = vec![PermissionRule {
+            permission: "external_directory".to_string(),
+            pattern: "*".to_string(),
+            action: PermissionAction::Deny,
+        }];
+        let callback = permission_callback_for(state.clone(), session_id.to_string(), rules);
+
+        let result = callback(
+            opencode_tool::PermissionRequest::new("external_directory").with_pattern("/etc/*"),
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            Err(opencode_tool::ToolError::PermissionDenied(_))
+        ));
+        assert!(pending_id_for_session(session_id).await.is_none());
     }
 }
 
