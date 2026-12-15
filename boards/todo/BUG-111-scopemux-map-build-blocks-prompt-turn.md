@@ -1,0 +1,134 @@
+---
+id: "BUG-111"
+title: "ScopeMux initial map build blocks the prompt turn with no timeout or generic fallback (session appears stalled)"
+priority: "P1"
+type: "bug"
+area: "BUG"
+spec: "invariants/workspace-intelligence.md"
+status: "todo"
+created: "2026-12-15"
+---
+
+# ScopeMux initial map build blocks the prompt turn (session appears stalled)
+
+## Intake
+
+- Source: owner report (2026-12-14). Owner configured a `scopemux` capability
+  profile for `opencode-go/deepseek-v4.1-flash` in
+  `/home/matrillo/apps/c-cpp-projects/opencode.jsonc`, attached
+  `c-alpha-bank/src/account.c`, and the TUI session
+  (`ses_88396fce952e470aa1706b43987cec5d`) sat at the user message with no
+  assistant reply (session was left ~2h before it was closed).
+- Severity: P1 — no assistant output at all; the only workaround is to disable
+  the ScopeMux profile. Violates the invariant that provider failure/exhaustion
+  MUST degrade to generic retrieval and the task MUST still complete.
+- Product: `opencode-modded-rust` (native scopemux provider + prompt retrieval).
+
+## Reproduction (deterministic)
+
+1. In `/home/matrillo/apps/c-cpp-projects` (multi-project sandbox; 24 subprojects
+   plus `terminal-chat-llm/vendor/{curl,json-c}`), start the ORT server and send
+   one prompt with a file part, using a model that matches a `scopemux` profile:
+
+   ```bash
+   sid=$(curl -s -X POST 'http://127.0.0.1:3199/session?directory=/home/matrillo/apps/c-cpp-projects' \
+     -H 'content-type: application/json' -d '{}' | jq -r .id)
+   curl -s -X POST "http://127.0.0.1:3199/session/$sid/prompt" -H 'content-type: application/json' \
+     -d '{"message":"can you explain this file?","model":"opencode-go/deepseek-v4.1-flash",
+          "parts":[{"type":"file","url":"file:///home/matrillo/apps/c-cpp-projects/c-alpha-bank/src/account.c","filename":"account.c"}]}'
+   ```
+
+2. Observe: `/session/status` reports `busy` for many minutes; no assistant
+   message is produced; the `retrieval provider selected` log line is never
+   emitted for the turn (retrieval has not returned). CPU is pinned and server
+   RSS climbs past 1 GB while the `scopemux-map:<root>` worker thread stays in
+   state `R` parsing the workspace.
+
+## Evidence (2026-12-14, installed artifact v0.1.19, native scopemux compiled in)
+
+- `strings` on the shipped binary confirms native symbols: `workspace map
+  unavailable`, `scopemux_queries_missing`, `scopemux-map:`.
+- Same prompt against a small workspace
+  (`/home/matrillo/apps/c-cpp-projects/c-alpha-bank`, 7 C files) completes
+  retrieval quickly and logs:
+  `retrieval provider selected provider=scopemux profile="deepseek-experiment" representation=Search candidates=20 budget=400`,
+  and injects the expected bounded `<system-reminder>ScopeMux search context ...`
+  (see BUG-112 for the log-volume side of the same run).
+- Against the full workspace the map build parsed 1,112 discovered code files,
+  of which **1,038 are under `terminal-chat-llm/vendor`** (vendored curl/json-c),
+  e.g. `vendor/curl/lib/vtls/openssl.c`, `vendor/json-c/tests/*.c`. The map
+  worker was still parsing `vendor/curl` after ~5.5 minutes, RSS > 1 GB, and
+  stderr had grown to ~2.5 GB before the repro was killed.
+- The turn's model call never starts because retrieval is awaited before the
+  user message/model request proceeds (`crates/opencode-session/src/prompt.rs`
+  around the `retrieve(...).await` call).
+
+## Root cause
+
+`opencode_session::retrieval::retrieve()` awaits
+`ScopemuxProvider::retrieve()` (`crates/opencode-scopemux/src/provider.rs`),
+which calls `crate::shared_registry().acquire(&request.workspace_root)`
+**synchronously**. `WorkspaceMapRegistry::acquire` blocks on
+`init_rx.recv()` (`crates/opencode-scopemux/src/supervisor.rs`) while
+`worker_main` → `build_initial` parses the entire workspace root. There is:
+
+- no timeout / cancellation on the initial build,
+- no progress or partial result,
+- no degrade-to-generic while it runs (the fallback only triggers after the
+  provider returns `Err`), and
+- a blocking call inside an async task, occupying a Tokio worker for the whole
+  build.
+
+The workspace root is the whole multi-project session directory, and map
+discovery does not exclude `vendor/` (it is absent from `EXCLUDED_DIRS` in
+`crates/opencode-types/src/workspace.rs`), so the build indexes a full vendored
+curl/json-c tree the user never asked about.
+
+## Required changes (decided; implement these, not a workaround)
+
+1. **Never block the prompt turn on initial map build.** `acquire`/`build_initial`
+   must not run on a Tokio worker and must not be awaited unbounded. Start/await
+   the build via `spawn_blocking` (or make the supervisor capability async), and
+   have retrieval wait at most a short bounded timeout for the map to become
+   ready. Default timeout: **5 s**, overridable via
+   `OPENCODE_SCOPEMUX_BUILD_TIMEOUT_MS`. On timeout or any build error, the
+   provider returns unavailable so `retrieval::retrieve` falls back to the
+   generic provider for that turn and the turn completes normally.
+2. **Let the build continue off-path.** After a turn falls back, the worker keeps
+   building; a later turn can use the map once fresh. Report freshness
+   (`Unknown`/`Lagging`/`Fresh`) rather than blocking silently.
+3. **Exclude vendored dependency trees from map discovery.** Add `vendor` to
+   `EXCLUDED_DIRS` (`crates/opencode-types/src/workspace.rs:94`) — shared by the
+   supervisor, watcher, and grep — and add a test that `vendor/` files are not
+   discovered. (Do not narrow the session workspace root itself; the root stays
+   the session directory.)
+4. **Surface the fallback.** Record the fallback reason
+   (`ProviderUnavailable` / timeout) and keep the existing
+   `retrieval provider selected` log accurate (`provider=generic`, profile
+   recorded) so the stall is diagnosable instead of silent.
+
+## Done When
+
+- A file-part prompt on a large workspace with a `scopemux` profile returns an
+  assistant reply within the bounded timeout (via ScopeMux when the map is ready,
+  otherwise via generic fallback with a recorded reason).
+- No prompt turn blocks indefinitely on initial map build; no Tokio worker is
+  occupied by `build_initial`.
+- `vendor/` code files are excluded from the map. On this workspace the map
+  discovery drops from ~1,112 files to ~74 non-vendored files.
+- Tests: (a) a slow/unready map build triggers generic fallback and the turn
+  completes; (b) `vendor/` is excluded from discovery; (c) supervisor build runs
+  off the async runtime thread.
+
+## Links
+
+- `BUG-112` unbounded scopemux-core logging during the same build
+- `BUG-103` per-session memory bound (related RSS risk)
+- `SCOPE-015` persistent workspace map foundation
+- `SCOPE-020` ScopeMux live-usage / owner-QA gate (this defect blocks a clean pass)
+- `invariants/workspace-intelligence.md` (degrade-to-generic requirement)
+- Session: `ses_88396fce952e470aa1706b43987cec5d` (dir `/home/matrillo/apps/c-cpp-projects`)
+
+## Disposition
+
+Open — filed from owner report 2026-12-14; reproduced 2026-12-14.
