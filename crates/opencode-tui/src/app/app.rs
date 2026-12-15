@@ -4196,9 +4196,8 @@ impl App {
         };
 
         let permissions = client
-            .list_permissions()?
+            .list_session_permissions(session_id)?
             .into_iter()
-            .filter(|request| request.session_id == session_id)
             .map(|request| map_api_permission_request(&request))
             .collect::<Vec<_>>();
         self.context.set_pending_permissions(permissions.len());

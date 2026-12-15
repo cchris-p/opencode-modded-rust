@@ -30,10 +30,15 @@ ORT self-QA checks:
                    step until the question is answered (BUG-056).
   permission-pause A pending permission ask parks the run: no further model
                    step until the permission is answered.
+  child-permission-pause A pending permission ask inside a `task` subagent
+                   parks the run and surfaces on the parent session route
+                   (BUG-111).
   tui-question-pause   Real TUI shows the question prompt and the run stays
                    parked until it is answered.
   tui-permission-pause Real TUI shows the permission prompt and the run stays
                    parked until it is answered.
+  tui-child-permission-pause Real TUI shows a child subagent's permission
+                   prompt on the parent session and stays parked.
   tui-settings-back    Esc from Settings > Provider returns to the previous
                    session (transcript visible), not a blank Home. Regression
                    net for BUG-085.
@@ -53,8 +58,10 @@ run() {
     tui-interrupt)  exec "$HERE/ort-qa-tui-interrupt.sh" "${@:2}" ;;
     question-pause)   exec "$HERE/ort-qa-pause.sh" question "${@:2}" ;;
     permission-pause) exec "$HERE/ort-qa-pause.sh" permission "${@:2}" ;;
+    child-permission-pause) exec "$HERE/ort-qa-pause.sh" child "${@:2}" ;;
     tui-question-pause)   exec "$HERE/ort-qa-tui-pause.sh" question "${@:2}" ;;
     tui-permission-pause) exec "$HERE/ort-qa-tui-pause.sh" permission "${@:2}" ;;
+    tui-child-permission-pause) exec "$HERE/ort-qa-tui-pause.sh" child "${@:2}" ;;
     tui-settings-back)    exec "$HERE/ort-qa-tui-settings-back.sh" "${@:2}" ;;
     tui-thinking-hidden)  exec "$HERE/ort-qa-tui-thinking.sh" "${@:2}" ;;
     tui-mouse)            exec "$HERE/ort-qa-tui-mouse.sh" "${@:2}" ;;
@@ -74,8 +81,10 @@ case "${1:-}" in
     "$HERE/ort-qa-tui-interrupt.sh"
     "$HERE/ort-qa-pause.sh" question
     "$HERE/ort-qa-pause.sh" permission
+    "$HERE/ort-qa-pause.sh" child
     "$HERE/ort-qa-tui-pause.sh" question
     "$HERE/ort-qa-tui-pause.sh" permission
+    "$HERE/ort-qa-tui-pause.sh" child
     "$HERE/ort-qa-tui-settings-back.sh"
     "$HERE/ort-qa-tui-thinking.sh"
     "$HERE/ort-qa-tui-mouse.sh"

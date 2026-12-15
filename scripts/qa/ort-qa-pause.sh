@@ -10,6 +10,7 @@
 #
 #   scripts/qa/ort-qa-pause.sh question    # BUG-056: question parks the run
 #   scripts/qa/ort-qa-pause.sh permission  # permission ask parks the run
+#   scripts/qa/ort-qa-pause.sh child       # BUG-111: child task permission parks
 #
 # Both are model-agnostic (shared OpenAI-compatible path) and run on an isolated
 # HOME/DB with a scrubbed environment.
@@ -23,8 +24,9 @@ MODE="${1:-question}"
 case "$MODE" in
   question)   SCENARIO="question_call" ;;
   permission) SCENARIO="permission_call" ;;
+  child)      SCENARIO="child_permission_call" ;;
   *)
-    echo "usage: $0 question|permission" >&2
+    echo "usage: $0 question|permission|child" >&2
     exit 2
     ;;
 esac
@@ -46,6 +48,19 @@ if [ "$MODE" = "question" ]; then
     echo "FAIL[$SCENARIO]: question tool did not produce a pending ask"
     exit 1
   fi
+elif [ "$MODE" = "child" ]; then
+  if ! PENDING_ID="$(qa_wait_session_permission_pending "$QA_SID" 20)"; then
+    qa_log "no pending child permission appeared; mock log tail:"
+    tail -20 "$QA_MOCK_LOG" >&2 || true
+    echo "FAIL[$SCENARIO]: child permission ask did not produce a pending request on the parent route"
+    exit 1
+  fi
+  CHILD_PERM_SID="$(qa_pending_permission_session "$QA_SID")"
+  if [ -z "$CHILD_PERM_SID" ] || [ "$CHILD_PERM_SID" = "$QA_SID" ]; then
+    echo "FAIL[$SCENARIO]: expected a descendant session permission, got session '${CHILD_PERM_SID}' (parent $QA_SID)"
+    exit 1
+  fi
+  qa_log "child permission owned by session=$CHILD_PERM_SID parent=$QA_SID"
 else
   if ! PENDING_ID="$(qa_wait_permission_pending "$QA_SID" 20)"; then
     qa_log "no pending permission appeared; mock log tail:"
