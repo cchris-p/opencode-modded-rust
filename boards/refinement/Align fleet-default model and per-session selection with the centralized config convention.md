@@ -43,7 +43,8 @@ approves the invariant doc and the picker-semantics change below.
   default" writes the tracked `jsonc`) and **T4** (no ambient env default;
   remove the `OPENCODE_TUI_MODEL` env transport by threading `--model`/`serve
   --model` explicitly). Invariants are in `invariants/model-selection.md`.
-- Still open: the three owner decisions below.
+- Decisions D1-D3 resolved 2026-12-15 using the recommended option (D1=A,
+  D2=A, D3=A). Ready to implement via `handoffs/H-031`.
 
 ## Owner expectation (recorded this session)
 
@@ -102,16 +103,22 @@ approves the invariant doc and the picker-semantics change below.
 
 ## Streamlined approach (proposal)
 
-1. **One source for the fleet default.** Generate `DEFAULT_MODEL` from
-   `opencode/opencode.base.json` (build-time codegen) or add a CI/release parity
-   guard that fails when the constant differs from the centralized base. Keep
-   the constant only as an offline fallback.
+1. **One source for the fleet default — parity guard.** Add a Rust test that
+   reads the centralized base (`$OPENCODE_STANDARDS_DIR` or
+   `~/standards/opencode/opencode.base.json`) and asserts `DEFAULT_MODEL`
+   matches, skipping cleanly when the file is absent (CI hosts without
+   standards). Optionally mirror the same check in
+   `opencode-config-drift`. Chosen over build-time codegen so builds never
+   depend on a standards checkout.
 2. **Session-scoped picker.** `Enter` on a model sets the model for the current
    session only; persist it on the next assistant turn; do not write config.
    Reword the toast to session language.
 3. **Explicit "set workspace default" action.** A separate, confirmed action
    writes the **tracked** `opencode.jsonc` (never the ignored `opencode.json`
    overlay). This is the only in-product path to a persistent workspace pin.
+   Use a minimal comment-preserving top-level `"model"` setter (replace the
+   existing value or insert after the opening `{`; remove the key on reset);
+   `jsonc-parser` only parses today — there is no writer.
 4. **No ambient defaults — remove the model env plumbing (migrate, do not just
    delete).** Thread the launch model explicitly: `tui --model` →
    `run_tui(model)` → TUI argument, and `serve --model` on the spawned server's
@@ -126,6 +133,28 @@ approves the invariant doc and the picker-semantics change below.
    recorded model instead of the global `current_model`.
 6. **Reconcile docs and invariants** (`docs/provider-setup.md`,
    `invariants/model-selection.md`).
+
+## Implementation notes / risks
+
+- **JSONC write is the main new mechanism.** Tracked workspace config is
+  `opencode.jsonc` (may have comments); `jsonc-parser` has no editor/writer.
+  The explicit set-default and reset paths need a small, tested, text-level
+  top-level `model` setter/remover that preserves comments and other keys.
+- **D1 is safe for current ORT profiles.** Verified `_opencode_rust_profile`
+  (dolphin/local/qwen4) and the colab-glm/colab-qwen4 scripts all launch with
+  `tui --model`; `_opencode_rust_exec` also passes args through. The
+  `opencode-use-*` functions set `OPENCODE_CONFIG_CONTENT` for vanilla; under
+  D1 ORT ignores its `model` (intended).
+- **Cross-repo ordering.** Ship ORT explicit-arg plumbing (`serve --model`, TUI
+  arg) before removing the standards `_opencode_rust_exec` export of
+  `OPENCODE_TUI_MODEL`, or `Settings > Provider` regresses (`BUG-077`).
+- **Tests to update.** `routes.rs` `model_selection_source_tests` and the
+  `loader.rs` model-only env-content tests assume the env path; convert them to
+  explicit-arg/ignored-model assertions. TUI tests using the env are hermetic
+  via `OPENCODE_TUI_MODEL` and must use the new arg.
+- **Existing cards.** `BUG-077` is closed by T4's `serve --model`; record the
+  link/supersession. `FEAT-015`'s project-level persistence is superseded by
+  T3; record the note (do not edit its lane without owner direction).
 
 ## Invariant plan
 
@@ -258,37 +287,17 @@ Low value, optional:
 - `ProviderSetupInfo.authoritative_path` (`routes.rs:9417,9645`) is always the
   literal `"Settings > Provider"`; the UI could render a constant instead.
 
-## Open decisions (owner sign-off)
+## Resolved decisions (owner approved 2026-12-15)
 
-Each has a recommended default; none blocks the invariants doc.
-
-### D1 — May `OPENCODE_CONFIG` / `OPENCODE_CONFIG_CONTENT` set the chat model?
-- **A (recommended):** No. Only an invocation's `--model` and tracked workspace
-  config may set the model. Env config files still load providers/permissions,
-  but their `model` is ignored. This deletes `MODEL_SOURCE_CUSTOM_CONFIG`,
-  `MODEL_SOURCE_ENV_CONFIG_CONTENT`, and the model-only suppression logic.
-- **B:** Yes. Keep them as explicit per-invocation profile overrides; the
-  suppression logic stays and the "only hardcoded workspace config" rule is
-  looser.
-- Impact of A: the colab-glm / colab-qwen4 overlays and `opencode-use-auto` must
-  pass `--model` instead of relying on an overlay `model`. Cross-repo standards
-  change; schedule before switching.
-
-### D2 — What happens to reset-to-default?
-- **A (recommended):** Repoint the existing `d` reset to clear the tracked
-  `opencode.jsonc` "set workspace default" pin (with confirmation). One reset
-  experience.
-- **B:** Remove the reset API/route/shortcut; users edit the tracked config
-  directly.
-- Note: today's reset targets `<workspace>/opencode.json`, which is ignored when
-  a `jsonc` sibling exists, so it is already dead/misleading either way.
-
-### D3 — Fold the remaining `OPENCODE_TUI_*` env vars into an explicit `TuiLaunch`?
-- **A (recommended):** Now — one struct for `base_url`, `model`, `prompt`,
-  `agent`, `session`. Removes the env set/read path and the `resolve_tui_base_url`
-  localhost probe in the same migration. Larger diff but avoids a second pass.
-- **B:** Defer — do only `model` (required by T4) and leave the other env vars
-  for a follow-up card.
+- **D1 = A:** `OPENCODE_CONFIG` / `OPENCODE_CONFIG_CONTENT` keep loading
+  providers/permissions but their `model` is ignored; only `--model` (per
+  launch) and tracked workspace config set the model. Verified ORT profiles and
+  colab scripts already pass `--model`, so no immediate profile breakage.
+- **D2 = A:** Repoint the `d` reset to clear the tracked `opencode.jsonc`
+  "set workspace default" pin (confirmation required).
+- **D3 = A:** Fold all TUI launch env vars (`base_url`, `model`, `prompt`,
+  `agent`, `session`) into one explicit `TuiLaunch` struct and drop the
+  `OPENCODE_TUI_*` set/read path plus the localhost `resolve_tui_base_url` probe.
 
 ## Gates
 
@@ -308,8 +317,8 @@ is drafted and uncommitted.
 `crates/opencode-config/src/loader.rs` (lines 23, 169, 223), and
 `crates/opencode-tui/src/app/app.rs` (`persist_model_selection`,
 `apply_session_model`).
-**First action:** T3 and T4 are approved. Resolve the three open decisions
-(D1 env-config model, D2 reset behavior, D3 `TuiLaunch` scope) in the "Open
-decisions" section, then split implementation into reviewable sub-items.
+**First action:** Implementation is ready. Execute
+`handoffs/H-031-model-default-per-session-selection-handoff.md` (items:
+`FEAT-099`). D1-D3 resolved (A/A/A).
 **Do not:** change FEAT-015 behavior beyond the approved session-scoped picker,
 or change the fleet default, without explicit owner direction.

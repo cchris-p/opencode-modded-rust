@@ -117,8 +117,11 @@ must not be read as current behavior.
 
 ### T1 — One source for the fleet default
 - Rule: the fleet default model is declared once in the centralized standards
-  config (`opencode/opencode.base.json`) and ORT derives or parity-checks its
-  `DEFAULT_MODEL` against it. A mismatch fails the release.
+  config (`opencode/opencode.base.json`) and ORT parity-checks its
+  `DEFAULT_MODEL` against it; a mismatch fails. A parity guard (test reading
+  `$OPENCODE_STANDARDS_DIR` or `~/standards/opencode/opencode.base.json`, skipped
+  cleanly when absent) is chosen over build-time codegen so builds do not depend
+  on a standards checkout.
 - Why: avoids a hand-synced duplicate and a silent split between ORT and vanilla.
 - Status: not implemented (constant is manual today).
 
@@ -133,13 +136,15 @@ must not be read as current behavior.
 ### T3 — Picker selection is session-scoped
 - Rule: choosing a model affects the current session only. It is persisted on
   the session (durable across leave/return and TUI/server restart) and never
-  writes config. A separate, explicit "set workspace default" action writes the
-  tracked `opencode.jsonc`.
+  writes config. A separate, explicit, confirmed "set workspace default" action
+  writes the tracked `opencode.jsonc` via a comment-preserving top-level `model`
+  setter; `d` reset clears that same tracked pin.
 - Why: matches the owner's expectation that a per-session choice is not a global
   or workspace default; removes the dead/misleading overlay write (`FEAT-015`
-  behavior to be revisited).
+  behavior is superseded by owner approval 2026-12-15).
 - Status: not implemented; current picker writes `<workspace>/opencode.json` and
-  shows a "saved for new sessions" toast.
+  shows a "saved for new sessions" toast. `jsonc-parser` has no writer, so the
+  tracked-config setter is a small new tested mechanism.
 
 ### T4 — No ambient default from the environment
 - Rule: a launch model is honored only from the invocation's explicit `--model`
@@ -155,9 +160,11 @@ must not be read as current behavior.
   `effective_provider_setup`. Update the standards `_opencode_rust_exec` to stop
   exporting `OPENCODE_TUI_MODEL` (the `--model` is already in its argv) while
   keeping its `env -u OPENCODE_CONFIG_CONTENT -u OPENCODE_CONFIG_DIR` isolation.
-  `OPENCODE_CONFIG` / `OPENCODE_CONFIG_CONTENT` are upstream-compatible profile
-  inputs, not ORT-owned plumbing, so they stay — only their `model` as an
-  *inherited default* is disallowed.
+  `OPENCODE_CONFIG` / `OPENCODE_CONFIG_CONTENT` are upstream-compatible inputs
+  for providers/permissions, not ORT-owned plumbing, so the variables stay — but
+  their `model` is ignored for the chat model (owner decision D1=A, 2026-12-15).
+  ORT launch profiles and the colab scripts already pass `tui --model`, so no
+  profile breakage is expected.
 - Status: not implemented. The inherited `OPENCODE_TUI_MODEL` still wins, and
   `serve` has no model argument, which is exactly why the launcher exports the
   env as a workaround for `BUG-077`.
@@ -174,10 +181,11 @@ must not be read as current behavior.
 
 ## Known Conflicts Or Gaps
 
-- **`FEAT-015` vs T3.** `FEAT-015` deliberately made manual selection
-  workspace-level (persist to `<workspace>/opencode.json`, "default for new
-  sessions"). T3 reverses that to session-scoped with an explicit persist action.
-  Owner decision required; do not change shipped behavior silently.
+- **`FEAT-015` vs T3 (resolved).** `FEAT-015` deliberately made manual
+  selection workspace-level. The owner approved T3 (session-scoped picker +
+  explicit tracked-config default, D2=A repointed reset) on 2026-12-15. Record
+  the supersession note on `FEAT-015`; do not alter its lane without owner
+  direction.
 - **`docs/provider-setup.md` drift.** Lines 20 and 28-30 describe project-level
   persistence and `json`→`jsonc` precedence that the runtime-overlay rule
   (`loader.rs:169`) changed. The doc must be reconciled with either the current
