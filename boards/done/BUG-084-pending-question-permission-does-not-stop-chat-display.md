@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "todo"
+status: "done"
 created: "2026-12-04"
-updated: "2026-12-13"
+updated: "2026-12-15"
 ---
 
 # Parity evaluation: pending question/permission prompt must not leave the chat looking active
@@ -54,6 +54,38 @@ defect is absent.
   filled table as the evidence record.
 - **If a real main-session question/permission divergence remains, keep it in `todo`**
   with only that gap and its scope. Do not reopen the full recurrence list.
+
+## Parity evaluation result (2026-12-15) - DONE
+
+Reference commit: vanilla source checkout at `$HOME/repos/opencode-modded`,
+branch `dev`, fetched fresh: `f54ce313b99a6661d7758ad042f7a6e05c8e0972`
+(unchanged from the recorded pin). Vanilla binary was not run.
+
+QA checks (`scripts/qa/ort-qa.sh`, development build):
+
+- `question-pause` (server): PASS - pending prompt parked the run, resumed only after answer.
+- `permission-pause` (server): PASS - pending prompt parked the run, resumed only after answer.
+- `tui-question-pause`: PASS - pane showed `Question` modal + `waiting for your answer`, no spinner/running; resumed after answer.
+- `tui-permission-pause`: PASS - pane showed `Permission` modal + `waiting for your answer`, no spinner/running; resumed after answer.
+
+Filled parity table:
+
+| # | Result | ORT code path vs vanilla code | Disposition |
+|---|---|---|---|
+| 1 | PASS | `question_callback_for` (`crates/opencode-server/src/routes.rs:7842`) awaits its waiter; vanilla `question.ask` (`packages/opencode/src/tool/question.ts:24`) awaits `Question.Service.ask` (`packages/opencode/src/question/index.ts`, Deferred). No second provider step. | Parity |
+| 2 | PASS | `permission_callback` (`routes.rs:4892`) awaits its waiter; vanilla `Permission.ask` (`packages/opencode/src/permission/index.ts:67`) awaits Deferred after rule evaluation. | Parity |
+| 3 | PASS | Child runner installs `with_ask_question_callback(question_callback_for(...))` (`routes.rs:4112`); `pending_questions_for_session` includes descendants (`routes.rs:8012`); vanilla child asks publish with child sessionID and TUI aggregates children (`packages/tui/src/routes/session/index.tsx:236-239`). | Parity (BUG-056 option A) |
+| 4 | DIVERGENT | Vanilla child tool context asks with child sessionID (`packages/opencode/src/session/tools.ts:60,81`); TUI aggregates child permissions (`routes/session/index.tsx:232-235`). ORT child runner has no `with_ask_callback` (`routes.rs:4112`), so `ToolContext::ask_permission` returns `Ok(())` (`crates/opencode-tool/src/tool.rs:619-625`) and the ask auto-approves; TUI also filters permissions to the exact active session (`crates/opencode-tui/src/app/app.rs:4198-4200`). | Tracked separately in **BUG-111** |
+| 5 | PASS (equivalent) | Vanilla TUI consumes `permission.asked` / `question.asked` events directly (`packages/tui/src/context/sync.tsx:196,243`). ORT server emits `session.updated` on `question.request` (`routes.rs:7892`) and `permission.request` (`routes.rs:4967`); TUI `SessionUpdated` syncs immediately or stores `pending_session_sync` (200 ms throttle, `app.rs:64-72,1132`) and Tick retries. `sync_session_from_server` calls `sync_pending_interactions` during running. No drop/coalesce loss observed. | Equivalent transport, no defect |
+| 6 | PASS (equivalent) | Vanilla hides `session_prompt` and renders the permission/question prompt while one is pending (`packages/tui/src/routes/session/index.tsx:240-241,1297-1307`), so no active spinner is visible. ORT sets `awaiting_input` from open prompt booleans (`app.rs:5228,5315`), suppresses the spinner (`app.rs:5242`), and shows `waiting for your answer` (`crates/opencode-tui/src/components/prompt.rs:1562`). | Parity on the defect; prompt stays visible with waiting text |
+
+Done rule applied: checks #1-#2 pass; #3/#5/#6 are vanilla-identical or
+behaviorally equivalent; the remaining #4 difference is tracked on its own
+card (`BUG-111`). Moved to `done`.
+
+Follow-up filed: **BUG-111** - child `task` subagent permission asks auto-approve
+and are not surfaced in the parent TUI.
+
 
 The sections below are the historical investigation trail for this card.
 
