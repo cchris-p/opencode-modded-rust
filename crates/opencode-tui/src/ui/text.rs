@@ -53,6 +53,29 @@ pub fn highlight_text<'a>(text: &'a str, color: ratatui::style::Color) -> Span<'
     Span::styled(text, ratatui::style::Style::default().fg(color))
 }
 
+/// Render a session title without decorative markdown syntax.
+///
+/// Stored titles can contain leading Markdown heading markers or `**` emphasis
+/// from generation or manual naming. The TUI display strips those markers while
+/// leaving the stored title untouched.
+pub fn session_title_display(title: &str) -> String {
+    let mut text = title.trim().replace("**", "");
+    loop {
+        let trimmed = text.trim_start();
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            let rest = rest.trim_start_matches('#');
+            if rest.is_empty() {
+                return String::new();
+            }
+            if rest.chars().next().is_some_and(|c| c.is_whitespace()) {
+                text = rest.trim_start().to_string();
+                continue;
+            }
+        }
+        return trimmed.to_string();
+    }
+}
+
 /// Abbreviate a leading home-directory prefix to `~`.
 ///
 /// The home directory itself becomes `~`; a path nested under it keeps its
@@ -91,7 +114,19 @@ pub fn workspace_location_label(path: &str, branch: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{abbreviate_home, workspace_location_label};
+    use super::{abbreviate_home, session_title_display, workspace_location_label};
+
+    #[test]
+    fn session_title_display_strips_markdown_markers() {
+        assert_eq!(session_title_display("**Track the bug**"), "Track the bug");
+        assert_eq!(
+            session_title_display("# **Track the bug**"),
+            "Track the bug"
+        );
+        assert_eq!(session_title_display("## Track the bug"), "Track the bug");
+        assert_eq!(session_title_display("  Plain title  "), "Plain title");
+        assert_eq!(session_title_display("#1 issue"), "#1 issue");
+    }
 
     #[test]
     fn abbreviate_home_rewrites_nested_paths_and_home_itself() {
