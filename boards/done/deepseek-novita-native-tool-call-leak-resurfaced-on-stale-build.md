@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/providers.md"
-status: "qa"
+status: "done"
 created: "2026-10-12"
-updated: "2026-10-24"
+updated: "2026-12-15"
 ---
 
 # Novita DeepSeek native tool-call leak resurfaced from a build without the BUG-060/BUG-061 normalization
@@ -232,3 +232,8 @@ the product. This is distinct from `INFRA-003`, which is a CI clean-clone build 
   from `origin/development`.
 - Do not paste TSS candidate/appointment payloads from the transcript into this card; reference the
   transcript path only.
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: Synced-build replay PASS (6/6 tool executions, no native-token leak); flush fix + stale-build guard recorded; all remaining investigation done.

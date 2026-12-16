@@ -5,9 +5,9 @@ priority: "P1"
 type: "docs"
 area: "INFRA"
 spec: "invariants/release-deployment.md"
-status: "qa"
+status: "done"
 created: "2026-11-05"
-updated: "2026-11-17"
+updated: "2026-12-15"
 ---
 
 # Capture The Main-Release Fleet Deployment Invariant And Runbook
@@ -114,3 +114,8 @@ and runbook to match the shipped automation and move to QA/done.
   enforcement point and need no change.
 - QA gate: confirm the invariant and runbook read correctly against the shipped
   `v0.1.5` release/deploy behavior, then close.
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: Invariant/runbook reviewed against shipped automation; all twelve rules map to enforcement points; no change needed.

@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "QA"
 spec: "invariants/coding-session-behavior.md"
-status: "qa"
+status: "done"
 created: "2026-10-07"
 ---
 
@@ -136,3 +136,8 @@ check that actually drives a tool call is recorded on `FEAT-067`.
   byte-accurate reconstructions where not. Note the provenance of each fixture in a comment line or
   companion note.
 - This card is the first slice of `EPIC-001`; B/C/D follow once the net exists.
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: Offline fixture harness only; all acceptance criteria checked, provider/session tests pass; PR #135 merged; no live session required.

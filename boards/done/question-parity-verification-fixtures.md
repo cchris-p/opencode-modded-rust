@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: ""
-status: "qa"
+status: "done"
 predecessors: ""
 created: "2026-09-21"
 ---
@@ -78,3 +78,8 @@ Focused tests or smoke fixtures for:
 - `FEAT-039` session-scoped question API parity.
 - `FEAT-040` question runtime event and lifecycle parity.
 - `FEAT-041` TUI question prompt UX parity.
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: All acceptance criteria checked; schema/output/ownership/lifecycle/TUI fixtures consolidated and passing; committed to development.

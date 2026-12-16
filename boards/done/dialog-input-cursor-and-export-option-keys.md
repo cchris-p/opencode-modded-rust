@@ -5,9 +5,9 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "qa"
+status: "done"
 created: "2026-09-21"
-updated: "2026-09-23"
+updated: "2026-12-15"
 ---
 
 # Dialog text inputs lack cursor navigation and the export option toggles capture digits
@@ -295,3 +295,7 @@ existing prompt cursor model; do not re-litigate during implementation.
 
 - https://github.com/cchris-p/opencode-modded-rust/pull/83
 
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: All acceptance criteria met; shared DialogTextInput cursor/word/export tests and full opencode-tui suite pass; PR #83 merged.

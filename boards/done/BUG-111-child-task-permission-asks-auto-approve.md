@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "qa"
+status: "done"
 created: "2026-12-15"
 updated: "2026-12-15"
 ---
@@ -123,3 +123,8 @@ Implemented on branch `bug/BUG-111-child-task-permission-asks` and merged into
   `Permission` prompt + `waiting for your answer`, stayed parked 4s, resumed).
 - Existing pause regressions re-run: `question-pause`, `permission-pause`,
   `tui-question-pause`, `tui-permission-pause` all PASS.
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: PR #276 merged; `child-permission-pause` and `tui-child-permission-pause` PASS; 5 server permission tests + 325 TUI tests pass.

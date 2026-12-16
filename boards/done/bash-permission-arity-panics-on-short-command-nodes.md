@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "qa"
+status: "done"
 created: "2026-09-26"
 ---
 
@@ -98,3 +98,8 @@ The permission layer must tolerate short nodes; a panic here is fatal to the run
 Live observation of two concurrent `deepseek/deepseek-flash` sessions (see `BUG-051`) found them
 slowly progressing rather than wedged, consistent with this panic having been the root cause of the
 earlier hard stall (already fixed here). Dated context only; `qa` status and scope unchanged.
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: Deterministic repro panic then 16/16 permission tests after clamp; workspace check/fmt clean; PR #120 merged.

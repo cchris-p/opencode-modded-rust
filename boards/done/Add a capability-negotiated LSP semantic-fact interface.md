@@ -5,9 +5,9 @@ priority: "P1"
 type: "feature"
 area: "LSP"
 spec: "wiki/scopemux-lsp-boundary.md"
-status: "qa"
+status: "done"
 created: "2026-11-05"
-updated: "2026-11-05"
+updated: "2026-12-15"
 ---
 
 # Add a capability-negotiated LSP semantic-fact interface
@@ -95,3 +95,8 @@ logic or depend directly on LSP types and availability.
 - `SCOPE-011` Out-of-process WIP transport (does not apply to this in-process LSP fact
   interface).
 - `wiki/scopemux-lsp-boundary.md`
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: QA verification complete: 17/17 LSP tests incl. fake-server cache/capability/timeout plus real rust-analyzer smoke; PR #150 merged.

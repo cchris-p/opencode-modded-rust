@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: ""
-status: "qa"
+status: "done"
 predecessors: ""
 created: "2026-09-21"
 ---
@@ -80,3 +80,8 @@ from vanilla.
 
 - `GATE-002` question-tool full parity - parent gate.
 - `FEAT-038` question schema and tool contract parity - execution path that intentionally omits the assert.
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: All acceptance criteria checked; permission/agentic tool-availability tests pass; deviation documented; committed to development.

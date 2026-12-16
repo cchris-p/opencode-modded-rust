@@ -5,9 +5,9 @@ priority: "P1"
 type: "feature"
 area: "FUTURE-PROOFING"
 spec: "wiki/harness-substrate.md"
-status: "qa"
+status: "done"
 created: "2026-10-24"
-updated: "2026-10-25"
+updated: "2026-12-15"
 ---
 
 # Define stable-core and volatile-policy boundaries
@@ -123,3 +123,8 @@ Verification (2026-10-25):
 
 Deferred to `DECISION-003`: the data-driven registry with owner/threshold/fallback metadata, and the
 Jev/Laya engine clients (`DECISION-004`). No runtime loop consumes the boundary yet, by design.
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: All acceptance criteria mapped to architecture tests; deterministic boundary + layer tests pass.

@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "qa"
+status: "done"
 created: "2026-11-11"
-updated: "2026-11-11"
+updated: "2026-12-15"
 ---
 
 # Esc cannot leave Settings/Provider; it is swallowed by the session interrupt keybind
@@ -66,3 +66,8 @@ target; `BUG-072` covers only the swallowed key.
 - `FEAT-073` Hide model text outside the model and provider menus — Settings remains the place to see
   providers/models; this restores leaving it.
 - `BUG-071` Session step budget — unrelated, same `app.rs` key dispatch area.
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: Owner follow-up confirms Esc now leaves Settings; return-target defect split to BUG-085 (fixed); PR #182 merged.

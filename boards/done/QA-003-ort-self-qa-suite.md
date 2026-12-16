@@ -5,9 +5,9 @@ priority: "P1"
 type: "feature"
 area: "QA"
 spec: "wiki/agent-debugging-without-tui.md"
-status: "qa"
+status: "done"
 created: "2026-12-04"
-updated: "2026-12-04"
+updated: "2026-12-15"
 ---
 
 # ORT self-QA suite: agent-driven, model-agnostic integrated verification
@@ -220,3 +220,8 @@ Verification on `development` (`188c181`):
   artifact, including `question-pause`, `permission-pause`,
   `tui-question-pause`, `tui-permission-pause`, and the 8s inter-press
   `tui-interrupt`.
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: Self-QA suite shipped in v0.1.7 and `scripts/qa/ort-qa.sh all` passed on the deployed binary.

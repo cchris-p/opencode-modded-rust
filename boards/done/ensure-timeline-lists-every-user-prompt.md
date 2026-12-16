@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "qa"
+status: "done"
 created: "2026-09-23"
 ---
 
@@ -230,3 +230,8 @@ Residual Rust gaps (the actual work on this card):
   320-message session and `Enter` on the first entry scrolled the session view to the first
   prompt.
 - PR: https://github.com/cchris-p/opencode-modded-rust/pull/92
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: Tests plus live PTY TUI check recorded (Timeline 1/11 on 320-message session, Enter jumps to top); PR #92 merged.

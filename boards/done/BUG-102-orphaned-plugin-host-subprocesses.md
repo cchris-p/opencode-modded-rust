@@ -5,9 +5,9 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "qa"
+status: "done"
 created: "2026-12-12"
-updated: "2026-12-12"
+updated: "2026-12-15"
 ---
 
 # Orphaned `plugin-host` subprocesses outlive their server and keep burning CPU
@@ -188,3 +188,8 @@ exercised on mb1 (Linux), closing the previously-pending Linux checks:
 
 All "Done When" criteria are now met on Linux and macOS. Card left in `qa` per the
 filing instruction; eligible to promote to `done` with this evidence.
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: All Done When criteria met on Linux (v0.1.18 deployed QA) and macOS; startup reaper, graceful shutdown, PDEATHSIG verified; PR #265.

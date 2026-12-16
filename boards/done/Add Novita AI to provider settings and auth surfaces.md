@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: ""
-status: "qa"
+status: "done"
 created: "2026-10-07"
 ---
 
@@ -91,3 +91,8 @@ driven headlessly through the built server (`target/debug/opencode serve`, commi
 - A tool-execution failure surfaced during this QA (the model leaks native DeepSeek tool tokens in
   content, so tools do not execute). That is a separate runtime defect tracked by `BUG-060`, not this
   card's scope.
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: Live QA PASS on provider surfaces (2026-10-08); settings/auth/API surfaces verified; in a stable release since v0.1.0.

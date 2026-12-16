@@ -5,9 +5,9 @@ priority: "P2"
 type: "chore"
 area: "INFRA"
 spec: "AGENTS.md"
-status: "qa"
+status: "done"
 created: "2026-12-12"
-updated: "2026-12-13"
+updated: "2026-12-15"
 ---
 
 # SCOPEMUX_SKIP_NATIVE_BUILD test builds fail to link
@@ -117,3 +117,8 @@ actionable-warning fallback.
 - `FEAT-094` Sail Research provider (hit this during verification)
 - `QA-004` Sail live smoke test
 - `INFRA-006` Prebuilt native artifact bundles
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: Agent-run verification covers acceptance criteria: skip-native test builds link cached prebuilt, no-cache fallback warns cleanly; merged 580100f.

@@ -5,9 +5,9 @@ priority: "P1"
 type: "feature"
 area: "INFRA"
 spec: "invariants/release-deployment.md"
-status: "qa"
+status: "done"
 created: "2026-11-05"
-updated: "2026-11-18"
+updated: "2026-12-15"
 ---
 
 # Automatically Deploy Every Main Release To All Registered Machines
@@ -208,3 +208,8 @@ first automatic run), then close.
   `disabled`, moldavite skipped `pending`.
 - This is the first automatic run the card's remainder was waiting to observe. Report:
   `~/.local/share/ort/deploy-reports/standards-deploy-ort-20261211T211503Z.tsv`.
+
+## QA Lane Audit Closeout — 2026-12-15
+
+- Disposition: Fixed / Done (promoted `qa` -> `done`).
+- Evidence: First automatic cron release-to-deploy run observed on v0.1.14; canary plus all active machines verified, inactive skipped with reasons.

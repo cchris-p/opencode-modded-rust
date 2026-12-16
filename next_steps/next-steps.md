@@ -1,17 +1,15 @@
-# Where We Left Off - 2026-12-15 17:12 EST
+# Where We Left Off - 2026-12-15 18:05 EST
 
 ## Where We Left Off
 
-**BUG-111 is implemented and merged** (PR #276, merge `2cabd42`): child `task`
-subagent permission asks now install the shared ask callback, evaluate agent +
-derived subagent rules, park until answered, surface on the parent via
-descendant-inclusive `GET /session/{id}/permission` + ancestor `session.updated`
-broadcasts, and appear in the TUI. Local verification: cargo fmt clean,
-opencode-server 101 tests + opencode-tui 325 tests pass, `scripts/qa/ort-qa.sh
-all` ALL CHECKS PASSED (including new `child-permission-pause` and
-`tui-child-permission-pause`). Card is in `qa` with the QA evidence recorded.
-`doing` is empty; `qa` holds the 106-card backlog; decision-layer work remains
-owner-gated.
+**QA-lane audit completed** (`work-logs/2026-12-15-qa-lane-audit.md`): all 106
+`qa` cards classified. 18 evidence-complete cards promoted `qa` -> `done`
+(incl. H-029's `BUG-102`, plus `BUG-111`, `BUG-063`, `BUG-041`, `BUG-048`,
+`BUG-072`, `BUG-031`, `FEAT-067`, `LSP-002`, `QA-002`, `QA-003`, `INFRA-012`,
+`INFRA-015`, `INFRA-019`, `FUTURE-PROOFING-002`, `FEAT-040/043/044`). Remaining
+buckets: 28 owner/live-QA pending, 57 agent-QA pending, 2 needs-work
+(`BUG-087`, `BUG-044`), 1 owner hold (`BUG-059`). `qa` now holds **88** cards;
+`doing` is empty; decision-layer work remains owner-gated.
 
 ## Needs Human Intervention
 
@@ -23,7 +21,7 @@ owner-gated.
 
 ## Stale Handoffs
 
-- **H-029** (session resource containment): `in-progress` — implementation merged (PR #265/#266), QA pending on Linux/mb1; not archive-ready until `BUG-102`/`BUG-103` leave `qa`.
+- **H-029** (session resource containment): `partial` — `BUG-102` promoted `done`; `BUG-103` still in `qa` for its interactive TUI bound-breach/resume-hint gate on mb1 (90-day backstop 2027-03-12). Not archive-ready until `BUG-103` leaves `qa`.
 - **H-023** (boards-workflow streamlining): `partial`.
 - **H-025** (decision-layer readiness): `not-started`, `needs_human`.
 - No archive-ready handoffs are waiting.
@@ -31,25 +29,26 @@ owner-gated.
 ## Doing Review
 
 - `doing` lane: empty.
-- QA backlog: 105 cards at `status: qa` — includes BUG-102/BUG-103 and the 2026-12-13 QA cluster.
+- QA backlog: **88** cards at `status: qa` — full triage in `work-logs/2026-12-15-qa-lane-audit.md`.
 
 ## Recommended Order
 
-1. **QA-lane audit** — triage the 106 `qa` cards for done-but-unmoved vs truly pending (start with H-029's `BUG-102`/`BUG-103`; BUG-111 has full QA evidence).
-2. **Human gate** — SCOPE-020 -> DECISION-019 unblocks the DECISION-* program.
-3. **BUG-098** — P3 quick win: stop non-Ollama runs printing an Ollama probe failure (`boards/todo/BUG-098-...`).
+1. **Human gate** — SCOPE-020 -> DECISION-019 unblocks the DECISION-* program.
+2. **BUG-098** — P3 quick win: stop non-Ollama runs printing an Ollama probe failure (`boards/todo/BUG-098-...`).
+3. **Agent-QA quick wins** — close deterministic pending gates from the audit: `INFRA-013` (stable/preview dry-run evidence), `INFRA-014` (rollback simulation), `BUG-110` (two-server sustained run), `DECISION-002` (code-location check).
 
 ## Best Next Step
 
-- **QA-lane audit**: classify the 105 `qa` cards and identify done-but-unmoved work.
+- **Owner human gate** for SCOPE-020 -> DECISION-019; agent can meanwhile take **BUG-098** or the agent-QA quick wins listed above.
 
 ## Completed
 
-- **BUG-111 child permission ask parity** (2026-12-15): merged in PR #276 (`2cabd42`); all tests + `ort-qa.sh all` PASS; card in `qa` with QA evidence.
+- **QA-lane audit** (2026-12-15): 18 done-but-unmoved cards promoted to `done`; full classification in `work-logs/2026-12-15-qa-lane-audit.md`.
+- **BUG-111 child permission ask parity** (2026-12-15): merged in PR #276 (`2cabd42`); all tests + `ort-qa.sh all` PASS; promoted `qa` -> `done` in the audit.
 - **BUG-084 parity evaluation** (2026-12-15): QA pause checks PASS; card moved to `done`; follow-up **BUG-111** filed.
 - **H-030 closeout** (`8bfc44a`), **H-028 QA + closeout** (`a29cee6`), **INFRA-019 fix** (`580100f`).
 - **Revert declined + fully removed**, all tests + `ort-qa.sh all` PASS (`4eb4b43`, `0fe96c7`, `062f02a`).
 
 ## Offer
 
-- Want me to take these in order, one at a time? Next up is the QA-lane audit; I will trim this file after each step. [awaiting your OK]
+- Next up is the owner human gate; agent-side quick wins are listed in Recommended Order.
