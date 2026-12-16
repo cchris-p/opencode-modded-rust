@@ -1,7 +1,7 @@
 ---
 id: "H-032"
 title: "BUG-111 + BUG-112: ScopeMux map-build stall and log flood - Handoff"
-status: "open"
+status: "complete"
 created: "2026-12-15"
 updated: "2026-12-16"
 owner: ""
@@ -241,3 +241,21 @@ opened, neither card changed lane):
 - Next action: start PR 1 on `bug/BUG-112-scopemux-core-logging` from
   `development` in a fresh worktree (the main checkout may be occupied by
   another session), then PR 2 on `bug/BUG-111-scopemux-map-build-nonblocking`.
+
+## Closeout (2026-12-16)
+
+- PR 1 `BUG-112`: merged as #282 (`38fc29d`), branch deleted.
+- PR 2 `BUG-111`: merged as #283 (`dc162fe`), branch deleted.
+- Upstream `scopemux-core` fixes merged (#38 logging/memory-debug, #39 direct
+  debug prints, #40 C compliance return code); pinned revision bumped to
+  `b116e1e876088958128b07d23f3822ae7a8b1f5c`.
+- QA run on merged development packaged release: ScopeMux ready and forced
+  timeout fallback both completed turns; `provider=scopemux profile="deepseek-experiment"
+  ... candidates=18` and `provider=generic ... fallback_reason="provider_unavailable"`
+  were observed; vendor/ excluded; server log bounded at ~5 KB with zero core
+  debug/warning spam. Full evidence is recorded on `BUG-111` and `BUG-112`.
+- `BUG-111` and `BUG-112` moved to `qa`; `SCOPE-020` updated and remains
+  owner-gated in `todo`; no other ScopeMux/`DECISION-*` cards advanced; no
+  deployment to `main`.
+- Local and remote `bug/BUG-112-scopemux-core-logging` and
+  `bug/BUG-111-scopemux-map-build-nonblocking` branches removed.

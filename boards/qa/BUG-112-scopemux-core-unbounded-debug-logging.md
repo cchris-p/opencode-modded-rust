@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/providers.md"
-status: "todo"
+status: "qa"
 created: "2026-12-15"
 ---
 
@@ -140,3 +140,41 @@ Open — filed 2026-12-14 from the owner stall investigation; reproduced 2026-12
 - Repo note: the main checkout was in use by another session on
   `feature/FEAT-099-explicit-tui-launch`; use a separate worktree on
   `development` for ScopeMux PR flows (AGENTS.md).
+
+## QA evidence — 2026-12-16 (merged development `dc162fe`)
+
+- Merged as PR #282 (`38fc29d`); packaged artifact verified from merged build.
+- Core changes (upstream `cchris-p/scopemux-core` PRs #38, #39, #40; pin bumped
+  to `b116e1e876088958128b07d23f3822ae7a8b1f5c` in `scripts/fetch-scopemux-core.sh`):
+  - `logging.c` defaults to `LOG_WARNING`; added `log_set_handler` host callback,
+    `LOG_NONE`, and routed direct debug `fprintf(stderr)` sites in
+    `query_manager.c`, `ts_query_processor.c`, `ts_init.c`, and
+    `node_type_mapping_loader.c` through the gated logging API.
+  - `memory_debug.c`: uninitialized tracking no longer adds canary padding or
+    emits `Attempt to free untracked memory`; that message is now debug level.
+    Finding recorded: the 371k warnings were benign accounting noise from
+    `initialized=false` on the Rust native path, not a leak.
+  - `c_ast_compliance.c`: C schema compliance callback now returns 0 on
+    success (was `true`/1), removing the per-node warning flood on C files.
+- Adapter: `crates/opencode-scopemux/src/logging.rs` installs the core handler
+  and maps `OPENCODE_SCOPEMUX_LOG=debug|info|warning|error|off` (default
+  warning) into `tracing` target `scopemux_core`; no raw stderr output.
+- Server stderr sink: `configure_server_command` pipes stdout/stderr through a
+  bounded rotating writer (8 MiB default, `OPENCODE_SERVER_LOG_MAX_BYTES`,
+  default backup `server.log.1`); panic hook appends use the bounded writer.
+  `cargo test -p opencode-cli server_log` 3 passed (path override/disable,
+  max-bytes resolution, rotation + oversized chunk cap).
+- Packaged verification: native bundle built with isolated target
+  `opencode-native-macos-aarch64-b116e1e87608` (manifest pin `b116e1e...`);
+  release binary linked from that bundle via `SCOPEMUX_PREBUILT_DIR`; no old
+  `DEBUG: Using environment queries` symbols in `libparser_core.a`/binary.
+- QA capture on port 4098 (`/tmp/h032-qa-server2.log`): workspace prompt +
+  QA check log was 5,125 bytes; `spam_count=0` for QUERY_DEBUG,
+  HIERARCHY_DEBUG, SIGNATURE_DEBUG, CONTROL_FLOW_DEBUG, QUERY_PATH_DEBUG,
+  DIRECT DEBUG, SINGPLUR_DEBUG, FUNCTIONS_DEBUG, `Attempt to free untracked
+  memory`, and `schema compliance callback`. Forced-fallback run port 4100
+  (`/tmp/h032-qa-fallback-fresh.log`) 4,804 bytes, `spam_count=0`.
+- `cargo fmt --all --check`, `cargo check --workspace`, and PR CI required
+  checks passed; `cargo test -p opencode-types` 14 passed. Native crate tests
+  had 2 pre-existing macOS failures reproduced on base development (see BUG-111).
+- No `main` deployment; card remains in `qa` pending verification on `development`.

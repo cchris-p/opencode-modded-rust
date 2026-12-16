@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/workspace-intelligence.md"
-status: "todo"
+status: "qa"
 created: "2026-12-15"
 ---
 
@@ -152,3 +152,55 @@ Open — filed from owner report 2026-12-14; reproduced 2026-12-14.
 - Repo note: the main checkout was in use by another session on
   `feature/FEAT-099-explicit-tui-launch`; use a separate worktree on
   `development` for ScopeMux PR flows (AGENTS.md).
+
+## QA evidence — 2026-12-16 (merged development `dc162fe`)
+
+- Merged as PR #283 (`dc162fe`) after PR #282; merged `development` build verified.
+- Implementation:
+  - supervisor registers the map before readiness and waits with a bounded
+    timeout (`TimedOut`, freshness=unknown); the worker keeps building in the
+    background and later acquire reuses the ready map.
+  - provider runs `acquire_with_timeout` inside `tokio::task::spawn_blocking`
+    with `OPENCODE_SCOPEMUX_BUILD_TIMEOUT_MS` (default 5000 ms).
+  - `vendor` added to shared `EXCLUDED_DIRS` (`crates/opencode-types/src/workspace.rs`).
+  - generic fallback records `provider_notes` with the timeout/unavailable
+    reason; prompt logs `retrieval provider selected` with `provider=generic`,
+    profile, and `fallback_reason=provider_unavailable`, and stores
+    `retrieval_fallback_reason` metadata.
+- Packaged binary: release CLI built with `SCOPEMUX_PREBUILT_DIR` set to the
+  clean native bundle `opencode-native-macos-aarch64-b116e1e87608` (core pin
+  `b116e1e876088958128b07d23f3822ae7a8b1f5c`); binary
+  `~/.shared-target/release/opencode-modded-rust` (51 MB).
+- QA workspace: `~/worktrees/scopemux-qa-h032` with `src/account.c` plus 200
+  vendored `.c` files under `vendor/curl/lib` and `vendor/json-c`, and
+  `opencode.jsonc` `deepseek-experiment` profile (`*/deepseek-v4.1-flash`,
+  budget 400, fallback generic).
+- Commands/results on QA server port 4098 (`/tmp/h032-qa-server2.log`):
+  - `scripts/scopemux-qa-server.sh --binary <release> --workspace <ws> --port 4098`
+  - `curl -s http://127.0.0.1:4098/config` (primes server config state from workspace config)
+  - `scripts/scopemux-qa-check.sh --url http://127.0.0.1:4098 --workspace <ws> --file src/account.c --log /tmp/h032-qa-server2.log --expect scopemux`
+    -> `PASS`, `observed: scopemux`, `candidates: 18`; log line:
+    `retrieval provider selected provider=scopemux profile="deepseek-experiment" representation=Search candidates=18 budget=400 fallback_reason="none"`.
+  - Non-aborting prompt (`prompt_async`, message referencing `@src/account.c`)
+    produced an assistant reply in 6s (`account_balance` returns
+    `balance_cents` / 0 on null), confirming the turn completes.
+- Forced bounded-fallback run on port 4100 with `OPENCODE_SCOPEMUX_BUILD_TIMEOUT_MS=0`
+  (`/tmp/h032-qa-fallback-fresh.log`): fresh session prompt logged
+  `retrieval provider selected provider=generic profile="deepseek-experiment" representation=Search candidates=0 budget=400 fallback_reason="provider_unavailable"`;
+  assistant reply produced in 6s. (Generic provider returns no retrieval
+  candidate for `file://` seed URLs; the file part itself is still attached and
+  the turn completes.) A follow-up turn on port 4099 reused the background-built
+  map and logged `provider=scopemux ... candidates=18`.
+- Vendor exclusion: `cargo test -p opencode-scopemux --features native vendor_files_are_not_discovered_or_indexed`
+  passed; map file count is 1 (only `src/kept.c`) and vendor-edited files do not
+  change map revision/search. `cargo test -p opencode-types` 14 passed.
+- Other checks: `cargo check --workspace` passed; `cargo test -p opencode-session --lib retrieval::`
+  13 passed including `timed_out_map_build_falls_back_to_generic_with_reason`;
+  new provider/supervisor tests passed (`slow_initial_build_times_out_and_continues_in_background`,
+  `native_slow_map_build_times_out_with_freshness_and_continues_background`,
+  `native_retrieval_wait_runs_off_the_tokio_runtime_thread`).
+  `cargo test -p opencode-scopemux --features native` had 43 pass and 2
+  pre-existing failures (`native_provider_handles_absolute_file_seed`,
+  `unlink_removes_nodes`) reproduced on base `development` on this macOS host;
+  PR CI native (ubuntu) passed.
+- No `main` deployment; card remains in `qa` pending verification on `development`.
