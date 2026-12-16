@@ -1634,38 +1634,6 @@ pub fn update_config(project_dir: &Path, patch: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Update global config by merging a patch.
-pub fn update_global_config(patch: &Config) -> Result<()> {
-    let _guard = CONFIG_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let global_path = get_global_config_path();
-
-    // Try to find existing global config file
-    let config_path = ["jsonc", "json"]
-        .iter()
-        .map(|ext| global_path.with_extension(ext))
-        .find(|p| p.exists())
-        .unwrap_or_else(|| global_path.with_extension("json"));
-
-    // Ensure parent directory exists
-    if let Some(parent) = config_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let existing = read_existing_config(&config_path)?;
-
-    let mut merged = existing;
-    merged.merge(patch.clone());
-
-    let json =
-        serde_json::to_string_pretty(&merged).with_context(|| "Failed to serialize config")?;
-    write_config_atomic(&config_path, &json)
-        .with_context(|| format!("Failed to write global config to {:?}", config_path))?;
-
-    Ok(())
-}
-
 /// Loads config together with the label describing which source produced the
 /// effective `model`. Used by the server to report the selection source in
 /// `Settings > Provider`.
@@ -2157,6 +2125,38 @@ mod tests {
         loader.load_all(&temp.path).unwrap();
 
         assert_eq!(loader.config().model.as_deref(), Some(DEFAULT_MODEL));
+    }
+
+    #[test]
+    fn product_default_model_matches_centralized_base_config() {
+        let mut candidates = Vec::new();
+        if let Some(root) = std::env::var_os("OPENCODE_STANDARDS_DIR") {
+            let root = PathBuf::from(root);
+            candidates.push(root.join("opencode/opencode.base.json"));
+            candidates.push(root.join("opencode.base.json"));
+        }
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join("standards/opencode/opencode.base.json"));
+        }
+
+        let Some(base_path) = candidates.into_iter().find(|path| path.exists()) else {
+            return;
+        };
+        let content = fs::read_to_string(&base_path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", base_path.display()));
+        let parsed: serde_json::Value = serde_json::from_str(&content)
+            .unwrap_or_else(|error| panic!("failed to parse {}: {error}", base_path.display()));
+        let base_model = parsed
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("{} has no string model", base_path.display()));
+
+        assert_eq!(
+            DEFAULT_MODEL,
+            base_model,
+            "DEFAULT_MODEL must match centralized base config {}",
+            base_path.display()
+        );
     }
 
     #[test]
