@@ -259,3 +259,56 @@ opened, neither card changed lane):
   deployment to `main`.
 - Local and remote `bug/BUG-112-scopemux-core-logging` and
   `bug/BUG-111-scopemux-map-build-nonblocking` branches removed.
+
+## Next Agent Instructions
+
+**Current state:** H-032 is complete on `development` (`5d99ea2`): PR #282
+(`38fc29d`, BUG-112) and PR #283 (`dc162fe`, BUG-111) are merged; upstream
+`scopemux-core` pin is `b116e1e876088958128b07d23f3822ae7a8b1f5c`. Both cards
+are in `boards/qa`; `SCOPE-020` is still `todo` and owner-gated.
+
+**Start here:** read `boards/qa/BUG-111-...md`, `boards/qa/BUG-112-...md`, and
+`boards/todo/ScopeMux live-usage and owner-QA gate.md`.
+
+**Verify:** use the merged development packaged binary, not a stale worktree
+target:
+
+```bash
+git fetch origin development
+git log --oneline -3 origin/development   # expect 5d99ea2 or descendant
+SCOPEMUX_CORE_DIR="$HOME/apps/scopemux-core" bash scripts/fetch-scopemux-core.sh --check
+# For packaging in a multi-worktree shared target, use a clean CARGO_TARGET_DIR so
+# find_build_tree cannot pick a stale scopemux-core build tree:
+SCOPEMUX_CORE_DIR="$HOME/apps/scopemux-core" CARGO_TARGET_DIR=/tmp/h032-native-target \
+  bash scripts/package-native-artifacts.sh --no-fetch --out <dir>
+SCOPEMUX_PREBUILT_DIR=<bundle> cargo build --release -p opencode-cli
+# QA server workspace needs opencode.jsonc with deepseek-experiment profile and
+# GET /config called once to prime CONFIG_STATE before scopemux-qa-check.sh.
+scripts/scopemux-qa-server.sh --binary <release> --workspace <ws> --port 4098
+curl -s http://127.0.0.1:4098/config >/dev/null
+scripts/scopemux-qa-check.sh --url http://127.0.0.1:4098 --workspace <ws> \
+  --file src/account.c --log /tmp/h032-qa-server.log --expect scopemux
+```
+Expect `provider=scopemux profile="deepseek-experiment" ... candidates>0` and
+`fallback_reason="none"` for a ready map. Forced fallback:
+`OPENCODE_SCOPEMUX_BUILD_TIMEOUT_MS=0` gives `provider=generic` with
+`fallback_reason="provider_unavailable"` and the turn still produces an
+assistant reply. QA logs stay ~5 KB with zero core debug/warning spam.
+
+**Known issues:** `cargo test -p opencode-scopemux --features native` has two
+pre-existing macOS failures (`native_provider_handles_absolute_file_seed`,
+`unlink_removes_nodes`) reproduced on base `development`; CI native (Ubuntu)
+passes. Generic fallback returns no retrieval candidate for `file://` seed
+URLs (the attached file part still reaches the model and the turn completes).
+
+**Gates:** `SCOPE-020` remains owner-gated (owner live daily-driver usage,
+`scripts/qa/ort-qa.sh all` on shipped artifact, explicit sign-off). BUG-111 and
+BUG-112 wait in `qa` until that owner verification; do not advance
+`DECISION-*` or other ScopeMux cards.
+
+**Do not:** deploy to `main`, move cards to `done` without QA/owner direction,
+or claim QA from a stale shared build tree.
+
+**References:** `boards/qa/BUG-111-scopemux-map-build-blocks-prompt-turn.md`,
+`boards/qa/BUG-112-scopemux-core-unbounded-debug-logging.md`,
+`boards/todo/ScopeMux live-usage and owner-QA gate.md`, `wiki/workspace-intelligence.md`.
