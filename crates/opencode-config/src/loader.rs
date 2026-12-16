@@ -37,6 +37,9 @@ fn write_config_atomic(config_path: &Path, json: &str) -> Result<()> {
         sequence
     ));
 
+    let existing_permissions = fs::metadata(config_path)
+        .ok()
+        .map(|metadata| metadata.permissions());
     let write_result = (|| -> Result<()> {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -48,6 +51,9 @@ fn write_config_atomic(config_path: &Path, json: &str) -> Result<()> {
         let mut file = options
             .open(&temp_path)
             .with_context(|| format!("Failed to create temporary config {:?}", temp_path))?;
+        if let Some(permissions) = existing_permissions {
+            let _ = file.set_permissions(permissions);
+        }
         file.write_all(json.as_bytes())
             .with_context(|| format!("Failed to write temporary config {:?}", temp_path))?;
         file.sync_all()
@@ -1613,31 +1619,319 @@ pub fn load_config_with_source<P: AsRef<Path>>(project_dir: P) -> Result<(Config
     Ok((config, loader.model_source().map(str::to_string)))
 }
 
-/// Removes the manual `model` selection from the project-local runtime config
-/// (`<project>/opencode.json`), restoring the product default for future runs.
+/// Sets the tracked workspace default `model` in `<project>/opencode.jsonc`,
+/// preserving comments, formatting, and unrelated keys.
+pub fn set_project_model_selection(project_dir: &Path, model_ref: &str) -> Result<PathBuf> {
+    if project_dir.as_os_str().is_empty() || !project_dir.is_absolute() {
+        anyhow::bail!(
+            "Cannot set workspace default model: workspace directory is missing or relative: {:?}",
+            project_dir
+        );
+    }
+    if !project_dir.is_dir() {
+        anyhow::bail!(
+            "Cannot set workspace default model: workspace directory does not exist: {:?}",
+            project_dir
+        );
+    }
+    let model_ref = model_ref.trim();
+    if model_ref.is_empty() {
+        anyhow::bail!("Cannot set workspace default model: model is empty");
+    }
+    let _guard = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let config_path = project_dir.join("opencode.jsonc");
+    let content = if config_path.exists() {
+        fs::read_to_string(&config_path)
+            .with_context(|| format!("Failed to read config file: {:?}", config_path))?
+    } else {
+        String::new()
+    };
+    let updated = set_top_level_model_in_jsonc(&content, model_ref)
+        .with_context(|| format!("Failed to update config: {:?}", config_path))?;
+    parse_jsonc(&updated)
+        .with_context(|| format!("Updated config would be invalid: {:?}", config_path))?;
+    write_config_atomic(&config_path, &updated)
+        .with_context(|| format!("Failed to write config to {:?}", config_path))?;
+    Ok(config_path)
+}
+
+/// Removes the tracked workspace default `model` pin from
+/// `<project>/opencode.jsonc`, preserving comments and unrelated keys.
 ///
-/// Returns the path of the local runtime config when it exists, so callers can
-/// report what was touched. Other keys in that file (for example permission
-/// grants) are preserved.
+/// Returns the tracked config path when a top-level `model` key was removed.
 pub fn reset_project_model_selection(project_dir: &Path) -> Result<Option<PathBuf>> {
     let _guard = CONFIG_WRITE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let config_path = project_dir.join("opencode.json");
+    let config_path = project_dir.join("opencode.jsonc");
     if !config_path.exists() {
         return Ok(None);
     }
+    let content = fs::read_to_string(&config_path)
+        .with_context(|| format!("Failed to read config file: {:?}", config_path))?;
+    let (updated, removed) = remove_top_level_model_in_jsonc(&content)
+        .with_context(|| format!("Failed to update config: {:?}", config_path))?;
+    if !removed {
+        return Ok(None);
+    }
+    parse_jsonc(&updated)
+        .with_context(|| format!("Updated config would be invalid: {:?}", config_path))?;
+    write_config_atomic(&config_path, &updated)
+        .with_context(|| format!("Failed to write config to {:?}", config_path))?;
+    Ok(Some(config_path))
+}
 
-    let mut config = read_existing_config(&config_path)?;
-    if config.model.is_some() {
-        config.model = None;
-        let json =
-            serde_json::to_string_pretty(&config).with_context(|| "Failed to serialize config")?;
-        write_config_atomic(&config_path, &json)
-            .with_context(|| format!("Failed to write config to {:?}", config_path))?;
+#[derive(Clone, Copy, Debug)]
+struct TopLevelProperty {
+    key_start: usize,
+    value_start: usize,
+    value_end: usize,
+    preceding_comma: Option<usize>,
+}
+
+fn skip_jsonc_ws_and_comments(bytes: &[u8], mut index: usize) -> usize {
+    loop {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index + 1 < bytes.len() && bytes[index] == b'/' && bytes[index + 1] == b'/' {
+            index += 2;
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if index + 1 < bytes.len() && bytes[index] == b'/' && bytes[index + 1] == b'*' {
+            index += 2;
+            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
+                index += 1;
+            }
+            index = (index + 2).min(bytes.len());
+            continue;
+        }
+        break;
+    }
+    index
+}
+
+fn scan_jsonc_string_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut index = start + 1;
+    let mut escaped = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if escaped {
+            escaped = false;
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'\\' => {
+                escaped = true;
+                index += 1;
+            }
+            b'"' => return Some(index + 1),
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+fn scan_jsonc_value_end(content: &str, start: usize) -> Option<usize> {
+    let bytes = content.as_bytes();
+    let first = *bytes.get(start)?;
+    match first {
+        b'"' => scan_jsonc_string_end(bytes, start),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            let mut index = start;
+            while index < bytes.len() {
+                let byte = bytes[index];
+                if byte == b'"' {
+                    index = scan_jsonc_string_end(bytes, index)?;
+                    continue;
+                }
+                if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'/' {
+                    index = skip_jsonc_ws_and_comments(bytes, index);
+                    continue;
+                }
+                if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'*' {
+                    index = skip_jsonc_ws_and_comments(bytes, index);
+                    continue;
+                }
+                if byte == b'{' || byte == b'[' {
+                    depth += 1;
+                } else if byte == b'}' || byte == b']' {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(index + 1);
+                    }
+                }
+                index += 1;
+            }
+            None
+        }
+        _ => {
+            let mut index = start;
+            while index < bytes.len() {
+                let byte = bytes[index];
+                if byte == b',' || byte == b'}' || byte == b']' || byte.is_ascii_whitespace() {
+                    break;
+                }
+                if index + 1 < bytes.len()
+                    && byte == b'/'
+                    && (bytes[index + 1] == b'/' || bytes[index + 1] == b'*')
+                {
+                    break;
+                }
+                index += 1;
+            }
+            if index == start {
+                None
+            } else {
+                Some(index)
+            }
+        }
+    }
+}
+
+fn parse_top_level_properties(content: &str) -> Option<(usize, Vec<(String, TopLevelProperty)>)> {
+    let bytes = content.as_bytes();
+    let open = skip_jsonc_ws_and_comments(bytes, 0);
+    if bytes.get(open) != Some(&b'{') {
+        return None;
+    }
+    let mut properties = Vec::new();
+    let mut index = open + 1;
+    let mut last_comma = None;
+    loop {
+        index = skip_jsonc_ws_and_comments(bytes, index);
+        let byte = *bytes.get(index)?;
+        if byte == b'}' {
+            break;
+        }
+        if byte == b',' {
+            last_comma = Some(index);
+            index += 1;
+            continue;
+        }
+        if byte != b'"' {
+            return None;
+        }
+        let key_start = index;
+        let key_end = scan_jsonc_string_end(bytes, key_start)?;
+        let key: String = serde_json::from_str(&content[key_start..key_end]).ok()?;
+        index = skip_jsonc_ws_and_comments(bytes, key_end);
+        if bytes.get(index) != Some(&b':') {
+            return None;
+        }
+        index = skip_jsonc_ws_and_comments(bytes, index + 1);
+        let value_start = index;
+        let value_end = scan_jsonc_value_end(content, value_start)?;
+        properties.push((
+            key,
+            TopLevelProperty {
+                key_start,
+                value_start,
+                value_end,
+                preceding_comma: last_comma,
+            },
+        ));
+        index = skip_jsonc_ws_and_comments(bytes, value_end);
+        if bytes.get(index) == Some(&b',') {
+            last_comma = Some(index);
+            index += 1;
+        }
+    }
+    Some((open, properties))
+}
+
+fn set_top_level_model_in_jsonc(content: &str, model_ref: &str) -> Result<String> {
+    let encoded =
+        serde_json::to_string(model_ref).with_context(|| "Failed to encode model reference")?;
+    if content.trim().is_empty() {
+        return Ok(format!("{{\n  \"model\": {encoded}\n}}\n"));
+    }
+    let Some((open, properties)) = parse_top_level_properties(content) else {
+        anyhow::bail!("config is not a JSON object");
+    };
+    if let Some((_, property)) = properties.iter().find(|(key, _)| key == "model") {
+        let mut updated = String::with_capacity(content.len() + encoded.len());
+        updated.push_str(&content[..property.value_start]);
+        updated.push_str(&encoded);
+        updated.push_str(&content[property.value_end..]);
+        return Ok(updated);
+    }
+    let after_open = open + 1;
+    let rest = &content[after_open..];
+    let starts_with_newline = rest.starts_with('\n') || rest.starts_with("\r\n");
+    let has_properties = !properties.is_empty();
+    let insertion = if has_properties {
+        if starts_with_newline {
+            format!("\n  \"model\": {encoded},")
+        } else {
+            format!(" \"model\": {encoded},\n")
+        }
+    } else if starts_with_newline {
+        format!("\n  \"model\": {encoded}")
+    } else {
+        format!("\n  \"model\": {encoded}\n")
+    };
+    let mut updated = String::with_capacity(content.len() + insertion.len());
+    updated.push_str(&content[..after_open]);
+    updated.push_str(&insertion);
+    updated.push_str(rest);
+    Ok(updated)
+}
+
+fn remove_top_level_model_in_jsonc(content: &str) -> Result<(String, bool)> {
+    if content.trim().is_empty() {
+        return Ok((content.to_string(), false));
+    }
+    let Some((_, properties)) = parse_top_level_properties(content) else {
+        anyhow::bail!("config is not a JSON object");
+    };
+    let Some((_, property)) = properties.iter().find(|(key, _)| key == "model") else {
+        return Ok((content.to_string(), false));
+    };
+    let bytes = content.as_bytes();
+    let mut remove_start = property.key_start;
+    let mut remove_end = property.value_end;
+    let after_value = skip_jsonc_ws_and_comments(bytes, property.value_end);
+    if bytes.get(after_value) == Some(&b',') {
+        remove_end = after_value + 1;
+    } else if let Some(comma) = property.preceding_comma {
+        remove_start = comma;
     }
 
-    Ok(Some(config_path))
+    let line_start = content[..remove_start]
+        .rfind('\n')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    if content[line_start..remove_start]
+        .chars()
+        .all(|ch| ch == ' ' || ch == '\t' || ch == '\r')
+    {
+        remove_start = line_start;
+    }
+    let tail = &content[remove_end..];
+    let trailing_ws = tail
+        .bytes()
+        .take_while(|byte| *byte == b' ' || *byte == b'\t' || *byte == b'\r')
+        .count();
+    let after_ws = remove_end + trailing_ws;
+    if bytes.get(after_ws) == Some(&b'\n') {
+        remove_end = after_ws + 1;
+    }
+
+    let mut updated = String::with_capacity(content.len());
+    updated.push_str(&content[..remove_start]);
+    updated.push_str(&content[remove_end..]);
+    Ok((updated, true))
 }
 
 #[cfg(test)]
@@ -2236,48 +2530,141 @@ mod tests {
     }
 
     #[test]
-    fn reset_project_model_selection_restores_default_and_preserves_other_keys() {
+    fn set_project_model_selection_creates_tracked_jsonc_when_absent() {
+        let temp = TestDir::new("opencode_config_set_model_create");
+        let path = set_project_model_selection(&temp.path, "openai/gpt-5").unwrap();
+        assert_eq!(path, temp.path.join("opencode.jsonc"));
+        assert!(!temp.path.join("opencode.json").exists());
+        let written = fs::read_to_string(&path).unwrap();
+        let parsed: Config = parse_jsonc(&written).unwrap();
+        assert_eq!(parsed.model.as_deref(), Some("openai/gpt-5"));
+    }
+
+    #[test]
+    fn set_project_model_selection_replaces_existing_top_level_key_only() {
+        let temp = TestDir::new("opencode_config_set_model_replace");
+        let path = temp.path.join("opencode.jsonc");
+        fs::write(
+            &path,
+            r#"{
+  "model": "old/model",
+  "provider": {
+    "nested": { "model": "keep/nested" }
+  }
+}
+"#,
+        )
+        .unwrap();
+
+        set_project_model_selection(&temp.path, "openai/gpt-5").unwrap();
+
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("\"keep/nested\""));
+        let parsed: Config = parse_jsonc(&written).unwrap();
+        assert_eq!(parsed.model.as_deref(), Some("openai/gpt-5"));
+        assert_eq!(
+            written.matches("\"model\"").count(),
+            2,
+            "nested model key must remain untouched"
+        );
+    }
+
+    #[test]
+    fn set_project_model_selection_preserves_comments_and_trailing_comma() {
+        let temp = TestDir::new("opencode_config_set_model_comments");
+        let path = temp.path.join("opencode.jsonc");
+        fs::write(
+            &path,
+            r#"{
+  // keep this comment
+  "theme": "dark",
+  "provider": {
+    "nested": { "model": "keep/nested" }
+  },
+}
+"#,
+        )
+        .unwrap();
+
+        set_project_model_selection(&temp.path, "openai/gpt-5").unwrap();
+
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("// keep this comment"));
+        assert!(written.contains("\"keep/nested\""));
+        assert!(written.contains("\"theme\": \"dark\""));
+        let parsed: Config = parse_jsonc(&written).unwrap();
+        assert_eq!(parsed.model.as_deref(), Some("openai/gpt-5"));
+        assert_eq!(parsed.theme.as_deref(), Some("dark"));
+    }
+
+    #[test]
+    fn reset_project_model_selection_clears_only_tracked_jsonc_model() {
         let _guard = ENV_LOCK.lock().unwrap();
         std::env::remove_var("OPENCODE_CONFIG_CONTENT");
         let temp = TestDir::new("opencode_config_reset_selection");
-        update_config(
-            &temp.path,
-            &Config {
-                model: Some("openai/gpt-5".to_string()),
-                permission: Some(PermissionConfig {
-                    rules: HashMap::from([(
-                        "bash".to_string(),
-                        PermissionRule::Object(HashMap::from([(
-                            "cargo test".to_string(),
-                            PermissionAction::Allow,
-                        )])),
-                    )]),
-                }),
-                ..Default::default()
-            },
+        let jsonc_path = temp.path.join("opencode.jsonc");
+        fs::write(
+            &jsonc_path,
+            r#"{
+  // keep this comment
+  "theme": "dark",
+  "model": "openai/gpt-5",
+  "instructions": ["keep.md"]
+}
+"#,
+        )
+        .unwrap();
+        let overlay_path = temp.path.join("opencode.json");
+        fs::write(
+            &overlay_path,
+            r#"{ "model": "overlay/keep", "theme": "system" }"#,
         )
         .unwrap();
 
         let reset_path = reset_project_model_selection(&temp.path)
             .unwrap()
-            .expect("local runtime config should exist");
-        assert_eq!(reset_path, temp.path.join("opencode.json"));
+            .expect("tracked jsonc config should be updated");
+        assert_eq!(reset_path, jsonc_path);
 
         let (config, source) = load_config_with_source(&temp.path).unwrap();
         assert_eq!(config.model.as_deref(), Some(DEFAULT_MODEL));
         assert_eq!(source.as_deref(), Some(MODEL_SOURCE_PRODUCT_DEFAULT));
+        assert!(config.instructions.iter().any(|item| item == "keep.md"));
 
-        let written = fs::read_to_string(temp.path.join("opencode.json")).unwrap();
+        let written = fs::read_to_string(&jsonc_path).unwrap();
+        assert!(written.contains("// keep this comment"));
+        assert!(!written.contains("\"model\""));
         let parsed: Config = parse_jsonc(&written).unwrap();
         assert!(parsed.model.is_none());
-        let rules = parsed.permission.unwrap().rules;
-        assert!(rules.contains_key("bash"));
+        assert_eq!(parsed.theme.as_deref(), Some("dark"));
+
+        let overlay = fs::read_to_string(&overlay_path).unwrap();
+        assert!(overlay.contains("\"model\": \"overlay/keep\""));
     }
 
     #[test]
-    fn reset_project_model_selection_without_local_config_is_a_noop() {
+    fn reset_project_model_selection_without_tracked_jsonc_is_a_noop() {
         let temp = TestDir::new("opencode_config_reset_noop");
         assert!(reset_project_model_selection(&temp.path).unwrap().is_none());
+
+        fs::write(
+            temp.path.join("opencode.json"),
+            r#"{ "model": "overlay/keep" }"#,
+        )
+        .unwrap();
+        assert!(reset_project_model_selection(&temp.path).unwrap().is_none());
+        let overlay = fs::read_to_string(temp.path.join("opencode.json")).unwrap();
+        assert!(overlay.contains("\"model\": \"overlay/keep\""));
+    }
+
+    #[test]
+    fn reset_project_model_selection_without_model_key_is_a_noop() {
+        let temp = TestDir::new("opencode_config_reset_no_model");
+        let path = temp.path.join("opencode.jsonc");
+        let original = "{ \"theme\": \"dark\" }\n";
+        fs::write(&path, original).unwrap();
+        assert!(reset_project_model_selection(&temp.path).unwrap().is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
 
     #[test]

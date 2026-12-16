@@ -20,6 +20,7 @@ pub struct AlertDialog {
     message: String,
     alert_type: AlertType,
     open: bool,
+    confirm: bool,
 }
 
 impl AlertDialog {
@@ -29,6 +30,7 @@ impl AlertDialog {
             message: message.to_string(),
             alert_type,
             open: false,
+            confirm: false,
         }
     }
 
@@ -54,6 +56,11 @@ impl AlertDialog {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.confirm = false;
+    }
+
+    pub fn set_confirm(&mut self, confirm: bool) {
+        self.confirm = confirm;
     }
 
     pub fn is_open(&self) -> bool {
@@ -129,12 +136,21 @@ impl AlertDialog {
             },
         );
 
-        let hint = Line::from(vec![
-            Span::styled("[Enter] ", Style::default().fg(theme.text_muted)),
-            Span::styled("Close", Style::default().fg(theme.text)),
-            Span::styled("  [Ctrl+C] ", Style::default().fg(theme.text_muted)),
-            Span::styled("Copy", Style::default().fg(theme.text)),
-        ]);
+        let hint = if self.confirm {
+            Line::from(vec![
+                Span::styled("[y/Enter] ", Style::default().fg(theme.text_muted)),
+                Span::styled("Confirm", Style::default().fg(theme.text)),
+                Span::styled("  [Esc] ", Style::default().fg(theme.text_muted)),
+                Span::styled("Cancel", Style::default().fg(theme.text)),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled("[Enter] ", Style::default().fg(theme.text_muted)),
+                Span::styled("Close", Style::default().fg(theme.text)),
+                Span::styled("  [Ctrl+C] ", Style::default().fg(theme.text_muted)),
+                Span::styled("Copy", Style::default().fg(theme.text)),
+            ])
+        };
         frame.render_widget(
             Paragraph::new(hint).centered(),
             Rect {

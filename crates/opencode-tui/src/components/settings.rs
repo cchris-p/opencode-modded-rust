@@ -549,12 +549,12 @@ impl SettingsView {
                 Span::styled("Press ", Style::default().fg(theme.text_muted)),
                 Span::styled("Enter", Style::default().fg(theme.text)),
                 Span::styled(
-                    " to save the highlighted provider/model path.",
+                    " to use the highlighted provider/model for this session.",
                     Style::default().fg(theme.text_muted),
                 ),
             ]),
             Line::from(Span::styled(
-                "Press a for API key, l for login, x to clear auth, u for Ollama host, r to refresh, d to reset to default.",
+                "Press a for API key, l for login, x to clear auth, u for Ollama host, w to set workspace default (writes opencode.jsonc), r to refresh, d to clear workspace default.",
                 Style::default().fg(theme.warning),
             )),
             Line::from(Span::styled(
@@ -799,13 +799,6 @@ fn format_auth_summary(status: &ProviderAuthStatusInfo) -> String {
     match status.source.as_deref() {
         Some(source) if !source.is_empty() => format!("{base} via {source}"),
         _ => base.to_string(),
-    }
-}
-
-pub fn provider_selection_patch(model_ref: String) -> AppConfig {
-    AppConfig {
-        model: Some(model_ref),
-        ..Default::default()
     }
 }
 
