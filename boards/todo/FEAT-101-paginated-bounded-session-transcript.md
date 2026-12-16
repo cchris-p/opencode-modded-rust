@@ -1,0 +1,317 @@
+---
+id: "FEAT-101"
+title: "Paginate long-session transcript loading with bounded server and TUI history memory"
+priority: "P1"
+type: "feature"
+area: "FEAT"
+spec: "invariants/runtime-lifecycle.md"
+status: "todo"
+created: "2026-12-16"
+updated: "2026-12-16"
+---
+
+# Paginate long-session transcript loading with bounded server and TUI history memory
+
+## Summary
+
+Make long-session history a paged, on-demand view instead of a whole-transcript
+working set. A session may retain its full durable transcript in SQLite, but the
+server and TUI must not load, clone, or retain the entire history in memory just
+to open, scroll, or navigate a session. The TUI should show a bounded page/window
+of the transcript, load older/newer pages as needed with a visible loading state,
+and support jumping to any conversation point from the timeline without requiring
+all message bodies to be resident.
+
+This is the permanent working-set/perf counterpart to the per-session memory cap
+in `BUG-103`: the cap contains a runaway process, while this card removes the
+need for a long session to keep growing its history working set at all.
+
+## Why this exists
+
+Owner-reported symptoms on long sessions (2026-12-16):
+
+- Opening and scrolling a long conversation gets slower as history grows, and
+  scrolling all the way up is especially slow.
+- Token output slows down over long sessions and the session can feel likely to
+  crash.
+- Slowness may affect other sessions on the same machine, consistent with host
+  memory pressure (see `BUG-103`).
+- The user proposed a page-based timeline view: jump to any part of the
+  conversation, load a bounded page at a time, replace the page while scrolling,
+  and show a loading indicator.
+
+Existing card `BUG-049` bounded *per-frame transcript layout* with a render
+window, but it explicitly left server/storage pagination, dropping message data
+from memory, and the full message vector in place. Current code evidence shows
+the remaining unbounded working set and per-frame dependence on total history:
+
+- Server startup loads **every stored session and every message history** into
+  `SessionManager`: `ServerState::load_sessions_from_storage`
+  (`crates/opencode-server/src/server.rs:181-204`) calls
+  `session_repo.list(None, 100_000)` and `message_repo.list_for_session(...)` for
+  each session.
+- The message HTTP route returns the whole session message list with no limit:
+  `list_messages` (`crates/opencode-server/src/routes.rs:2781-2796`).
+- The TUI fetches the entire transcript for a session and replaces its in-memory
+  message vector: `App::sync_session_from_server`
+  (`crates/opencode-tui/src/app/app.rs:5319-5338`) calling `client.get_messages`
+  (`client.get_messages` in `crates/opencode-tui/src/api.rs:1124`).
+- The TUI context retains full per-session message vectors:
+  `SessionContext::messages: HashMap<String, Vec<Message>>`
+  (`crates/opencode-tui/src/context/session_context.rs:100`, `set_messages` at
+  `:192`).
+- `SessionView::render_messages` (`crates/opencode-tui/src/components/session.rs:679-980`)
+  only lays out a bounded window, but still scans every message twice per frame
+  (signature/height pass and window walk), allocates a full `heights` vector, and
+  keeps full message bodies resident. The layout cache stores only heights
+  (`CachedMessageLayout`, `:57-62`), not rendered lines, which is correct for
+  render memory but leaves data retention and per-frame O(total messages) work.
+- Prompt/persistence paths also operate from full in-memory history:
+  `stream_message` clones the session history before conversion
+  (`crates/opencode-server/src/routes.rs:2998`), and
+  `sync_sessions_to_storage` snapshots sessions with full message vectors
+  (`crates/opencode-server/src/server.rs:210-270`).
+- Storage `MessageRepository::list_for_session` has no cursor/limit contract
+  (`crates/opencode-storage/src/repository.rs:716`), so there is no paged read
+  path to build the UI on.
+
+## Preliminary baseline findings — existing telemetry and traces (2026-12-16)
+
+Performance telemetry exists today: ORT emits per-turn `turn` + `tui` samples to
+`dirs::data_local_dir()/opencode/perf/samples.jsonl`
+(`crates/opencode-util/src/perf.rs`, `crates/opencode-session/src/perf.rs`,
+`crates/opencode-tui/src/trace.rs`; `FUTURE-PROOFING-018`), with fleet ingest and
+read surface in standards `STD-199` (`standards-session-archive perf query`).
+Use the real data below as the starting baseline; do not re-derive from guesses.
+
+### Fleet archive snapshot (`standards-session-archive perf query`, 2026-12-16)
+
+- 706 samples: 384 `turn`, 322 `tui`, across 6 systems (`matrillobase1` 282,
+  `j8rsxy` 211, `jasper` 114, `webapps` 61, `matrillosub1` 25, `xp-farmer` 13),
+  build versions 0.1.9–0.1.19, 2026-12-07 to 2026-12-16.
+- `tui` records are **per-turn accumulated** busy→idle deltas (not one frame):
+  - `tui_draw_ms`: median 16.7 s, p90 136.9 s, p95 217.2 s, max 1,320.0 s.
+  - `tui_sync_ms`: median 246 ms, p90 2.32 s, p95 3.15 s, max 16.96 s.
+  - `tui_starvation_events`: median 24, p90 505, p95 956, max 50,575.
+  - `tui_starvation_ms`: median 2.31 s, p90 42.7 s, p95 82.7 s, max 8,477 s.
+- Worst observed TUI record: `matrillobase1` session
+  `ses_8779ea2a53164175b7de2945dccbd9ad` (2026-12-15T23:08:49Z): draw
+  1,320,037.8 ms, sync 16,959.1 ms, 1,673 starvation events / 210,350.3 ms.
+- Turn samples: 329 completed, 43 running, 6 error, 6 aborted; turn-latency
+  median 167.8 s, p95 4,616.3 s; TTFT median 1.80 s, p95 43.6 s.
+
+### Local trace cross-check (this machine, 2026-12-16)
+
+`~/Library/Application Support/opencode/traces/tui.log` shows `SYNC` message
+counts and sync latency scaling with session history size:
+
+- 6-message session: median sync ≈ 1.1 ms, max 2.1 ms.
+- 76-message session: median sync ≈ 2.9 ms, max 3.4 ms.
+- 244-message session: median sync ≈ 21.8 ms, max 32.1 ms.
+
+This matches the unbounded whole-transcript fetch path (`list_messages` returns
+all messages; TUI calls `get_messages`), and strongly motivates paged retrieval.
+Local `samples.jsonl` (431 records, 70 sessions, builds 0.1.11–0.1.20) also shows
+the same TUI deltas are already collected on this host.
+
+### Caveats / telemetry gaps to close on this card
+
+- `tui_*` values are accumulated over a whole turn, so a long provider turn can
+  dominate them; they are a signal, not a per-frame attribution.
+- Samples do not currently carry session message/part count, persisted history
+  bytes, server RSS, page fetch size/latency, or loaded-page/cache counts.
+  Telemetry/trace should add message/history-size and paging/RSS dimensions so
+  before/after regressions are measurable and attributable.
+- Local `tui.log` is a single path shared by TUI processes (truncated at
+  startup), so concurrent runs can interleave lines; treat per-session counts as
+  indicative until measured in the paging QA pass.
+
+## Goal
+
+A long session's normal open/scroll/navigate path is bounded by a page size and
+small cache, independent of total stored history, while full history remains
+durable and every timeline point remains reachable.
+
+## Scope
+
+### 1. Storage and server paging boundary
+
+- Add a stable cursor/order contract for session messages (for example
+  `(created_at, id)` or equivalent monotonic persisted position) with
+  `limit`/`before`/`after` page queries in `MessageRepository`.
+- Add paged message retrieval on the session messages route (optional query
+  params preserving the existing no-param response for compatibility, or a
+  versioned paged route) returning messages plus next/previous cursors and
+  enough identity metadata for timeline jumps.
+- Add a lightweight timeline/index surface (or lightweight index query) for user
+  prompts so the TUI timeline can list every prompt and map it to a message/page
+  cursor without loading all message bodies.
+- Stop loading all message histories at server startup. Load session metadata
+  and hydrate message pages on demand; avoid retaining every session's full
+  transcript in `SessionManager`.
+- Keep active-prompt context and compaction behavior bounded and correct: active
+  runs still use the normal compaction/context path, while old display history is
+  served from storage pages rather than requiring every old body in memory.
+- Remove full-history clone/scan pressure from hot persistence/sync paths where
+  safe (do not regress the message-level persistence behavior from `BUG-093`).
+
+### 2. TUI page model and bounded cache
+
+- Replace whole-session transcript loading with a paged transcript store:
+  a bounded set of loaded message pages (LRU/max pages/max bytes) around the
+  current viewport, with explicit loading/error states.
+- When scrolling reaches the edge of loaded history, request the adjacent page,
+  replace or admit it under the bounded cache, show a loading indicator while the
+  fetch is in flight, and keep the viewport stable when the page resolves.
+- Timeline jumps resolve a prompt to its page/cursor, load that page if needed,
+  and scroll to the target message; jumping must work for any prompt regardless
+  of how far back it is.
+- Preserve follow/tail behavior: the newest page follows streaming deltas while
+  near the bottom; a user scrolled up stays anchored and does not get yanked by
+  incoming deltas.
+- Cancel/ignore stale page requests on rapid scroll/jumps and keep selection,
+  hover, code/tool toggle state, copy behavior, and hit-testing coherent for the
+  current page model.
+
+### 3. Regression bounds
+
+- Keep `BUG-041` timeline completeness (every user prompt listed and navigable).
+- Keep `BUG-049` bounded render-window guarantees; this card must also remove or
+  bound the residual per-frame scan over total history where the page model
+  makes it unnecessary.
+- Keep `BUG-076` compaction/overflow recovery and `FEAT-090` server-lost/resume
+  paths working.
+- Do not drop durable messages or change session persistence semantics; old
+  messages remain available through pages/timeline.
+
+## Sequencing decision — 2026-12-16
+
+- Freeze the existing fleet/local telemetry snapshot above as preliminary evidence.
+- Implement `FEAT-102` telemetry first, then capture the pre-`FEAT-101` baseline on
+  the current build with the same durable fields that will measure the fix.
+- Only after that implement `FEAT-101` paging/memory changes and capture the
+  after evidence; do not finalize evidence capture on the old aggregate-only
+  telemetry.
+
+## Implementation Plan
+
+1. **Baseline and attribution (no behavior change):** measure a real long
+   session on `development`: message/part count, server and TUI RSS, sync/load
+   times, per-frame scan/render timing, payload sizes, and whether memory pressure
+   is host-wide. Use the `FEAT-102` telemetry fields where available and record
+   the baseline on this card before editing.
+2. **Storage + server paging boundary:** add deterministic cursor ordering and
+   bounded message-page queries; expose paged messages plus a lightweight user
+   prompt timeline index; preserve the legacy full-list contract if needed for
+   compatibility. Stop loading every session history at startup and hydrate on
+   demand.
+3. **TUI paged transcript store:** replace whole-session message loading with a
+   bounded page cache keyed by cursor/page, explicit loading/error states,
+   adjacent-page prefetch, page replacement on scroll, stale-request cancellation,
+   and timeline jump that loads the target page and scrolls to the message.
+4. **Bounded active paths:** keep followed-tail streaming and compaction intact;
+   remove residual O(total messages) per-frame scans and avoid full-history
+   clones/snapshots in hot persistence/sync paths where the page model no longer
+   requires them.
+5. **Compatibility and tests:** preserve timeline completeness (`BUG-041`),
+   render-window guarantees (`BUG-049`), compaction/overflow recovery (`BUG-076`),
+   warnings/resume (`FEAT-090`), and persistence behavior (`BUG-093`). Add unit
+   and integration tests for pagination, cache bounds, stale loads, timeline
+   jumps, and memory/load bounds.
+6. **Live QA and regression record:** run a long-session live pass on the merged
+   `development` build (scroll top/bottom, timeline jumps, streaming while
+   scrolled up and at bottom, cap breach/resume with `BUG-103`), record measured
+   before/after RSS and latency, then update docs/invariants if the API or UI
+   contract changed.
+
+### 4. Measurement instrumentation
+
+- The required telemetry schema/capture extension is split to `FEAT-102`
+  (long-session history, memory, paging/frame dimensions, runtime RSS, and TUI
+  tags). This card consumes those fields for its baseline/after comparison and
+  adds paging-specific counters where they live in the paging code path.
+- Record a before/after long-session measurement in this card using the
+  `FEAT-102` sample fields plus server/TUI RSS and scroll/load/timeline-jump
+  timings. Keep the stream bounded/non-blocking and text-free.
+
+## Non-goals
+
+- Replacing the model context window or token accounting/compaction algorithm.
+- Removing saved transcript history or adding data-deletion/TTL policy.
+- Cross-session transcript inspection (`FEAT-026`), transcript export redesign
+  (`FEAT-001`), or fork UI redesign.
+- Replacing the per-session OS memory cap (`BUG-103`); that remains the hard
+  safety bound and host-OOM containment.
+- Rewriting message rendering/wrapping/toggle UX beyond what the page model
+  requires.
+
+## Acceptance criteria
+
+- [ ] A session with a large history (target: thousands of messages / very
+      large tool outputs) opens and scrolls without fetching or retaining the
+      whole transcript.
+- [ ] Server startup with many sessions and large histories does not load all
+      message bodies; idle RSS is not proportional to total stored history.
+- [ ] Message pages are cursor-stable, bounded, and tested for order,
+      boundaries, insertion/streaming updates, and missing/deleted messages.
+- [ ] The TUI page cache has an explicit bound (pages/messages/bytes); eviction
+      is tested and does not lose durability or break navigation.
+- [ ] Scrolling to older/newer history loads a page with a visible loading
+      indicator, replaces the active page/cache entry under the bound, and
+      preserves scroll position when loading completes.
+- [ ] Timeline lists every user prompt and can jump to any prompt, loading the
+      containing page and rendering the target message, including the oldest and
+      newest prompts.
+- [ ] Follow/tail streaming stays pinned at the bottom; scrolled-up history stays
+      stable while deltas arrive.
+- [ ] Click/hover/copy/toggle behavior and selection/copy remain correct under
+      page replacement and windowing.
+- [ ] Active-session prompt compaction, persistence, and resume continue to work
+      on long sessions without full-history memory growth or persistence
+      regression.
+- [ ] A measured long-session regression record captures peak RSS, paged request
+      count/payload sizes, scroll/load latency, and timeline-jump latency before
+      and after.
+
+## Verification
+
+- Unit/storage tests for cursor ordering, pagination boundaries, and streaming
+  inserts.
+- Server route tests proving `limit`/cursor bounds and that startup lazy-load
+  does not read all histories into memory.
+- TUI tests for page fetch/replace/cache eviction, loading indicator, stale
+  request cancellation, timeline jump to pre-fetched/oldest prompt, follow/tail
+  preservation, and hit-test/selection mapping under page replacement.
+- Full relevant checks: `cargo fmt --all --check`,
+  `cargo clippy -p opencode-tui -p opencode-server -p opencode-storage --all-targets`,
+  and targeted tests with `--test-threads=1`.
+- Live QA on a real long session: open/scroll to top/bottom, jump via timeline,
+  stream a turn while scrolled up and at bottom, check memory/RSS and loading
+  behavior, plus the `BUG-103` cap/resume path when configured.
+
+## Related Items
+
+- `BUG-103` A single ORT session can reach ~30 GB RSS and trigger a host-wide OOM
+  (`qa`) — hard cap and host-OOM containment; this card removes the underlying
+  long-session history working-set growth that the cap only contains.
+- `BUG-049` Fix long-session lag with a bounded render window that still allows
+  timeline jumps to old messages (`done`) — predecessor render-only window; this
+  card extends bounding to server/storage/TUI data paging and explicit page
+  loading, and addresses the remaining full-vector/O(total messages) per-frame
+  path.
+- `BUG-041` Guarantee the session timeline lists every user prompt and can jump
+  to the top (`qa`) — must remain complete under paging.
+- `FEAT-090` Add two-level memory pressure warnings and a graceful server-crash
+  resume prompt (`qa`) — complementary pressure visibility and resume path.
+- `BUG-076` Context-overflow 400 is not recognized, so the session never
+  compacts and wedges permanently (`qa`) — compaction/context behavior must stay
+  intact as memory is bounded.
+- `BUG-093` Session persistence rewrites every message of every session,
+  driving the 279 GB ORT WAL and DB contention (`done`) — keep incremental
+  persistence and add cursor-backed reads without regressing it.
+- `FEAT-026` Add cross-session transcript inspection (`qa`) — existing bounded
+  session-read API/cursor conventions to reuse where practical.
+- `FEAT-102` Extend performance telemetry with long-session history, memory, and
+  paging dimensions (`todo`) — measurement companion; provides the durable
+  history/RSS/paging/frame fields this card uses for attribution and regression
+  evidence.
