@@ -98,8 +98,6 @@ pub const DEFAULT_MODEL: &str = "opencode-go/deepseek-v4.1-flash";
 /// so `Settings > Provider` can report why a given model is active instead of
 /// always claiming it was a manual selection.
 pub const MODEL_SOURCE_PRODUCT_DEFAULT: &str = "product default";
-pub const MODEL_SOURCE_CUSTOM_CONFIG: &str = "config file (OPENCODE_CONFIG)";
-pub const MODEL_SOURCE_ENV_CONFIG_CONTENT: &str = "environment (OPENCODE_CONFIG_CONTENT)";
 pub const MODEL_SOURCE_PROJECT_CONFIG: &str = "project config";
 pub const MODEL_SOURCE_OPENCODE_DIR: &str = ".opencode config";
 pub const MODEL_SOURCE_MANAGED_CONFIG: &str = "managed config";
@@ -137,8 +135,18 @@ impl ConfigLoader {
     }
 
     pub fn load_from_str(&mut self, content: &str) -> Result<()> {
-        let config: Config =
+        self.load_from_str_impl(content, true)
+    }
+
+    /// Parse inline config content. When `keep_model` is false, the top-level
+    /// `model` key is dropped before merge so providers/permissions still load
+    /// without changing the chat model.
+    fn load_from_str_impl(&mut self, content: &str, keep_model: bool) -> Result<()> {
+        let mut config: Config =
             parse_jsonc(content).with_context(|| "Failed to parse config content")?;
+        if !keep_model {
+            config.model = None;
+        }
         self.config.merge(config);
         Ok(())
     }
@@ -242,21 +250,18 @@ impl ConfigLoader {
 
     pub fn load_from_env(&mut self) -> Result<()> {
         if let Ok(config_path) = env::var("OPENCODE_CONFIG") {
-            self.load_from_file(&config_path)?;
+            self.load_from_file_impl(Path::new(&config_path), false)?;
         }
 
         Ok(())
     }
 
-    /// Load inline config content from OPENCODE_CONFIG_CONTENT env var.
-    /// Model-only content generated alongside the shared global config is treated
-    /// as a vanilla opencode default and ignored by this product.
+    /// Load inline config content from OPENCODE_CONFIG_CONTENT env var. The
+    /// `model` key is ignored for the chat model; providers/permissions still
+    /// merge (owner decision D1=A).
     pub fn load_from_env_content(&mut self) -> Result<()> {
         if let Ok(config_content) = env::var("OPENCODE_CONFIG_CONTENT") {
-            if should_ignore_model_only_env_content(&config_content) {
-                return Ok(());
-            }
-            self.load_from_str(&config_content)?;
+            self.load_from_str_impl(&config_content, false)?;
         }
 
         Ok(())
@@ -268,9 +273,8 @@ impl ConfigLoader {
     ///    - then the product default model (`DEFAULT_MODEL`) replaces the
     ///      global-derived `model` so an unconfigured workspace does not inherit
     ///      the vanilla opencode model
-    /// 2. Custom config (OPENCODE_CONFIG)
-    /// 3. Inline config (OPENCODE_CONFIG_CONTENT), except model-only content
-    ///    attached to the shared global config path
+    /// 2. Custom config (OPENCODE_CONFIG), model key ignored
+    /// 3. Inline config (OPENCODE_CONFIG_CONTENT), model key ignored
     /// 4. Project config (opencode.json{,c})
     /// 5. .opencode directories (agents, commands, plugins, modes, config)
     /// 6. Managed config directory (enterprise, highest priority)
@@ -278,9 +282,8 @@ impl ConfigLoader {
     ///
     /// Deviation from strict TS parity: `OPENCODE_CONFIG_CONTENT` is applied
     /// before project config so an explicit workspace config wins over the
-    /// inline env overlay. The Rust product is launched from shells that set
-    /// `OPENCODE_CONFIG_CONTENT` as a vanilla-opencode model default, and that
-    /// auto-default must not silently override the workspace's own default.
+    /// inline env overlay. The env config sources still load providers and
+    /// permissions, but their `model` key never sets the chat model.
     pub fn load_all<P: AsRef<Path>>(&mut self, project_dir: P) -> Result<Config> {
         let project_dir = project_dir.as_ref();
 
@@ -289,17 +292,13 @@ impl ConfigLoader {
         // The shared global config may be generated for vanilla opencode. This
         // product owns its model default: replace the global-derived model so an
         // unconfigured workspace does not inherit the vanilla model. Later
-        // sources (custom, inline env, project, .opencode, managed) override it.
+        // sources (project, .opencode, managed) override it; env config sources
+        // can load providers/permissions but never set the chat model.
         self.config.model = Some(DEFAULT_MODEL.to_string());
         self.model_source = Some(MODEL_SOURCE_PRODUCT_DEFAULT.to_string());
 
-        let before = self.config.model.clone();
         self.load_from_env()?;
-        self.record_model_change(before, MODEL_SOURCE_CUSTOM_CONFIG);
-
-        let before = self.config.model.clone();
         self.load_from_env_content()?;
-        self.record_model_change(before, MODEL_SOURCE_ENV_CONFIG_CONTENT);
 
         let before = self.config.model.clone();
         self.load_project(project_dir)?;
@@ -465,35 +464,6 @@ fn same_existing_path(left: &Path, right: &Path) -> bool {
         (Ok(left), Ok(right)) => left == right,
         _ => false,
     }
-}
-
-fn env_config_dir_is_protected_global() -> bool {
-    let Ok(config_dir) = env::var("OPENCODE_CONFIG_DIR") else {
-        return false;
-    };
-    let config_dir = PathBuf::from(config_dir);
-    protected_global_config_dirs()
-        .iter()
-        .any(|global| same_existing_path(global, &config_dir))
-}
-
-fn is_model_only_config_content(config_content: &str) -> bool {
-    let Ok(Some(serde_json::Value::Object(map))) =
-        parse_to_serde_value(config_content, &ParseOptions::default())
-    else {
-        return false;
-    };
-
-    if !map.contains_key("model") {
-        return false;
-    }
-
-    map.keys()
-        .all(|key| matches!(key.as_str(), "$schema" | "model" | "small_model"))
-}
-
-fn should_ignore_model_only_env_content(config_content: &str) -> bool {
-    env_config_dir_is_protected_global() && is_model_only_config_content(config_content)
 }
 
 /// Migrate legacy global TOML config (`~/.config/opencode/config`) into
@@ -2025,54 +1995,18 @@ mod tests {
     }
 
     #[test]
-    fn model_only_env_content_from_standard_home_config_dir_does_not_replace_product_default() {
+    fn env_config_content_model_is_ignored_but_other_keys_apply() {
         let _guard = ENV_LOCK.lock().unwrap();
         let old_config_dir = std::env::var_os("OPENCODE_CONFIG_DIR");
         let old_config_content = std::env::var_os("OPENCODE_CONFIG_CONTENT");
-        let temp = TestDir::new("opencode_config_model_only_env_default");
+        let old_config = std::env::var_os("OPENCODE_CONFIG");
+        let temp = TestDir::new("opencode_config_env_content_model");
 
-        if let Some(home) = dirs::home_dir() {
-            std::env::set_var("OPENCODE_CONFIG_DIR", home.join(".config/opencode"));
-        }
+        std::env::remove_var("OPENCODE_CONFIG_DIR");
+        std::env::remove_var("OPENCODE_CONFIG");
         std::env::set_var(
             "OPENCODE_CONFIG_CONTENT",
-            r#"{"$schema":"https://opencode.ai/config.json","model":"openrouter/deepseek/deepseek-v4-flash:free"}"#,
-        );
-
-        let result = {
-            let mut loader = ConfigLoader::new();
-            loader
-                .load_all(&temp.path)
-                .map(|_| loader.config().model.clone())
-        };
-
-        if let Some(value) = old_config_dir {
-            std::env::set_var("OPENCODE_CONFIG_DIR", value);
-        } else {
-            std::env::remove_var("OPENCODE_CONFIG_DIR");
-        }
-        if let Some(value) = old_config_content {
-            std::env::set_var("OPENCODE_CONFIG_CONTENT", value);
-        } else {
-            std::env::remove_var("OPENCODE_CONFIG_CONTENT");
-        }
-
-        assert_eq!(result.unwrap().as_deref(), Some(DEFAULT_MODEL));
-    }
-
-    #[test]
-    fn richer_env_content_from_standard_home_config_dir_still_applies() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let old_config_dir = std::env::var_os("OPENCODE_CONFIG_DIR");
-        let old_config_content = std::env::var_os("OPENCODE_CONFIG_CONTENT");
-        let temp = TestDir::new("opencode_config_richer_env_content");
-
-        if let Some(home) = dirs::home_dir() {
-            std::env::set_var("OPENCODE_CONFIG_DIR", home.join(".config/opencode"));
-        }
-        std::env::set_var(
-            "OPENCODE_CONFIG_CONTENT",
-            r#"{"$schema":"https://opencode.ai/config.json","model":"custom/env-model","instructions":["env.md"]}"#,
+            r#"{"$schema":"https://opencode.ai/config.json","model":"openrouter/deepseek/deepseek-v4-flash:free","instructions":["env.md"]}"#,
         );
 
         let result = {
@@ -2090,10 +2024,55 @@ mod tests {
         } else {
             std::env::remove_var("OPENCODE_CONFIG_CONTENT");
         }
+        if let Some(value) = old_config {
+            std::env::set_var("OPENCODE_CONFIG", value);
+        } else {
+            std::env::remove_var("OPENCODE_CONFIG");
+        }
 
         let config = result.unwrap();
-        assert_eq!(config.model.as_deref(), Some("custom/env-model"));
+        assert_eq!(config.model.as_deref(), Some(DEFAULT_MODEL));
         assert!(config.instructions.iter().any(|item| item == "env.md"));
+    }
+
+    #[test]
+    fn env_config_file_model_is_ignored_but_other_keys_apply() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let old_config = std::env::var_os("OPENCODE_CONFIG");
+        let old_config_content = std::env::var_os("OPENCODE_CONFIG_CONTENT");
+        let temp = TestDir::new("opencode_config_env_file_model");
+        let custom_config = temp.path.join("custom-config.json");
+        fs::write(
+            &custom_config,
+            r#"{ "model": "custom/env-file-model", "instructions": ["from-config.md"] }"#,
+        )
+        .unwrap();
+
+        std::env::remove_var("OPENCODE_CONFIG_CONTENT");
+        std::env::set_var("OPENCODE_CONFIG", &custom_config);
+
+        let result = {
+            let mut loader = ConfigLoader::new();
+            loader.load_all(&temp.path).map(|_| loader.config().clone())
+        };
+
+        if let Some(value) = old_config {
+            std::env::set_var("OPENCODE_CONFIG", value);
+        } else {
+            std::env::remove_var("OPENCODE_CONFIG");
+        }
+        if let Some(value) = old_config_content {
+            std::env::set_var("OPENCODE_CONFIG_CONTENT", value);
+        } else {
+            std::env::remove_var("OPENCODE_CONFIG_CONTENT");
+        }
+
+        let config = result.unwrap();
+        assert_eq!(config.model.as_deref(), Some(DEFAULT_MODEL));
+        assert!(config
+            .instructions
+            .iter()
+            .any(|item| item == "from-config.md"));
     }
 
     #[test]
