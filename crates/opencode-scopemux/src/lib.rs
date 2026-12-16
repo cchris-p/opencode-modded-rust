@@ -27,6 +27,8 @@ mod engine;
 #[cfg(feature = "native")]
 mod ffi;
 #[cfg(feature = "native")]
+mod logging;
+#[cfg(feature = "native")]
 mod provider;
 #[cfg(feature = "native")]
 mod supervisor;

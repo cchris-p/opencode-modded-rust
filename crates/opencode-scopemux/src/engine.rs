@@ -237,6 +237,8 @@ impl WorkspaceEngine {
     /// Open a project context for `root` and point the core at its Tree-sitter
     /// queries.
     pub fn open(root: &str) -> Result<Self, EngineError> {
+        crate::logging::init();
+
         // INFRA-008: materialize or locate the embedded query set before the
         // core initializes its parsers. An explicit `SCMU_QUERIES_DIR` still
         // wins; a missing set stays empty and the provider reports unavailability.

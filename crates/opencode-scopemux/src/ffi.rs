@@ -150,6 +150,8 @@ pub struct ProjectMapQueryResult {
 }
 
 extern "C" {
+    pub fn log_set_level(level: c_int);
+    pub fn log_set_handler(handler: Option<extern "C" fn(c_int, *const c_char)>);
     pub fn project_context_create(root_directory: *const c_char) -> *mut ProjectContext;
     pub fn project_context_free(project: *mut ProjectContext);
     pub fn project_update_file(
