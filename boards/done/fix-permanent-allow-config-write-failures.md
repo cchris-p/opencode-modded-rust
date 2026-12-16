@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "qa"
+status: "done"
 created: "2026-09-26"
 ---
 
@@ -221,3 +221,11 @@ Directory-resolution context:
   atomic cleanup, concurrent writers (no lost grants), and directory collision;
   existing preserve-keys/idempotency tests pass.
 - `cargo test -p opencode-config`: 72 unit + 5 integration tests pass.
+
+## Production verification (2026-12-16)
+
+- Included in release v0.1.20 (`6634276`) and installed across active fleet
+  reporting systems. Permanent writes use serialized atomic temp+fsync+rename in
+  the resolved workspace `opencode.json`; unresolvable workspaces return a clear
+  path/reason error. Automatic and production flow checks passed; no further
+  stale-write failures observed in the release QA.

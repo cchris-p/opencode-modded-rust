@@ -5,9 +5,9 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: ""
-status: "qa"
+status: "done"
 created: "2026-12-15"
-updated: "2026-12-15"
+updated: "2026-12-16"
 ---
 
 # Watchdog permission bridge contract for ORT (all ORT sessions, ORT only)
@@ -161,3 +161,23 @@ ORT only: no vanilla `opencode` process, server, store, or session is in scope.
   Watchdog (`reject`, audit #2) cleared its TUI prompt.
 - Follow-up: descendant-session external-reply reconcile + test added after
   BUG-111 landed.
+
+## Production verification (2026-12-16)
+
+- Release v0.1.20 prepared from commit `2e5ece3` and merged into `main` as
+  `6634276ce6149015124c70f1c2abd085d0ad2caf` via release PR #286 (includes
+  FEAT-100, BUG-050, BUG-111, and the concurrent BUG-113 PR #287). Linux/macOS
+  CLI + native bundles, checksums, and manifest published; self-hosted fallback
+  and publish succeeded.
+- Fleet deploy verified `6634276` on `jasper`, `webapps`, `matrillobase1`,
+  `matrillosub1`, `j8rsxy`, and `xp-farmer`; inactive `webappssub1`/
+  `webappssub2`/`moldavite` skipped; unreachable `matrillosub2` and
+  `panda-express` recorded in the deploy report. Installed binary reports
+  `0.1.20` and `debug servers --json`.
+- Production Watchdog relay probe succeeded on reporting systems with
+  `matrillosub2` offline timeout isolated as expected.
+- Live QA through the deployed production Watchdog with the released binary: two
+  scratch ORT TUIs triggered asks, a vanilla `opencode` session was present and
+  excluded from the payload; `once` cleared only the matching TUI prompt and
+  resumed the tool; `reject` cleared the second; both attempts audited; scratch
+  resources removed.
