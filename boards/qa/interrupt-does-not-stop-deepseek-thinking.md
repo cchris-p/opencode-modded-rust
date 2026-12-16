@@ -563,5 +563,5 @@ Verification:
   `third_party/scopemux-core` native pin from the unrelated BUG-112 merge; QA
   binary was built with `cargo build -p opencode-cli --no-default-features`.
 
-Disposition: Fixed on `development` (PR pending); card in `qa` for merged-build
-verification.
+Disposition: Fixed on `development` via PR #285 (merge `ec87cfb`); card in `qa`
+for merged-build verification.
