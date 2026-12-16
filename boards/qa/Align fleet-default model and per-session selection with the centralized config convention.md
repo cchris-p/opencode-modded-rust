@@ -5,9 +5,9 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "invariants/model-selection.md"
-status: "refinement"
+status: "qa"
 created: "2026-12-13"
-updated: "2026-12-15"
+updated: "2026-12-16"
 ---
 
 # Align fleet-default model and per-session selection with the centralized config convention
@@ -193,6 +193,55 @@ target policy** so nothing planned is misrepresented as current.
 - Standards: `opencode/opencode.base.json`, `opencode-config-drift`,
   `scripts/` parity guard, and `opencode-config` `_opencode_rust_exec` (drop the
   `OPENCODE_TUI_MODEL` export).
+
+## Implementation
+
+- PR #279 (`feature/FEAT-099-parity-and-dead-code`): T1 `DEFAULT_MODEL` parity
+  guard against centralized base; removed `update_global_config`; inlined
+  `run_model_selection`.
+- PR #280 (`feature/FEAT-099-explicit-tui-launch`): explicit `TuiLaunch`
+  struct + `serve --model`; removed `OPENCODE_TUI_*` launch env plumbing and
+  `resolve_tui_base_url` probe; closes `BUG-077`.
+- PR #281 (`feature/FEAT-099-env-config-model-ignored`): D1=A ignores `model`
+  from `OPENCODE_CONFIG` / `OPENCODE_CONFIG_CONTENT` while still loading
+  providers/permissions; removed model-only env suppression helpers.
+- PR #284 (`feature/FEAT-099-session-scoped-picker`): T3/D2/T5 session-scoped
+  picker, confirmed `w` tracked-`opencode.jsonc` default + confirmed `d` reset
+  via comment-preserving JSONC setter/remover, per-session switching restore,
+  removed overlay persistence/`provider_selection_patch`, reconciled
+  `docs/provider-setup.md` and `invariants/model-selection.md`.
+- PR #5 (standards `_opencode_rust_exec` export removal) remains pending until
+  PR #280 is deployed to the fleet; do not remove the export before deployment.
+
+## QA Verification (2026-12-16, merged `development` `675ce37`)
+
+- Automated: `cargo fmt --all -- --check`;
+  `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo check --workspace`;
+  `cargo test -p opencode-config -p opencode-server -p opencode-tui -p opencode-cli`
+  (config 77+5, server 102+3, tui 330, cli 55 passed; native bundle
+  `b116e1e87608`).
+- Live isolated HOME/XDG server checks:
+  - fresh unconfigured workspace reports
+    `opencode-go/deepseek-v4.1-flash` / `product default`;
+  - inherited `OPENCODE_TUI_MODEL` is ignored by bare `serve`/`tui` launch;
+  - `serve --model` and `tui --model openai/gpt-5` report `openai/gpt-5` /
+    `launch arg (--model)` (Settings > Provider shows the source; closes
+    `BUG-077`);
+  - `OPENCODE_CONFIG` and `OPENCODE_CONFIG_CONTENT` `model` ignored while
+    instructions still load; tracked `opencode.jsonc` model wins with
+    `project config`;
+  - TUI picker Enter leaves tracked config untouched and creates no
+    `opencode.json`; confirmed `w` writes tracked `opencode.jsonc` preserving
+    comments; confirmed `d` clears only top-level `model`; overlay-only reset is
+    a no-op and leaves `opencode.json` untouched;
+  - session A on `mock/alt-model`, session B on `mock/mock-model`: TUI switching
+    sends each session's recorded model, new session uses tracked default
+    `mock/mock-model`, resume A after TUI/server restart restores
+    `mock/alt-model`, and server prompt without `model` falls back to A's
+    recorded model;
+  - `opencode-config-drift` exits 0 (`OK: aligned with the centralized config`).
+- Remaining QA: owner spot-check if desired; PR #5 blocked on fleet deployment
+  of PR #280.
 
 ## Done when
 

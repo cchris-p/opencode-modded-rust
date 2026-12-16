@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: ""
-status: "todo"
+status: "done"
 created: "2026-12-02"
 ---
 
@@ -61,4 +61,15 @@ Set/clear `OPENCODE_TUI_MODEL` before `prepare_local_tui_server` in `run_tui`
 Add a regression test for the env/config precedence.
 
 ## Disposition
-Open. Source work is restricted to the mb1 builder (INFRA-006/007).
+Fixed and closed by `FEAT-099` (PR #280: explicit `TuiLaunch` + `serve --model`
+plumbing). A direct `tui --model <ref>` now threads the model to the spawned
+server explicitly; `/config/providers` and `Settings > Provider` report `<ref>`
+with `Selection source: launch arg (--model)`, and inherited
+`OPENCODE_TUI_MODEL` is no longer read. The old `environment
+(OPENCODE_TUI_MODEL)` env transport is gone.
+
+QA on merged `development` (`675ce37`): direct `tui --model openai/gpt-5` and
+`serve --model openai/gpt-5` both report `openai/gpt-5` / `launch arg (--model)`
+even with an inherited `OPENCODE_TUI_MODEL`; a bare launch ignores the inherited
+env and reports the product default. Source work remains restricted to the mb1
+builder (INFRA-006/007).
