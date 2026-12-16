@@ -3,7 +3,7 @@ id: "H-032"
 title: "BUG-111 + BUG-112: ScopeMux map-build stall and log flood - Handoff"
 status: "open"
 created: "2026-12-15"
-updated: "2026-12-15"
+updated: "2026-12-16"
 owner: ""
 target: "development"
 blocked_reason: ""
@@ -218,3 +218,26 @@ After all PRs in this handoff are merged into `development`:
    both cards, move them to `qa`, and update `SCOPE-020` (still owner-gated).
 6. Clean up the two branches (see Branch Cleanup) and mark this handoff
    `complete` with `updated` refreshed.
+
+## Progress Note (2026-12-16)
+
+Stopped before implementation for handoff (`status` remains `open`; no PRs
+opened, neither card changed lane):
+
+- Read this handoff, `BUG-111`, `BUG-112`,
+  `invariants/workspace-intelligence.md`, and `wiki/workspace-intelligence.md`
+  in full.
+- Completed source inspection for `BUG-112` (findings recorded on the card):
+  pinned core defaults to `LOG_INFO` and emits `[QUERY_DEBUG]` etc. via
+  `log_info` straight to stderr; `memory_debug` is uninitialized in the Rust
+  native path, causing benign per-free `Attempt to free untracked memory`
+  warnings; server stderr goes to `server.log` with no cap/rotation.
+- Confirmed the `BUG-111` blocking path in
+  `crates/opencode-scopemux/src/{provider,supervisor}.rs`,
+  `crates/opencode-session/src/{prompt,retrieval}.rs`,
+  `crates/opencode-types/src/workspace.rs`, and the QA scripts.
+- No code changes were made; only these wrap-up board/handoff notes were
+  committed.
+- Next action: start PR 1 on `bug/BUG-112-scopemux-core-logging` from
+  `development` in a fresh worktree (the main checkout may be occupied by
+  another session), then PR 2 on `bug/BUG-111-scopemux-map-build-nonblocking`.

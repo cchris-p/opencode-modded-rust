@@ -132,3 +132,23 @@ curl/json-c tree the user never asked about.
 ## Disposition
 
 Open — filed from owner report 2026-12-14; reproduced 2026-12-14.
+
+## Work note — 2026-12-16 (wrap-up before handoff)
+
+- Implementation not started; no branch or PR created. Local `development` is at
+  `d7a23cc` and includes `H-032` plus this card.
+- Confirmed the root-cause path in current code: `ScopemuxProvider::retrieve`
+  calls `shared_registry().acquire(...)` synchronously; `acquire` blocks on
+  `init_rx.recv()` while `worker_main` -> `build_initial` parses the workspace;
+  `opencode_session::retrieval::retrieve` awaits the provider before the prompt
+  proceeds; `EXCLUDED_DIRS` in `crates/opencode-types/src/workspace.rs` does not
+  contain `vendor`.
+- Next implementer: follow `H-032` PR 2 (`BUG-111`) after PR 1 (`BUG-112`):
+  `spawn_blocking` + bounded wait (`OPENCODE_SCOPEMUX_BUILD_TIMEOUT_MS`, default
+  5 s), keep the worker building in the background, return unavailable/timeout
+  so retrieval falls back to generic, report freshness, add `vendor` to
+  `EXCLUDED_DIRS`, and add the slow-build, vendor-exclusion, and off-runtime
+  tests.
+- Repo note: the main checkout was in use by another session on
+  `feature/FEAT-099-explicit-tui-launch`; use a separate worktree on
+  `development` for ScopeMux PR flows (AGENTS.md).

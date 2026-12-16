@@ -94,3 +94,49 @@ server wrote to `/tmp/ort-repro.log`.
 ## Disposition
 
 Open — filed 2026-12-14 from the owner stall investigation; reproduced 2026-12-14.
+
+## Work note — 2026-12-16 (investigation + wrap-up before handoff)
+
+- Implementation not started; no branch, core change, pin bump, artifact
+  rebuild, or PR created. Local `development` is at `d7a23cc`.
+- Inspected the pinned core (`2a642c10534feb62edb1f6d3f5ba72d375499ce4`):
+  - `core/src/common/logging.c` defaults to `LOG_INFO` and writes each line
+    directly to stderr (or an optional log file) with `fflush`. `log_set_level`
+    and `log_init` are exported symbols in `libparser_core.a`.
+  - The `[QUERY_DEBUG]` / `[HIERARCHY_DEBUG]` / `[SIGNATURE_DEBUG]` /
+    `[CONTROL_FLOW_DEBUG]` lines in `core/src/parser/ts_query_processor.c` use
+    `log_info`, not `log_debug`, so the default `LOG_INFO` emits them and the
+    parser context `log_level` does not gate them. Per-file/query-manager lines
+    are also INFO. `build.rs` already configures CMake `Release`; the flood is
+    unconditional runtime logging, not the cargo dev profile.
+  - `Attempt to free untracked memory ... library-allocated pointer` comes from
+    `core/src/utils/memory_debug.c:477` (`memory_debug_free`), called from
+    `ts_query_processor.c:469` (`text_preview`) and `:1045` (`sig_copy`). Cause:
+    memory debugging is initialized only by the Python binding
+    (`core/src/bindings/module.c`), never by the Rust native path. The static
+    flags start `tracking_enabled=true`/`bounds_check_enabled=true` with
+    `initialized=false`, so `memory_debug_malloc` adds canary padding but
+    `memory_debug_track` returns early; every pointer is untracked and
+    `memory_debug_free` warns before freeing it anyway. This is benign
+    accounting noise (not a leak), but it is a real core-state bug; fix in core
+    (respect uninitialized/disabled tracking and/or initialize/disable from the
+    adapter) rather than only relying on log filtering.
+- Rust adapter currently has no scoped ScopeMux log control; no FFI wrapper for
+  `log_set_level`/`log_init`/`memory_debug_*` exists yet. For tracing routing,
+  core logging needs a callback/handler (or equivalent) upstream, with a pin
+  bump in `scripts/fetch-scopemux-core.sh`.
+- Server stderr/log: `crates/opencode-cli/src/main.rs` routes the server's
+  stdout/stderr to `dirs::data_local_dir()/opencode/traces/server.log` via
+  `File::create` in `configure_server_command`; there is no size cap/rotation.
+  `tracing_subscriber::fmt::init()` is at `main.rs:707`.
+- Packaging: `scripts/package-native-artifacts.sh` stages `libparser_core.a` +
+  grammars; `.github/workflows/native-artifacts.yml` refreshes the rolling
+  `native-artifacts` release on `development`.
+- Next implementer: PR 1 per `H-032`: production default log level, default-off
+  `OPENCODE_SCOPEMUX_LOG=debug` routed through `tracing`, core fix for the
+  untracked-memory state (or verified benign suppression) with pin bump if
+  needed, bounded server stderr, rebuild packaged artifact and verify from the
+  packaged binary.
+- Repo note: the main checkout was in use by another session on
+  `feature/FEAT-099-explicit-tui-launch`; use a separate worktree on
+  `development` for ScopeMux PR flows (AGENTS.md).
