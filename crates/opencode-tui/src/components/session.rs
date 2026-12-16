@@ -18,7 +18,7 @@ use super::message_palette;
 use super::sidebar::SidebarState;
 use crate::components::{Prompt, Sidebar};
 use crate::context::{AppContext, Message, MessagePart, MessageRole, SessionStatus, SidebarMode};
-use crate::ui::{workspace_location_label, CopyRow};
+use crate::ui::{session_title_display, workspace_location_label, CopyRow};
 
 const SIDEBAR_WIDTH: u16 = 42;
 const HEADER_NARROW_THRESHOLD: u16 = 80;
@@ -400,6 +400,7 @@ impl SessionView {
             .get(&self.session_id)
             .map(|s| s.title.as_str())
             .unwrap_or("New Session");
+        let display_title = session_title_display(title);
 
         let messages = session_ctx
             .messages
@@ -436,19 +437,19 @@ impl SessionView {
 
         let content = if is_narrow {
             let mut lines = vec![Line::from(vec![Span::styled(
-                format!(" # {}", title),
+                format!(" {}", display_title),
                 Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
             )])];
             if let Some(info) = context_and_cost {
                 lines.push(Line::from(Span::styled(
-                    format!("   {}", info),
+                    format!(" {}", info),
                     Style::default().fg(theme.text_muted),
                 )));
             }
             lines
         } else {
             let title_span = Span::styled(
-                format!(" # {}", title),
+                format!(" {}", display_title),
                 Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
             );
 
@@ -456,7 +457,7 @@ impl SessionView {
             if let Some(right_text) = context_and_cost {
                 let right_text_len = right_text.len();
                 let available = area.width as usize;
-                let title_display_len = title.len() + 3; // " # " prefix
+                let title_display_len = display_title.len() + 1; // leading space
                 if available > title_display_len + right_text_len + 2 {
                     let padding = available.saturating_sub(title_display_len + right_text_len + 2);
                     title_line_spans.push(Span::raw(" ".repeat(padding)));
@@ -3178,6 +3179,37 @@ mod tests {
             "visible prompt must reserve a render area"
         );
         assert_eq!(draft, "pending draft");
+    }
+
+    #[test]
+    fn header_title_strips_hash_prefix_and_markdown_emphasis() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        for width in [60u16, 100u16] {
+            let context = Arc::new(AppContext::new());
+            let session_id = context
+                .session
+                .write()
+                .create_session(Some("**Track the bug**".to_string()));
+            let prompt = Prompt::new(context.clone());
+            let mut session = SessionView::new(context.clone(), session_id);
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).expect("terminal");
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), &prompt);
+                })
+                .expect("draw");
+            assert!(
+                row_containing(&terminal, "Track the bug").len() == 1,
+                "width {width}: cleaned title must render in the header"
+            );
+            assert!(
+                row_containing(&terminal, "**").is_empty()
+                    && row_containing(&terminal, "# Track").is_empty(),
+                "width {width}: header must not show markdown emphasis or a # prefix"
+            );
+        }
     }
 
     fn message(id: &str, role: MessageRole, text: &str, completed: bool) -> Message {
