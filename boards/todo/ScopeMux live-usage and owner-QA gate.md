@@ -87,3 +87,12 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
 - `FUTURE-PROOFING-013` (Workspace Intelligence Protocol program)
 - `DECISION-019` (DECISION-CONFIRMATION)
 - `wiki/workspace-intelligence.md`, `invariants/workspace-intelligence.md`
+
+## Work note — 2026-12-16 (wrap-up before OIZG handoff)
+
+- H-032 (BUG-111 + BUG-112) stopped before implementation; no QA pass yet, so
+  this card stays in `todo` and remains owner-gated.
+- BUG-111 (non-blocking map build + `vendor` exclusion) and BUG-112 (native
+  core log flood + untracked-memory warning + bounded server stderr) still block
+  a clean ScopeMux pass. Investigation findings and next steps are recorded on
+  both cards and in `handoffs/H-032-scopemux-map-build-stall-handoff.md`.
