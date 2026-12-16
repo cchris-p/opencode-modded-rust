@@ -82,6 +82,8 @@ for scenario in "${SCENARIOS[@]}"; do
     fail="session never reported busy (run did not start)"
   elif ! qa_mock_wait_open "$mark" 12; then
     fail="provider request never opened on the mock"
+  elif ! qa_wait_conversation_open 12; then
+    fail="provider conversation step (tool catalogue) never opened on the mock"
   fi
 
   if [ -z "$fail" ]; then

@@ -123,6 +123,9 @@ impl Tool for ReadTool {
                 .always_allow(),
         )
         .await?;
+        if ctx.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
 
         let title = path
             .strip_prefix(&ctx.worktree)

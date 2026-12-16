@@ -816,16 +816,27 @@ impl App {
                                     == InterruptOutcome::NothingToInterrupt
                                 {
                                     self.prompt.clear_interrupt_confirmation();
+                                    // The server says nothing is running, so the
+                                    // cached Running status is stale. Reconcile
+                                    // status and transcript instead of leaving a
+                                    // forever-thinking spinner (BUG-057).
+                                    self.set_session_status(&session_id, SessionStatus::Idle);
+                                    let _ = self.sync_session_from_server(&session_id);
+                                    self.sync_prompt_spinner_state();
                                     self.toast.show(
                                         ToastVariant::Info,
                                         "Nothing to interrupt",
                                         2000,
                                     );
+                                } else {
+                                    // Keep the confirmation latched so further
+                                    // Esc presses re-issue abort, but reconcile
+                                    // status once in case the abort already
+                                    // landed (for example after clearing the
+                                    // queue, BUG-057).
+                                    self.refresh_session_status_from_server(&session_id);
+                                    self.sync_prompt_spinner_state();
                                 }
-                                // Otherwise keep the confirmation latched until
-                                // the session status changes so the hint does not
-                                // flip back to "esc interrupt" while the abort is
-                                // still in flight.
                             }
                             Err(err) => {
                                 self.prompt.clear_interrupt_confirmation();
@@ -5341,6 +5352,18 @@ impl App {
     fn set_session_status(&mut self, session_id: &str, status: SessionStatus) {
         let mut session_ctx = self.context.session.write();
         session_ctx.set_status(session_id, status);
+    }
+
+    fn refresh_session_status_from_server(&mut self, session_id: &str) {
+        let Some(client) = self.context.get_api_client() else {
+            return;
+        };
+        let Ok(status_map) = client.get_session_status() else {
+            return;
+        };
+        if let Some(info) = status_map.get(session_id) {
+            self.set_session_status(session_id, map_api_run_status(info));
+        }
     }
 
     fn sync_prompt_spinner_style(&mut self) {

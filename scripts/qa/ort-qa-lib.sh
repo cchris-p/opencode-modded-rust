@@ -341,6 +341,19 @@ print(n)
 PY
 }
 
+# qa_wait_conversation_open [timeout] - wait until the mock logged at least one
+# conversation step (a request carrying the tool catalogue).
+qa_wait_conversation_open() {
+  local timeout="${1:-12}" i
+  for i in $(seq 1 $((timeout * 10))); do
+    if [ "$(qa_mock_conversation_open_count)" -ge 1 ]; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
 # qa_assistant_signature - stable fingerprint of persisted assistant content and
 # parts. Growth while a prompt is pending means the run continued. (In-progress
 # steps may not persist until the run ends, so the mock open count is the

@@ -2572,11 +2572,22 @@ impl SessionPrompt {
         let tool_results_msg = {
             let mut msg = SessionMessage::assistant(ctx.session_id.clone());
             for (call_id, tool_name, input) in tool_calls {
-                let mut tool_ctx = ctx.clone();
-                tool_ctx.call_id = Some(call_id.clone());
-                let result = match tool_registry.execute(&tool_name, input, tool_ctx).await {
-                    Ok(result) => (result.output, false),
-                    Err(e) => (format!("Error: {}", e), true),
+                // BUG-057: once the prompt is cancelled, do not execute any
+                // remaining parallel/sequential tool calls. Each unstarted call
+                // gets an aborted error result instead of continuing work the
+                // user just stopped.
+                let result = if ctx.is_cancelled() {
+                    ("Tool execution aborted".to_string(), true)
+                } else {
+                    let mut tool_ctx = ctx.clone();
+                    tool_ctx.call_id = Some(call_id.clone());
+                    match tool_registry.execute(&tool_name, input, tool_ctx).await {
+                        Ok(result) => (result.output, false),
+                        Err(opencode_tool::ToolError::Cancelled) => {
+                            ("Tool execution aborted".to_string(), true)
+                        }
+                        Err(e) => (format!("Error: {}", e), true),
+                    }
                 };
 
                 msg.parts.push(crate::MessagePart {

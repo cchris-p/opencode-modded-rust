@@ -177,6 +177,27 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._send_headers()
 
+            # Title/summary side requests carry no tool catalogue. Streaming
+            # scenarios must finish those quickly so the main conversation step
+            # (the one these checks abort) is actually reached.
+            if (
+                not is_conversation
+                and SCENARIO in ("reasoning_stream", "reasoning_quiet", "text_stream")
+            ):
+                self._chunk(
+                    sse({"choices": [{"delta": {"content": "QA mock title."}}]})
+                )
+                self._chunk(sse({"choices": [{"delta": {}, "finish_reason": "stop"}]}))
+                self._chunk(b"data: [DONE]\n\n")
+                self._chunk(b"")
+                log(
+                    "closed",
+                    id=req_id,
+                    reason="finished",
+                    secs=round(time.time() - started, 3),
+                )
+                return
+
             if SCENARIO == "child_permission_call":
                 emit_tool = False
                 with _lock:

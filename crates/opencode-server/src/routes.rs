@@ -430,6 +430,9 @@ struct SessionQueue {
     /// Cancels the currently running turn. `abort` triggers this so a run parked
     /// on a non-cancellable await is dropped and finalized instead of wedging.
     run_cancel: Option<opencode_tool::CancellationToken>,
+    /// BUG-057: set by abort before cancelling the active run so the drain loop
+    /// cannot pop and start another queued prompt while the abort grace elapses.
+    stopping: bool,
 }
 
 static SESSION_QUEUES: Lazy<Mutex<HashMap<String, SessionQueue>>> =
@@ -1716,7 +1719,7 @@ mod session_queue_tests {
     }
 
     #[tokio::test]
-    async fn abort_cancels_active_run_without_clearing_queued_prompts() {
+    async fn abort_cancels_active_run_and_clears_queued_prompts() {
         let (state, session_id) = test_state_with_session().await;
         pin_active(&session_id).await;
 
@@ -1754,23 +1757,26 @@ mod session_queue_tests {
             .await
             .unwrap();
         assert_eq!(aborted.0["aborted"], true);
+        assert!(
+            aborted.0["cleared_queued"].as_u64().unwrap_or(0) >= 1,
+            "abort must report the cleared queued prompt"
+        );
+        let _ = active;
 
         let sessions = state.sessions.lock().await;
         let ids = user_message_ids(sessions.get(&session_id).unwrap());
-        assert!(ids.contains(&active.message_id));
         assert!(
-            ids.contains(&waiting.message_id),
-            "abort must leave queued prompts visible"
+            !ids.contains(&waiting.message_id),
+            "queued prompt must be removed so stop is complete"
         );
         drop(sessions);
-        assert_eq!(
+        assert!(
             SESSION_QUEUES
                 .lock()
                 .await
                 .get(&session_id)
-                .map(|queue| queue.pending.len()),
-            Some(2),
-            "abort must not clear the queue"
+                .is_none_or(|queue| queue.pending.is_empty()),
+            "abort must clear the queue"
         );
     }
 
@@ -1939,12 +1945,8 @@ mod session_queue_tests {
             session
                 .messages
                 .iter()
-                .find(|message| message.id == second.message_id)
-                .unwrap()
-                .metadata
-                .get("queued_pending")
-                .is_some(),
-            "waiting prompt must stay queued"
+                .all(|message| message.id != second.message_id),
+            "waiting prompt must be removed by complete stop (BUG-057)"
         );
     }
 
@@ -3399,28 +3401,79 @@ const STREAM_PERSIST_INTERVAL: Duration = Duration::from_millis(1000);
 
 async fn drain_session_queue(state: Arc<ServerState>, session_id: String) {
     loop {
-        let next = {
+        let (mut next, mut run_cancel, stray) = {
             let mut queues = SESSION_QUEUES.lock().await;
-            let popped = match queues.get_mut(&session_id) {
-                Some(queue) => match queue.pending.pop_front() {
-                    Some(pending) => Some(pending),
+            let Some(queue) = queues.get_mut(&session_id) else {
+                return;
+            };
+            if queue.stopping {
+                // BUG-057: abort asked for a complete stop. Discard anything
+                // that arrived during the abort grace and end the drain instead
+                // of starting another turn.
+                let stray: Vec<String> = queue
+                    .pending
+                    .drain(..)
+                    .map(|pending| pending.message_id)
+                    .collect();
+                queue.active = false;
+                queue.stopping = false;
+                queue.run_cancel = None;
+                (None, None, stray)
+            } else {
+                match queue.pending.pop_front() {
+                    Some(pending) => {
+                        // Register the run token in the same lock as the pop so
+                        // abort either sees the token or prevents the pop.
+                        let token = opencode_tool::CancellationToken::new();
+                        queue.run_cancel = Some(token.clone());
+                        clear_queued_pending_marker_locked(
+                            &state,
+                            &session_id,
+                            &pending.message_id,
+                        )
+                        .await;
+                        (Some(pending), Some(token), Vec::new())
+                    }
                     None => {
                         queue.active = false;
-                        None
+                        queue.run_cancel = None;
+                        (None, None, Vec::new())
                     }
-                },
-                None => None,
-            };
-            if let Some(pending) = &popped {
-                clear_queued_pending_marker_locked(&state, &session_id, &pending.message_id).await;
+                }
             }
-            popped
         };
 
-        let Some(pending) = next else {
+        if !stray.is_empty() {
+            {
+                let mut sessions = state.sessions.lock().await;
+                if let Some(session) = sessions.get_mut(&session_id) {
+                    for message_id in &stray {
+                        session.remove_message(message_id);
+                    }
+                    session.touch();
+                }
+            }
+            state.broadcast(
+                &serde_json::json!({
+                    "type": "session.updated",
+                    "sessionID": session_id,
+                    "source": "prompt.abort_cleared_queue",
+                })
+                .to_string(),
+            );
+        }
+
+        let Some(pending) = next.take() else {
+            if !stray.is_empty() {
+                let persist_state = state.clone();
+                tokio::spawn(async move {
+                    persist_sessions_if_enabled(&persist_state).await;
+                });
+            }
             set_session_run_status(&state, &session_id, SessionRunStatus::Idle).await;
             return;
         };
+        let run_cancel = run_cancel.take().expect("popped prompt has run token");
 
         // Ownership left the waiting queue at the pop: the marker is cleared
         // above, so `queued_pending` now means exactly "waiting in queue".
@@ -3437,13 +3490,6 @@ async fn drain_session_queue(state: Arc<ServerState>, session_id: String) {
         // A run-scoped cancel token that abort can trigger. Selecting the run
         // future against it lets abort drop a run parked on an await that does
         // not observe the prompt token, instead of leaving it wedged (BUG-043).
-        let run_cancel = opencode_tool::CancellationToken::new();
-        {
-            let mut queues = SESSION_QUEUES.lock().await;
-            if let Some(queue) = queues.get_mut(&session_id) {
-                queue.run_cancel = Some(run_cancel.clone());
-            }
-        }
 
         use futures::FutureExt as _;
         let run = std::panic::AssertUnwindSafe(run_prompt_turn(
@@ -4847,14 +4893,16 @@ async fn run_prompt_turn(
         let mut last_structural = (usize::MAX, usize::MAX);
         let mut last_persist = tokio::time::Instant::now() - STREAM_PERSIST_INTERVAL;
         while let Some(update) = update_rx.recv().await {
+            if update_cancel.is_cancelled() {
+                // The turn was hard-cancelled (BUG-057): drop the pre-interrupt
+                // backlog (both deltas and stale snapshots) so a cancelled run
+                // cannot append "thinking" or resurrect non-terminal state
+                // after the abort finalizes.
+                break;
+            }
             let snapshot = match update {
                 opencode_session::SessionUpdate::Snapshot(snapshot) => *snapshot,
                 opencode_session::SessionUpdate::Delta(delta) => {
-                    if update_cancel.is_cancelled() {
-                        // The turn was aborted; drop the pre-interrupt backlog
-                        // instead of appending it to a halted session.
-                        continue;
-                    }
                     // Token-rate append: forward it to the TUI without touching
                     // the full-session state or triggering a refetch. The TUI
                     // appends it in place, matching vanilla's `message.part.delta`.
@@ -5408,16 +5456,54 @@ async fn abort_active_session_prompt(
     }
 
     let prompt_runner = ACTIVE_PROMPTS.read().await.get(&id).cloned();
-    // Capture the run token before any await so a later turn cannot be cancelled
-    // by mistake once this run finishes during the grace period below.
-    let run_cancel = {
-        let queues = SESSION_QUEUES.lock().await;
-        queues
-            .get(&id)
-            .and_then(|queue| queue.run_cancel.as_ref())
-            .cloned()
+    // BUG-057: stop means stop completely. Under one queue lock, mark the
+    // drain as stopping (so it cannot pop another prompt while the abort grace
+    // elapses), capture the active run token, and drain every waiting queued
+    // prompt. Doing this before cancelling the active run closes the race where
+    // cooperative cancellation finishes the run and the drain immediately
+    // starts the queued follow-up ("interrupted" yet still thinking).
+    let (run_cancel, cleared_queued, had_active_queue) = {
+        let mut queues = SESSION_QUEUES.lock().await;
+        match queues.get_mut(&id) {
+            Some(queue) => {
+                let removed: Vec<String> = queue
+                    .pending
+                    .drain(..)
+                    .map(|pending| pending.message_id)
+                    .collect();
+                let cancel = queue.run_cancel.clone();
+                let active = queue.active;
+                if active || cancel.is_some() || !removed.is_empty() {
+                    queue.stopping = true;
+                }
+                (cancel, removed, active)
+            }
+            None => (None, Vec::new(), false),
+        }
     };
-    let aborted = if let Some(prompt_runner) = prompt_runner {
+    let had_run_token = run_cancel.is_some();
+
+    if !cleared_queued.is_empty() {
+        {
+            let mut sessions = state.sessions.lock().await;
+            if let Some(session) = sessions.get_mut(&id) {
+                for message_id in &cleared_queued {
+                    session.remove_message(message_id);
+                }
+                session.touch();
+            }
+        }
+        state.broadcast(
+            &serde_json::json!({
+                "type": "session.updated",
+                "sessionID": id,
+                "source": "prompt.abort_cleared_queue",
+            })
+            .to_string(),
+        );
+    }
+
+    let active_cancelled = if let Some(prompt_runner) = prompt_runner {
         prompt_runner.cancel(&id).await;
         // The prompt token is the cooperative path: tools observe it and a bash
         // tool kills its process tree from that branch. Give that unwinding a
@@ -5442,10 +5528,24 @@ async fn abort_active_session_prompt(
     // unblocks the session instead of leaving it wedged on the question.
     reject_pending_questions_for_session(&state, &id).await;
 
-    // Abort cancels the active run only. Waiting queued prompts are preserved
-    // (vanilla's interrupt does not clear admitted inputs); the drain loop owns
-    // the next status transition and will continue with the queue.
-    Ok(Json(serde_json::json!({ "aborted": aborted })))
+    if !cleared_queued.is_empty() {
+        debug_assert_queue_invariant(&state, &id).await;
+        let persist_state = state.clone();
+        tokio::spawn(async move {
+            persist_sessions_if_enabled(&persist_state).await;
+        });
+    }
+
+    if !had_active_queue && !active_cancelled && !had_run_token && !cleared_queued.is_empty() {
+        set_session_run_status(&state, &id, SessionRunStatus::Idle).await;
+    }
+
+    let aborted =
+        active_cancelled || had_run_token || had_active_queue || !cleared_queued.is_empty();
+    Ok(Json(serde_json::json!({
+        "aborted": aborted,
+        "cleared_queued": cleared_queued.len(),
+    })))
 }
 
 #[derive(Debug, Deserialize)]

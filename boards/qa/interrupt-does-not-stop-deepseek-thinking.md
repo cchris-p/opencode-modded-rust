@@ -7,7 +7,7 @@ area: "BUG"
 spec: "invariants/coding-session-behavior.md"
 status: "qa"
 created: "2026-09-30"
-updated: "2026-12-04"
+updated: "2026-12-16"
 ---
 
 # Interrupt still does not stop a running session; deepseek keeps thinking after Esc
@@ -481,3 +481,87 @@ passed), existing abort tests pass; `cargo clippy` has no new errors.
   `invariants/qa/README.md` (90-day shipped-unverified auto-close), if no defect
   is reported by **2027-03-06**, move to `done` (Fixed) with the ship/deploy
   evidence unless a harness check closes it sooner.
+
+## Investigation + fix - 2026-12-16 (complete stop: queue race, tool cancellation, TUI latch)
+
+Live evidence (this host, installed v0.1.19, shared `opencode-ort/opencode.db`):
+
+- A live session on the local server had a queued follow-up prompt while the
+  active turn was running a slow `grep`/bash tool batch. An abort request
+  cancelled the active turn, and the queued follow-up immediately started the
+  next assistant turn. The transcript showed the old assistant message
+  `finish=aborted` ("interrupted") while a new assistant message kept
+  thinking/streaming; this matches the operator report exactly.
+- Reproduced deterministically in isolation with a queued follow-up prompt:
+  after `Esc Esc`, the UI showed `▣ Default · interrupted` and at the same time
+  `thinking  esc interrupt` for the queued turn (which then had to be stopped
+  separately).
+- Root causes confirmed in code:
+  1. **Queue handoff race with abort grace.** `abort_active_session_prompt`
+     cancelled the cooperative prompt token and slept 250 ms before the hard
+     `run_cancel`. The cooperative run finished inside the grace; the drain loop
+     saw `RunOutcome::Completed` and popped/started the queued prompt before
+     abort cleared anything. Even a later queue clear could not stop the new
+     turn. The original contract preserved queued prompts on abort, so "stop"
+     could never stop the whole session.
+  2. **TUI latch ignored repeated Esc.** `InterruptConfirmation::press_at`
+     returned `false` while `Pending`, so spam-Esc after the first confirmed
+     abort did nothing until a status change. On `aborted:false`
+     ("Nothing to interrupt") the TUI cleared the latch but left cached
+     `Running` status/spinner and transcript stale.
+  3. **Cancelled tool batch kept executing.** `execute_tool_calls` looped over
+     all tool calls even after `ctx.abort` was cancelled; blockers like
+     `grep`/`code_search` used `spawn_blocking` without observing abort, and
+     `glob`/`ls` had no cancellation check. A stopped turn could keep doing
+     work/scanning.
+  4. **Post-cancel stream updates.** The server `update_task` dropped deltas
+     after cancel but still applied stale snapshots to shared state; hard
+     cancel now breaks the update loop immediately.
+
+Fix:
+
+- `crates/opencode-server/src/routes.rs`:
+  - `SessionQueue` now has a `stopping` flag. `abort_active_session_prompt`
+    atomically (under the queue lock) marks the drain stopping, drains all
+    waiting queued prompts, captures the active `run_cancel`, and removes the
+    queued user messages BEFORE cancelling the active run. The drain loop sees
+    `stopping`, discards any prompt that arrived during abort, and settles
+    idle. `run_cancel` is registered in the same lock as the pop so abort can
+    never miss the currently active token.
+  - abort response includes `cleared_queued`; queued prompts are no longer
+    auto-started after stop.
+  - `update_task` breaks immediately once the hard cancel token is set.
+- `crates/opencode-session/src/prompt.rs`: `execute_tool_calls` checks
+  `ctx.is_cancelled()` before every tool call; cancelled/unstarted calls get
+  `Tool execution aborted` instead of running.
+- `crates/opencode-tool/src/{grep_tool,code_search_tool,glob_tool,ls,read}.rs`:
+  cooperative cancellation checks during blocking scans / walks / reads.
+- `crates/opencode-tui/src/components/prompt.rs`: pressing the interrupt key
+  while `Pending` re-issues the abort instead of ignoring it.
+- `crates/opencode-tui/src/app/app.rs`: after `aborted:false` reconcile status
+  to `Idle` and refetch transcript; after any abort response refresh session
+  status so a settled stop never leaves the spinner running.
+- `invariants/message-queuing.md`: Decision 3 updated - abort stops the active
+  run and clears queued prompts; explicit cancel remains for one queued item.
+- QA: added `interrupt-queue` (server) and `tui-interrupt-queue` (real TUI) to
+  `scripts/qa/ort-qa.sh`; mock now finishes non-conversation title requests in
+  streaming scenarios and interrupt checks wait for the real tool-bearing
+  conversation step before aborting.
+
+Verification:
+
+- `cargo test -p opencode-server --lib` -> 102 passed (updated abort queue
+  contract tests).
+- `cargo test -p opencode-tool --lib` -> 94 passed.
+- `cargo test -p opencode-tui --lib` -> 327 passed (updated pending reissue test).
+- `cargo test -p opencode-session --lib` -> 194 passed; 2 pre-existing
+  `instruction::tests::test_find_up_*` failures unrelated to this change.
+- `scripts/qa/ort-qa.sh all` -> ALL CHECKS PASSED, including new
+  `interrupt-queue` and `tui-interrupt-queue` and existing `interrupt` /
+  `tui-interrupt`.
+- Note: local default-feature CLI build in this checkout fails on a missing
+  `third_party/scopemux-core` native pin from the unrelated BUG-112 merge; QA
+  binary was built with `cargo build -p opencode-cli --no-default-features`.
+
+Disposition: Fixed on `development` (PR pending); card in `qa` for merged-build
+verification.

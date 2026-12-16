@@ -10,7 +10,9 @@
 # Usage:
 #   scripts/qa/ort-qa.sh --list
 #   scripts/qa/ort-qa.sh interrupt         # server-side abort path (all models)
+#   scripts/qa/ort-qa.sh interrupt-queue   # abort clears queued prompts (BUG-057)
 #   scripts/qa/ort-qa.sh tui-interrupt     # TUI keypress -> abort path
+#   scripts/qa/ort-qa.sh tui-interrupt-queue # TUI abort clears queued prompt
 #   scripts/qa/ort-qa.sh all               # everything
 #
 # Requires a built binary at target/debug/opencode-modded-rust (or QA_BIN).
@@ -24,8 +26,12 @@ ORT self-QA checks:
   interrupt        Server-side abort stops an in-flight generation (reasoning
                    stream and quiet thinking phase) on the shared
                    OpenAI-compatible provider path. Regression net for BUG-057.
+  interrupt-queue  Abort with a queued follow-up clears the queue, returns idle,
+                   and never starts the queued prompt (BUG-057).
   tui-interrupt    Real TUI `Esc Esc` issues the abort and generation stops.
                    Covers the TUI client path the server check cannot.
+  tui-interrupt-queue  Real TUI `Esc Esc` stops the active turn and clears a
+                   queued follow-up prompt (BUG-057).
   question-pause   A pending `question` tool parks the run: no further model
                    step until the question is answered (BUG-056).
   permission-pause A pending permission ask parks the run: no further model
@@ -55,7 +61,9 @@ EOF
 run() {
   case "$1" in
     interrupt)      exec "$HERE/ort-qa-interrupt.sh" "${@:2}" ;;
+    interrupt-queue) exec "$HERE/ort-qa-interrupt-queue.sh" "${@:2}" ;;
     tui-interrupt)  exec "$HERE/ort-qa-tui-interrupt.sh" "${@:2}" ;;
+    tui-interrupt-queue) exec "$HERE/ort-qa-tui-interrupt.sh" queue "${@:2}" ;;
     question-pause)   exec "$HERE/ort-qa-pause.sh" question "${@:2}" ;;
     permission-pause) exec "$HERE/ort-qa-pause.sh" permission "${@:2}" ;;
     child-permission-pause) exec "$HERE/ort-qa-pause.sh" child "${@:2}" ;;
@@ -78,7 +86,9 @@ case "${1:-}" in
   --list|-l|list)    list_checks ;;
   all)
     "$HERE/ort-qa-interrupt.sh"
+    "$HERE/ort-qa-interrupt-queue.sh"
     "$HERE/ort-qa-tui-interrupt.sh"
+    "$HERE/ort-qa-tui-interrupt.sh" queue
     "$HERE/ort-qa-pause.sh" question
     "$HERE/ort-qa-pause.sh" permission
     "$HERE/ort-qa-pause.sh" child
