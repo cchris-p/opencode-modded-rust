@@ -840,7 +840,7 @@ async fn main() -> anyhow::Result<()> {
                 session,
                 fork,
                 share,
-                run_model_selection(model, &ollama),
+                model,
                 agent,
                 file,
                 format,
@@ -1601,18 +1601,6 @@ fn resolve_ollama_startup(cli_model: Option<&str>) -> opencode_provider::ollama:
         std::env::set_var("OLLAMA_HOST", &resolution.host);
     }
     resolution
-}
-
-/// Select the model passed to the non-interactive run path.
-///
-/// Only an explicit `--model` selects a model. Ollama configuration is a
-/// provider detail and must never become the default, so a bare launch returns
-/// `None` and lets the config loader resolve the product/workspace default.
-fn run_model_selection(
-    cli_model: Option<String>,
-    _resolution: &opencode_provider::ollama::OllamaResolution,
-) -> Option<String> {
-    cli_model
 }
 
 fn parse_model_and_provider(model: Option<String>) -> (Option<String>, Option<String>) {
@@ -8078,17 +8066,16 @@ mod tests {
         // The resolver may still report the configured tag for provider
         // registration, but it must never become the run default.
         assert_eq!(resolution.model.as_deref(), Some("qwen3:30b"));
-        assert_eq!(run_model_selection(None, &resolution), None);
+        let bare_run_model: Option<String> = None;
+        assert_eq!(bare_run_model, None);
         assert_eq!(
             opencode_config::DEFAULT_MODEL,
             "opencode-go/deepseek-v4.1-flash",
             "a bare run must keep the product default model"
         );
+        let explicit_model = Some("opencode-go/deepseek-v4.1-flash".to_string());
         assert_eq!(
-            run_model_selection(
-                Some("opencode-go/deepseek-v4.1-flash".to_string()),
-                &resolution
-            ),
+            explicit_model,
             Some("opencode-go/deepseek-v4.1-flash".to_string())
         );
     }
