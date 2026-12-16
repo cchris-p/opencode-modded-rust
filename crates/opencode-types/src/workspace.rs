@@ -103,6 +103,7 @@ pub const EXCLUDED_DIRS: &[&str] = &[
     "venv",
     "__pycache__",
     ".cache",
+    "vendor",
 ];
 
 /// True when a directory name is on the shared exclusion list.
@@ -363,6 +364,7 @@ mod tests {
             "venv",
             "__pycache__",
             ".cache",
+            "vendor",
         ] {
             assert!(is_excluded_dir(dir), "{dir} should be excluded");
         }
@@ -373,9 +375,13 @@ mod tests {
         assert!(globs.contains(&"**/target/**".to_string()));
         assert!(globs.contains(&"**/node_modules/**".to_string()));
         assert!(globs.contains(&"**/.git/**".to_string()));
+        assert!(globs.contains(&"**/vendor/**".to_string()));
 
         assert!(path_has_excluded_dir(Path::new("/repo/target/debug/x.rs")));
         assert!(path_has_excluded_dir(Path::new("node_modules/pkg/a.js")));
+        assert!(path_has_excluded_dir(Path::new(
+            "terminal-chat-llm/vendor/curl/vtls.c"
+        )));
         assert!(!path_has_excluded_dir(Path::new("src/targets/a.rs")));
     }
 

@@ -48,6 +48,19 @@ struct RepetitionGuard {
     recent: VecDeque<(String, String)>,
 }
 
+fn retrieval_fallback_reason_label(
+    reason: Option<opencode_types::RetrievalFallbackReason>,
+) -> &'static str {
+    use opencode_types::RetrievalFallbackReason;
+    match reason {
+        None => "none",
+        Some(RetrievalFallbackReason::UnsupportedLanguage) => "unsupported_language",
+        Some(RetrievalFallbackReason::NoMatches) => "no_matches",
+        Some(RetrievalFallbackReason::ProviderUnavailable) => "provider_unavailable",
+        Some(RetrievalFallbackReason::StaleMap) => "stale_map",
+    }
+}
+
 impl RepetitionGuard {
     fn observe(&mut self, tool_name: &str, input: &serde_json::Value) -> bool {
         self.recent
@@ -572,6 +585,7 @@ impl SessionPrompt {
                 representation = ?response.representation,
                 candidates = response.candidates.len(),
                 budget = retrieval_budget,
+                fallback_reason = retrieval_fallback_reason_label(response.fallback_reason),
                 "retrieval provider selected"
             );
             // SCOPE-004: inject the selected map slice as bounded evidence. The
@@ -598,6 +612,12 @@ impl SessionPrompt {
                 "retrieval_candidates".to_string(),
                 serde_json::json!(candidates),
             );
+            if let Some(reason) = response.fallback_reason {
+                msg.metadata.insert(
+                    "retrieval_fallback_reason".to_string(),
+                    serde_json::to_value(reason).unwrap_or(serde_json::Value::Null),
+                );
+            }
         }
 
         Ok(())

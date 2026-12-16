@@ -271,13 +271,39 @@ pub async fn retrieve(
         model_id,
         exact_facts,
     );
-    let response = match provider.retrieve(&request).await {
+    let response = retrieve_from_provider(provider.as_ref(), &request).await;
+
+    response.map(|mut response| {
+        // Lagging is usable but must be visible: the runtime warns, it does not
+        // fall back. Freshness thresholds live in the supervisor (`SCOPE-009`).
+        if response.provider == "scopemux" && response.freshness == Some(MapFreshness::Lagging) {
+            response
+                .provider_notes
+                .push("scopemux map lagging; results may be behind".to_string());
+        }
+        apply_inclusion_threshold(response)
+    })
+}
+
+/// Run one provider attempt, degrading to the generic repository provider on a
+/// map-backed failure or stale/unknown map response.
+///
+/// The provider is optional by contract: a timeout, unavailable map, or provider
+/// error records the fallback reason and keeps prompt assembly alive.
+async fn retrieve_from_provider(
+    provider: &dyn RetrievalProvider,
+    request: &RetrievalRequest,
+) -> Option<RetrievalResponse> {
+    match provider.retrieve(request).await {
         Ok(response) => {
             // SCOPE-019: a stale map must never be presented as fresh. The
             // provider measures freshness; the runtime owns this fallback.
             if map_response_needs_generic_fallback(&response) {
-                tracing::debug!("scopemux map is stale; falling back to generic retrieval");
-                match GenericRepositoryProvider::new().retrieve(&request).await {
+                tracing::debug!(
+                    provider = provider.name(),
+                    "scopemux map is stale or unknown; falling back to generic retrieval"
+                );
+                match GenericRepositoryProvider::new().retrieve(request).await {
                     Ok(mut generic) => {
                         generic.fallback_reason =
                             Some(RetrievalFallbackReason::ProviderUnavailable);
@@ -304,9 +330,13 @@ pub async fn retrieve(
                 provider = provider.name(),
                 "retrieval provider unavailable ({error}); falling back to generic"
             );
-            match GenericRepositoryProvider::new().retrieve(&request).await {
+            match GenericRepositoryProvider::new().retrieve(request).await {
                 Ok(mut response) => {
-                    response.fallback_reason = Some(fallback_reason(&request));
+                    response.fallback_reason = Some(fallback_reason(request));
+                    response.provider_notes.push(format!(
+                        "{} unavailable; generic fallback: {error}",
+                        provider.name()
+                    ));
                     Some(response)
                 }
                 Err(error) => {
@@ -315,18 +345,7 @@ pub async fn retrieve(
                 }
             }
         }
-    };
-
-    response.map(|mut response| {
-        // Lagging is usable but must be visible: the runtime warns, it does not
-        // fall back. Freshness thresholds live in the supervisor (`SCOPE-009`).
-        if response.provider == "scopemux" && response.freshness == Some(MapFreshness::Lagging) {
-            response
-                .provider_notes
-                .push("scopemux map lagging; results may be behind".to_string());
-        }
-        apply_inclusion_threshold(response)
-    })
+    }
 }
 
 #[cfg(test)]
@@ -658,5 +677,51 @@ mod tests {
         .expect("generic provider should succeed");
 
         assert_eq!(response.provider, "generic");
+    }
+    struct TimedOutMapProvider;
+
+    #[async_trait::async_trait]
+    impl RetrievalProvider for TimedOutMapProvider {
+        fn name(&self) -> &str {
+            "scopemux"
+        }
+
+        async fn retrieve(
+            &self,
+            _request: &RetrievalRequest,
+        ) -> Result<RetrievalResponse, opencode_retrieval::RetrievalError> {
+            Err(opencode_retrieval::RetrievalError::Unavailable(
+                "workspace map unavailable: initial build timed out after 5000ms \
+                 (freshness=unknown; build continues in background)"
+                    .to_string(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn timed_out_map_build_falls_back_to_generic_with_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn main() {}").unwrap();
+        let session = session_with_task(&dir.path().to_string_lossy());
+        let request = build_request(&session, vec!["a.rs".to_string()]);
+
+        let response = retrieve_from_provider(&TimedOutMapProvider, &request)
+            .await
+            .expect("generic fallback should complete the turn");
+
+        assert_eq!(response.provider, "generic");
+        assert_eq!(
+            response.fallback_reason,
+            Some(RetrievalFallbackReason::ProviderUnavailable)
+        );
+        assert!(
+            response
+                .provider_notes
+                .iter()
+                .any(|note| note.contains("timed out") && note.contains("freshness=unknown")),
+            "fallback note should preserve the timeout reason: {:?}",
+            response.provider_notes
+        );
+        assert_eq!(response.candidates.len(), 1);
     }
 }
