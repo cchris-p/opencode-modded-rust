@@ -7,7 +7,7 @@ use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as ProcessCommand, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use opencode_agent::{AgentExecutor, AgentInfo, AgentRegistry};
@@ -1360,16 +1360,7 @@ fn install_panic_hook_at(path: PathBuf) {
         };
         let backtrace = std::backtrace::Backtrace::force_capture();
         let entry = format_panic_entry(&message, info.location(), &backtrace.to_string());
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            let _ = file.write_all(entry.as_bytes());
-        }
+        append_bounded_log(&path, entry.as_bytes());
     }));
 }
 
@@ -1387,8 +1378,175 @@ struct SpawnedServer {
     scope_unit: Option<String>,
 }
 
-/// Apply the shared server command setup: cwd, owner PID, and stdio/log routing.
-fn configure_server_command(cmd: &mut ProcessCommand, cwd: &Path) {
+const DEFAULT_SERVER_LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Resolve the per-file cap for the durable server log sink.
+///
+/// `OPENCODE_SERVER_LOG_MAX_BYTES` overrides the default (8 MiB). A non-zero
+/// value rotates the active log to `<name>.1` when the next chunk would exceed
+/// the cap; an invalid value falls back to the default.
+fn resolve_server_log_max_bytes(override_value: Option<&str>) -> u64 {
+    override_value
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_SERVER_LOG_MAX_BYTES)
+}
+
+fn server_log_max_bytes() -> u64 {
+    resolve_server_log_max_bytes(
+        std::env::var("OPENCODE_SERVER_LOG_MAX_BYTES")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn rotated_server_log_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".1");
+    PathBuf::from(name)
+}
+
+/// Append bytes to a durable log file while keeping the active file bounded.
+///
+/// When the write would exceed `max_bytes`, the current file is rotated to
+/// `<path>.1` and a fresh file is started. A single oversized chunk keeps only
+/// its trailing `max_bytes` so the cap holds even for one huge line.
+fn append_bounded_log_at(path: &Path, bytes: &[u8], max_bytes: u64) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let current_len = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    if max_bytes > 0
+        && current_len > 0
+        && current_len.saturating_add(bytes.len() as u64) > max_bytes
+    {
+        let backup = rotated_server_log_path(path);
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(path, &backup);
+    }
+    let data = if max_bytes > 0 && bytes.len() as u64 > max_bytes {
+        let keep = max_bytes as usize;
+        &bytes[bytes.len() - keep..]
+    } else {
+        bytes
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(data);
+    }
+}
+
+fn append_bounded_log(path: &Path, bytes: &[u8]) {
+    append_bounded_log_at(path, bytes, server_log_max_bytes());
+}
+
+struct BoundedServerLog {
+    path: PathBuf,
+    max_bytes: u64,
+    file: std::fs::File,
+    size: u64,
+}
+
+impl BoundedServerLog {
+    fn create(path: PathBuf, max_bytes: u64) -> std::io::Result<Self> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let file = std::fs::File::create(&path)?;
+        Ok(Self {
+            path,
+            max_bytes,
+            file,
+            size: 0,
+        })
+    }
+
+    fn write_chunk(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if self.max_bytes > 0
+            && self.size > 0
+            && self.size.saturating_add(bytes.len() as u64) > self.max_bytes
+        {
+            self.rotate()?;
+        }
+        let data = if self.max_bytes > 0 && bytes.len() as u64 > self.max_bytes {
+            let keep = self.max_bytes as usize;
+            &bytes[bytes.len() - keep..]
+        } else {
+            bytes
+        };
+        self.file.write_all(data)?;
+        self.file.flush()?;
+        self.size = self.size.saturating_add(data.len() as u64);
+        Ok(())
+    }
+
+    fn rotate(&mut self) -> std::io::Result<()> {
+        let backup = rotated_server_log_path(&self.path);
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(&self.path, &backup);
+        self.file = std::fs::File::create(&self.path)?;
+        self.size = 0;
+        Ok(())
+    }
+}
+
+fn spawn_log_drain<R: Read + Send + 'static>(
+    mut reader: R,
+    sink: Arc<Mutex<Option<BoundedServerLog>>>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("server-log-drain".to_string())
+        .spawn(move || {
+            let mut buffer = [0u8; 8192];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if let Ok(mut guard) = sink.lock() {
+                            if let Some(log) = guard.as_mut() {
+                                let _ = log.write_chunk(&buffer[..count]);
+                            }
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+}
+
+/// Drain the child's piped stdout/stderr into a bounded rotating log file.
+///
+/// Draining is required even when the file cannot be opened so the child never
+/// blocks on a full pipe.
+fn attach_server_log(child: &mut Child, path: Option<PathBuf>) {
+    let Some(path) = path else {
+        return;
+    };
+    let max_bytes = server_log_max_bytes();
+    let sink = Arc::new(Mutex::new(
+        match BoundedServerLog::create(path.clone(), max_bytes) {
+            Ok(log) => Some(log),
+            Err(_) => None,
+        },
+    ));
+    if let Some(stdout) = child.stdout.take() {
+        spawn_log_drain(stdout, sink.clone());
+    }
+    if let Some(stderr) = child.stderr.take() {
+        spawn_log_drain(stderr, sink);
+    }
+    eprintln!("Server log: {}", path.display());
+}
+
+/// Apply the shared server command setup: cwd, owner PID, and stdio routing.
+///
+/// When a durable log path is resolved, stdout/stderr are piped and drained by
+/// [`attach_server_log`]. Otherwise they are discarded.
+fn configure_server_command(cmd: &mut ProcessCommand, cwd: &Path) -> Option<PathBuf> {
     cmd.current_dir(cwd)
         // BUG-082: declare this TUI process as the server's owner so the child
         // can terminate itself if we die without running the Drop path.
@@ -1400,26 +1558,15 @@ fn configure_server_command(cmd: &mut ProcessCommand, cwd: &Path) {
 
     // BUG-045: route the server's stdout/stderr to a durable log instead of
     // `/dev/null`, so tracing errors and panic output are not discarded.
-    let server_log = server_log_path().and_then(|path| {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        std::fs::File::create(&path).ok().map(|file| (path, file))
-    });
-    match server_log {
-        Some((path, file)) => {
-            match file.try_clone() {
-                Ok(stderr) => {
-                    cmd.stdout(Stdio::from(file)).stderr(Stdio::from(stderr));
-                }
-                Err(_) => {
-                    cmd.stdout(Stdio::from(file)).stderr(Stdio::null());
-                }
-            }
-            eprintln!("Server log: {}", path.display());
+    // BUG-112: bound that log so a single prompt cannot fill the disk.
+    match server_log_path() {
+        Some(path) => {
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+            Some(path)
         }
         None => {
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            None
         }
     }
 }
@@ -1471,8 +1618,9 @@ fn spawn_detached_tui_server(
                 &exe,
                 &server_args,
             ));
-            configure_server_command(&mut cmd, cwd);
-            let child = cmd.spawn()?;
+            let log_path = configure_server_command(&mut cmd, cwd);
+            let mut child = cmd.spawn()?;
+            attach_server_log(&mut child, log_path);
             return Ok(SpawnedServer {
                 child,
                 scope_unit: Some(unit),
@@ -1482,7 +1630,7 @@ fn spawn_detached_tui_server(
 
     let mut cmd = ProcessCommand::new(&exe);
     cmd.args(&server_args);
-    configure_server_command(&mut cmd, cwd);
+    let log_path = configure_server_command(&mut cmd, cwd);
 
     // BUG-103 (macOS/fallback): per-process `RLIMIT_AS`. This is not aggregate;
     // plugin children get the same per-process bound in `PluginSubprocess`.
@@ -1497,8 +1645,10 @@ fn spawn_detached_tui_server(
     }
 
     let _ = memory_mb;
+    let mut child = cmd.spawn()?;
+    attach_server_log(&mut child, log_path);
     Ok(SpawnedServer {
-        child: cmd.spawn()?,
+        child,
         scope_unit: None,
     })
 }
@@ -8316,6 +8466,56 @@ mod tests {
     }
 
     static PANIC_HOOK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn server_log_max_bytes_defaults_and_overrides() {
+        assert_eq!(
+            resolve_server_log_max_bytes(None),
+            DEFAULT_SERVER_LOG_MAX_BYTES
+        );
+        assert_eq!(resolve_server_log_max_bytes(Some("4096")), 4096);
+        assert_eq!(
+            resolve_server_log_max_bytes(Some("not-a-number")),
+            DEFAULT_SERVER_LOG_MAX_BYTES
+        );
+        assert_eq!(
+            resolve_server_log_max_bytes(Some("0")),
+            DEFAULT_SERVER_LOG_MAX_BYTES
+        );
+    }
+
+    #[test]
+    fn bounded_server_log_rotates_and_caps_size() {
+        let dir = std::env::temp_dir().join(format!("opencode-bug112-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("server.log");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(rotated_server_log_path(&path));
+
+        let mut log = BoundedServerLog::create(path.clone(), 16).unwrap();
+        log.write_chunk(b"0123456789").unwrap();
+        log.write_chunk(b"abcdefghij").unwrap();
+        assert!(path.exists());
+        assert!(
+            rotated_server_log_path(&path).exists(),
+            "second chunk should rotate the active file"
+        );
+        assert!(std::fs::metadata(&path).unwrap().len() <= 16);
+        assert!(
+            std::fs::metadata(rotated_server_log_path(&path))
+                .unwrap()
+                .len()
+                <= 16
+        );
+
+        // A single oversized chunk keeps only its tail so the cap still holds.
+        log.write_chunk(&[b'x'; 100]).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() <= 16);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(rotated_server_log_path(&path));
+        let _ = std::fs::remove_dir(&dir);
+    }
 
     #[test]
     fn server_log_path_respects_override_and_disable() {
