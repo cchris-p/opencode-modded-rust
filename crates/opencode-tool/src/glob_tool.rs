@@ -104,6 +104,9 @@ impl Tool for GlobTool {
             .into_iter()
             .filter_map(|e| e.ok())
         {
+            if ctx.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
             let path = entry.path();
             if !path.is_file() {
                 continue;

@@ -31,8 +31,8 @@ Terminology:
 > **Implementation status (updated 2026-09-26):** The queuing invariants are implemented on the
 > server, in the TUI, and in the CLI task surface (`GATE-001` queue; CLI client `CLI-001`/`CLI-006`,
 > both `done` 2026-09-23). A shared per-session FIFO queue with a single drain loop, accept-time
-> materialization with single ownership, a `Queued` run status, abort-active plus explicit queued
-> cancel, and `prompt_async` aliased to the queued path are all live. The one deliberate partial is
+> materialization with single ownership, a `Queued` run status, abort-active plus abort-clears-
+> queued and explicit queued cancel, and `prompt_async` aliased to the queued path are all live. The one deliberate partial is
 > the CLI run-footer "Manage queued prompts" surface, which is conditional on an interactive
 > `opencode run` surface existing (`CLI-002`, `hold`).
 
@@ -304,7 +304,7 @@ The TUI and CLI behavior below is implemented; the API item is implemented throu
 
 1. **Endpoint shape:** `/prompt` is queue-aware and returns `started` or `queued`; the stub is deprecated.
 2. **`prompt_async` fate:** aliased to the queue-aware path; it never reports `queued` without enqueuing execution.
-3. **Abort semantics:** abort cancels the active run only; a separate `POST /session/{id}/prompt/cancel` removes one waiting prompt.
+3. **Abort semantics:** abort cancels the active run and clears any waiting queued prompts (`BUG-057`, complete stop); a separate `POST /session/{id}/prompt/cancel` removes one waiting prompt explicitly.
 4. **Cancelled-turn representation:** an explicit cancel removes the queued prompt and its materialized user message; no cancelled turn is retained.
 5. **Restart policy:** the queue is in-memory; accepted-but-unstarted messages persist in the transcript and are never auto-executed or silently deleted. No resume in V1.
 6. **Queue bound and overflow:** per-session default 32 with an explicit `queue is full` rejection.

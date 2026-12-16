@@ -124,12 +124,14 @@ impl InterruptConfirmation {
         matches!(self.state, InterruptState::Pending)
     }
 
-    /// Register one `Esc` press. Returns `true` only when this press completes a
-    /// confirmation and the interrupt should be issued. A press while pending is
-    /// ignored so a held key does not spam the abort endpoint.
+    /// Register one `Esc` press. Returns `true` when the interrupt should be
+    /// issued. The first press arms, the second confirms, and any press while
+    /// `Pending` re-issues the abort (BUG-057): if the first abort raced a
+    /// queued/starting turn or has not landed yet, repeated presses must keep
+    /// trying instead of being silently ignored.
     fn press_at(&mut self, now: Instant) -> bool {
         match self.state {
-            InterruptState::Pending => false,
+            InterruptState::Pending => true,
             InterruptState::Armed { since }
                 if now.saturating_duration_since(since)
                     < Duration::from_secs(INTERRUPT_CONFIRM_WINDOW_SECS) =>
@@ -2395,14 +2397,17 @@ mod tests {
     }
 
     #[test]
-    fn interrupt_pending_latches_until_reset() {
+    fn interrupt_pending_latches_and_reissues_until_reset() {
         let mut confirmation = InterruptConfirmation::default();
         let first = Instant::now();
         assert!(!confirmation.press_at(first));
         assert!(confirmation.press_at(first + Duration::from_secs(1)));
         assert!(confirmation.is_pending());
         assert!(!confirmation.maybe_expire_at(first + Duration::from_secs(30)));
-        assert!(!confirmation.press_at(first + Duration::from_secs(30)));
+        assert!(
+            confirmation.press_at(first + Duration::from_secs(30)),
+            "a repeated press while pending must re-issue the abort"
+        );
         assert!(confirmation.is_pending());
         assert!(confirmation.reset());
         assert!(!confirmation.is_pending());

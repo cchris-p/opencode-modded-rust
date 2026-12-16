@@ -11,11 +11,16 @@
 # thinking turn"): if the TUI fails to issue the abort, the mock connection stays
 # open and this script exits non-zero.
 #
-# Requires: tmux. Usage: scripts/qa/ort-qa-tui-interrupt.sh
+# Optional mode `queue` queues a second prompt while the first is streaming and
+# asserts Esc Esc stops the session completely without starting the queued turn
+# (BUG-057).
+#
+# Requires: tmux. Usage: scripts/qa/ort-qa-tui-interrupt.sh [queue]
 
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ort-qa-lib.sh"
 
+MODE="${1:-single}"
 QA_TMUX="ort-qa-tui-$$"
 qa_require_bin
 command -v tmux >/dev/null || { qa_log "tmux is required"; exit 2; }
@@ -87,6 +92,23 @@ if ! qa_wait_busy 12; then
   exit 1
 fi
 
+if ! qa_wait_conversation_open 12; then
+  qa_log "FAIL: first provider conversation never opened"
+  exit 1
+fi
+
+queued_opens=""
+if [ "$MODE" = "queue" ]; then
+  qa_prompt "Queued follow-up that must NOT run after stop."
+  sleep 0.5
+  if [ "$(qa_status_field status)" != "queued" ]; then
+    qa_log "FAIL: expected queued status after second prompt, got '$(qa_status_field status)'"
+    exit 1
+  fi
+  queued_opens="$(qa_mock_conversation_open_count)"
+  qa_log "queued follow-up present; conversation_opens=$queued_opens"
+fi
+
 # The interrupt gesture: Esc arms the confirmation, a second Esc within the
 # confirmation window issues the abort. Mirror a real user's two presses.
 presses="${QA_ESC_PRESSES:-2}"
@@ -118,6 +140,29 @@ echo "--- TUI pane (tail) ---"
 tmux capture-pane -p -t "$QA_TMUX" 2>/dev/null | tail -20 || true
 echo ""
 
+if [ -z "$fail" ] && [ "$MODE" = "queue" ]; then
+  sleep 2
+  after_opens="$(qa_mock_conversation_open_count)"
+  if [ "$after_opens" != "$queued_opens" ]; then
+    fail="queued follow-up started another provider step after Esc Esc ($queued_opens -> $after_opens)"
+  fi
+fi
+if [ -z "$fail" ] && [ "$MODE" = "queue" ]; then
+  if ! python3 - "$(curl -sf "${QA_BASE}/session/${QA_SID}/message")" <<'INNERPY'
+import json, sys
+messages = json.loads(sys.argv[1])
+users = [m for m in messages if m.get("role") == "user"]
+assistants = [m for m in messages if m.get("role") == "assistant"]
+if len(users) != 1 or len(assistants) != 1:
+    raise SystemExit(f"expected 1 user + 1 aborted assistant after stop, got {len(users)} users, {len(assistants)} assistants")
+if assistants[-1].get("finish") != "aborted":
+    raise SystemExit(f"expected aborted turn, got {assistants[-1].get('finish')!r}")
+INNERPY
+  then
+    fail="queued prompt or extra assistant turn survived Esc Esc"
+  fi
+fi
+
 if [ -n "$fail" ]; then
   qa_log "FAIL[tui-interrupt]: $fail"
   qa_log "--- server log tail ---"
@@ -128,4 +173,8 @@ if [ -n "$fail" ]; then
   exit 1
 fi
 
-echo "ort-qa-tui-interrupt: PASSED (Esc Esc stopped generation via the TUI)"
+if [ "$MODE" = "queue" ]; then
+  echo "ort-qa-tui-interrupt: PASSED (Esc Esc stopped the active turn and cleared the queued follow-up via the TUI)"
+else
+  echo "ort-qa-tui-interrupt: PASSED (Esc Esc stopped generation via the TUI)"
+fi

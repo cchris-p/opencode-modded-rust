@@ -38,6 +38,9 @@ It is distinct from:
   - `interrupt` - server-side abort path (the runtime/`SessionPrompt` layer).
   - `tui-interrupt` - the real TUI `Esc Esc` -> `POST /session/{id}/abort` path,
     driven in a tmux pty against the same mock.
+  - `interrupt-queue` / `tui-interrupt-queue` - abort with a queued follow-up
+    prompt clears the queue and reaches idle without starting the queued turn
+    (BUG-057 complete-stop regression).
   - `question-pause` / `permission-pause` - a pending `question` tool call or
     permission ask must issue **no further provider step** and no assistant
     growth until it is answered, then resume (BUG-056 / BUG-084).
@@ -68,7 +71,9 @@ cargo build -p opencode-cli
 
 scripts/qa/ort-qa.sh --list
 scripts/qa/ort-qa.sh interrupt
+scripts/qa/ort-qa.sh interrupt-queue
 scripts/qa/ort-qa.sh tui-interrupt
+scripts/qa/ort-qa.sh tui-interrupt-queue
 scripts/qa/ort-qa.sh question-pause
 scripts/qa/ort-qa.sh permission-pause
 scripts/qa/ort-qa.sh tui-question-pause
