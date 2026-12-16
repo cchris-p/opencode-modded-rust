@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "invariants/model-selection.md"
-status: "qa"
+status: "done"
 created: "2026-12-13"
 updated: "2026-12-16"
 ---
@@ -210,8 +210,12 @@ target policy** so nothing planned is misrepresented as current.
   via comment-preserving JSONC setter/remover, per-session switching restore,
   removed overlay persistence/`provider_selection_patch`, reconciled
   `docs/provider-setup.md` and `invariants/model-selection.md`.
-- PR #5 (standards `_opencode_rust_exec` export removal) remains pending until
-  PR #280 is deployed to the fleet; do not remove the export before deployment.
+- Standards PR 5 (`STD-235`, standards commit `c189960`), after release
+  v0.1.20 `6634276` was deployed to the fleet: removed the
+  `OPENCODE_TUI_MODEL` export/parsing from `_opencode_rust_exec` (keeping
+  `env -u OPENCODE_CONFIG_CONTENT -u OPENCODE_CONFIG_DIR`); added ORT
+  `DEFAULT_MODEL` vs `opencode.base.json` parity to `opencode-config-drift`;
+  updated standards docs/invariants.
 
 ## QA Verification (2026-12-16, merged `development` `675ce37`)
 
@@ -240,8 +244,12 @@ target policy** so nothing planned is misrepresented as current.
     `mock/alt-model`, and server prompt without `model` falls back to A's
     recorded model;
   - `opencode-config-drift` exits 0 (`OK: aligned with the centralized config`).
-- Remaining QA: owner spot-check if desired; PR #5 blocked on fleet deployment
-  of PR #280.
+- Standards QA (`STD-235`): `bash -n opencode-config` passes; drift check exits
+  0; a fake ORT checkout with a mismatched `DEFAULT_MODEL` exits 1 with
+  `DRIFT: ORT DEFAULT_MODEL ...`; fake-binary launcher test confirms
+  `tui --model openai/gpt-5 --port 3999` reaches the binary unchanged with
+  `OPENCODE_TUI_MODEL` unset and the config isolation vars unset.
+- QA complete; no remaining implementation items.
 
 ## Done when
 
