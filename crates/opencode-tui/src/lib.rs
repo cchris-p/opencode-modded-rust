@@ -49,10 +49,19 @@ fn setup_panic_hook() {
     }));
 }
 
-pub fn run_tui() -> anyhow::Result<TuiExit> {
+#[derive(Clone, Debug, Default)]
+pub struct TuiLaunch {
+    pub base_url: String,
+    pub model: Option<String>,
+    pub prompt: Option<String>,
+    pub agent: Option<String>,
+    pub session: Option<String>,
+}
+
+pub fn run_tui(launch: TuiLaunch) -> anyhow::Result<TuiExit> {
     setup_panic_hook();
     trace::init();
 
-    let mut app = App::new()?;
+    let mut app = App::new(launch)?;
     app.run()
 }

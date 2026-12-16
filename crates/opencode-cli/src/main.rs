@@ -146,6 +146,8 @@ enum Commands {
     Serve {
         #[arg(long, default_value_t = 0)]
         port: u16,
+        #[arg(short = 'm', long)]
+        model: Option<String>,
         #[arg(long, default_value = "127.0.0.1")]
         hostname: String,
         #[arg(long, default_value = ".")]
@@ -861,6 +863,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(Commands::Serve {
             port,
+            model,
             hostname,
             cwd,
             startup_json,
@@ -877,6 +880,7 @@ async fn main() -> anyhow::Result<()> {
                 mdns,
                 mdns_domain,
                 cors,
+                model,
             )
             .await?;
         }
@@ -1023,7 +1027,10 @@ async fn run_tui(
     }
 
     let mut local_server = if attach_url.is_none() {
-        Some(prepare_local_tui_server(port, hostname, mdns, mdns_domain, cors).await?)
+        Some(
+            prepare_local_tui_server(port, hostname, mdns, mdns_domain, cors, model.as_deref())
+                .await?,
+        )
     } else {
         None
     };
@@ -1038,31 +1045,22 @@ async fn run_tui(
     };
 
     let selected_session = resolve_requested_session(continue_last, session, fork).await?;
-    std::env::set_var("OPENCODE_TUI_BASE_URL", &base_url);
-    if let Some(model) = model {
-        std::env::set_var("OPENCODE_TUI_MODEL", model);
-    }
-    if let Some(prompt) = initial_prompt {
-        std::env::set_var("OPENCODE_TUI_PROMPT", prompt);
-    }
-    std::env::set_var("OPENCODE_TUI_AGENT", agent_name);
-    if let Some(session_id) = selected_session {
-        std::env::set_var("OPENCODE_TUI_SESSION", session_id);
-    }
+    let launch = opencode_tui::TuiLaunch {
+        base_url: base_url.clone(),
+        model,
+        prompt: initial_prompt,
+        agent: Some(agent_name),
+        session: selected_session,
+    };
 
-    let run_result = tokio::task::spawn_blocking(|| opencode_tui::run_tui()).await;
+    let run_result = tokio::task::spawn_blocking(move || opencode_tui::run_tui(launch)).await;
 
     // The TUI records the last session the user actually viewed so a crash can
-    // name it precisely. Read before clearing the TUI env block.
+    // name it precisely. Read before clearing the active-session marker.
     let active_session = std::env::var("OPENCODE_TUI_ACTIVE_SESSION")
         .ok()
         .filter(|value| !value.trim().is_empty());
 
-    std::env::remove_var("OPENCODE_TUI_BASE_URL");
-    std::env::remove_var("OPENCODE_TUI_MODEL");
-    std::env::remove_var("OPENCODE_TUI_PROMPT");
-    std::env::remove_var("OPENCODE_TUI_AGENT");
-    std::env::remove_var("OPENCODE_TUI_SESSION");
     std::env::remove_var("OPENCODE_TUI_ACTIVE_SESSION");
 
     let tui_exit = match run_result {
@@ -1231,6 +1229,7 @@ async fn prepare_local_tui_server(
     mdns: bool,
     mdns_domain: String,
     cors: Vec<String>,
+    model: Option<&str>,
 ) -> anyhow::Result<LocalTuiServer> {
     let cwd = std::env::current_dir()?;
     // BUG-082: reap stale servers for this workspace left by previously
@@ -1264,8 +1263,15 @@ async fn prepare_local_tui_server(
         base_url,
         cwd.display()
     );
-    let spawned =
-        spawn_detached_tui_server(&cwd, bind_port, &bind_host, mdns, &mdns_domain, &cors)?;
+    let spawned = spawn_detached_tui_server(
+        &cwd,
+        bind_port,
+        &bind_host,
+        mdns,
+        &mdns_domain,
+        &cors,
+        model,
+    )?;
     let server = LocalTuiServer {
         base_url: base_url.clone(),
         child: spawned.child,
@@ -1425,6 +1431,7 @@ fn spawn_detached_tui_server(
     mdns: bool,
     mdns_domain: &str,
     cors: &[String],
+    model: Option<&str>,
 ) -> anyhow::Result<SpawnedServer> {
     let exe = std::env::current_exe()?;
     let mut server_args = vec![
@@ -1434,6 +1441,10 @@ fn spawn_detached_tui_server(
         "--hostname".to_string(),
         hostname.to_string(),
     ];
+    if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
+        server_args.push("--model".to_string());
+        server_args.push(model.to_string());
+    }
     if mdns {
         server_args.push("--mdns".to_string());
         server_args.push("--mdns-domain".to_string());
@@ -2612,6 +2623,7 @@ async fn run_server_command(
     mdns: bool,
     mdns_domain: String,
     cors: Vec<String>,
+    launch_model: Option<String>,
 ) -> anyhow::Result<()> {
     std::env::set_current_dir(&cwd)
         .map_err(|e| anyhow::anyhow!("Failed to change directory to {}: {}", cwd.display(), e))?;
@@ -2651,7 +2663,7 @@ async fn run_server_command(
     } else {
         println!("Starting opencode-modded-rust {} server on {}", mode, addr);
     }
-    let result = run_server_until_shutdown(addr).await;
+    let result = run_server_until_shutdown(addr, launch_model).await;
     // BUG-102: shut down plugin hosts on every exit path (normal return and
     // SIGTERM/Ctrl-C) so their `plugin-host.ts` children do not outlive us.
     opencode_server::shutdown_plugins().await;
@@ -2660,8 +2672,11 @@ async fn run_server_command(
 
 /// Run the server until it exits or the process receives SIGTERM / Ctrl-C, then
 /// return so the caller can shut plugin hosts down.
-async fn run_server_until_shutdown(addr: SocketAddr) -> anyhow::Result<()> {
-    let server = opencode_server::run_server(addr);
+async fn run_server_until_shutdown(
+    addr: SocketAddr,
+    launch_model: Option<String>,
+) -> anyhow::Result<()> {
+    let server = opencode_server::run_server_with_model(addr, launch_model);
     tokio::pin!(server);
     tokio::select! {
         result = &mut server => result,
@@ -2775,6 +2790,7 @@ async fn run_web_command(
         mdns,
         mdns_domain,
         cors,
+        None,
     )
     .await
 }
@@ -2806,6 +2822,7 @@ async fn run_acp_command(
         mdns,
         mdns_domain,
         cors,
+        None,
     )
     .await
 }
