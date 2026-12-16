@@ -617,6 +617,8 @@ pub async fn run_server_with_model(
     let mut state = ServerState::new_with_storage_for_url(format!("http://{}", addr)).await?;
     state.launch_model = launch_model;
     let state = Arc::new(state);
+    crate::runtime_perf::configure_from_current_dir();
+    crate::runtime_perf::spawn_runtime_sampler(state.clone());
     spawn_models_dev_refresh(state.clone());
     let cwd = std::env::current_dir().unwrap_or_default();
     routes::configure_lsp_for_directory(&state.lsp_registry, &cwd).await;
@@ -639,6 +641,8 @@ pub async fn run_server_with_state(
     addr: SocketAddr,
     state: Arc<ServerState>,
 ) -> anyhow::Result<()> {
+    crate::runtime_perf::configure_from_current_dir();
+    crate::runtime_perf::spawn_runtime_sampler(state.clone());
     spawn_models_dev_refresh(state.clone());
     let cwd = std::env::current_dir().unwrap_or_default();
     routes::configure_lsp_for_directory(&state.lsp_registry, &cwd).await;

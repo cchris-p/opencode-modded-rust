@@ -1122,6 +1122,15 @@ impl ApiClient {
     }
 
     pub fn get_messages(&self, session_id: &str) -> anyhow::Result<Vec<MessageInfo>> {
+        Ok(self.get_messages_with_size(session_id)?.0)
+    }
+
+    /// Fetch messages and report the serialized response byte size for the
+    /// FEAT-102 sync-bytes dimension.
+    pub fn get_messages_with_size(
+        &self,
+        session_id: &str,
+    ) -> anyhow::Result<(Vec<MessageInfo>, usize)> {
         let url = format!("{}/session/{}/message", self.base_url, session_id);
 
         let response = self.client.get(&url).send()?;
@@ -1132,8 +1141,10 @@ impl ApiClient {
             anyhow::bail!("Failed to get messages: {} - {}", status, text);
         }
 
-        let messages: Vec<MessageInfo> = response.json()?;
-        Ok(messages)
+        let body = response.bytes()?;
+        let bytes = body.len();
+        let messages: Vec<MessageInfo> = serde_json::from_slice(&body)?;
+        Ok((messages, bytes))
     }
 
     pub fn get_lsp_servers(&self) -> anyhow::Result<Vec<LspServerStatusInfo>> {

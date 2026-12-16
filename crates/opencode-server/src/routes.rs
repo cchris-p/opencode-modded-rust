@@ -10451,6 +10451,22 @@ fn get_plugin_loader() -> Option<&'static Arc<PluginLoader>> {
     PLUGIN_LOADER.get()
 }
 
+/// Best-effort plugin-host child pids for FEAT-102 runtime telemetry.
+pub(crate) fn plugin_child_pids() -> Vec<u32> {
+    get_plugin_loader()
+        .map(|loader| loader.child_pids())
+        .unwrap_or_default()
+}
+
+/// Best-effort active prompt session ids. `try_read` keeps the periodic
+/// telemetry sampler off the prompt hot path.
+pub(crate) fn active_prompt_sessions() -> Option<Vec<String>> {
+    ACTIVE_PROMPTS
+        .try_read()
+        .ok()
+        .map(|prompts| prompts.keys().cloned().collect())
+}
+
 fn plugin_auth_routes() -> Router<Arc<ServerState>> {
     Router::new()
         .route("/auth", get(list_plugin_auth))

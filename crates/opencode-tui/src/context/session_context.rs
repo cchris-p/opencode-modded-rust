@@ -142,6 +142,23 @@ pub enum TodoStatus {
     Cancelled,
 }
 
+fn message_part_bytes(part: &MessagePart) -> u64 {
+    match part {
+        MessagePart::Text { text } | MessagePart::Reasoning { text } => text.len() as u64,
+        MessagePart::File { path, mime } => (path.len() as u64).saturating_add(mime.len() as u64),
+        MessagePart::Image { url } => url.len() as u64,
+        MessagePart::ToolCall {
+            id,
+            name,
+            arguments,
+        } => (id.len() as u64)
+            .saturating_add(name.len() as u64)
+            .saturating_add(arguments.len() as u64),
+        MessagePart::ToolResult { result, .. } => result.len() as u64,
+        MessagePart::Compaction { summary } => summary.len() as u64,
+    }
+}
+
 impl SessionContext {
     pub fn new() -> Self {
         Self::default()
@@ -159,6 +176,37 @@ impl SessionContext {
             .and_then(|id| self.messages.get(id))
             .map(|m| m.iter().collect())
             .unwrap_or_default()
+    }
+
+    /// Estimated in-memory/transcript history dimensions for a session
+    /// (FEAT-102). Counts and byte estimates only; no text is retained by the
+    /// telemetry sample.
+    pub fn history_stats(&self, session_id: &str) -> opencode_util::perf::HistoryStats {
+        let Some(messages) = self.messages.get(session_id) else {
+            return opencode_util::perf::HistoryStats::default();
+        };
+        let mut stats = opencode_util::perf::HistoryStats {
+            message_count: messages.len() as u64,
+            ..Default::default()
+        };
+        for message in messages {
+            stats.part_count = stats.part_count.saturating_add(message.parts.len() as u64);
+            if matches!(message.role, MessageRole::User) {
+                stats.prompt_count = stats.prompt_count.saturating_add(1);
+            }
+            let mut bytes = 128u64
+                .saturating_add(message.id.len() as u64)
+                .saturating_add(message.content.len() as u64)
+                .saturating_add(message.agent.as_deref().map_or(0, |s| s.len() as u64))
+                .saturating_add(message.model.as_deref().map_or(0, |s| s.len() as u64));
+            for part in &message.parts {
+                bytes = bytes
+                    .saturating_add(64)
+                    .saturating_add(message_part_bytes(part));
+            }
+            stats.bytes = stats.bytes.saturating_add(bytes);
+        }
+        stats
     }
 
     pub fn create_session(&mut self, title: Option<String>) -> String {

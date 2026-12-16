@@ -6,6 +6,7 @@ pub mod mcp_oauth;
 pub mod oauth;
 pub mod pty;
 pub mod routes;
+pub mod runtime_perf;
 pub mod server;
 pub mod worktree;
 

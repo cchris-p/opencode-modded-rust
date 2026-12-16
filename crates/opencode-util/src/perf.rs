@@ -15,7 +15,15 @@
 //! * `schema_version` is bumped on any incompatible field change.
 //! * Records carry **no prompt or response text**.
 //! * `record_type` distinguishes `"turn"` (runtime sample) from `"tui"`
-//!   (client trace counters), joined by `session_id` + time window.
+//!   (client trace counters), `"runtime"` (server periodic/event samples), and
+//!   is joined by `session_id` + time window.
+//! * FEAT-102 long-session dimensions are additive optional fields:
+//!   history size (`history_*`), loaded server state (`loaded_*`,
+//!   `active_*`), process memory (`server_rss_mb`, `server_peak_rss_mb`,
+//!   `server_swap_mb`, `plugin_child_*`, `session_memory_max_mb`),
+//!   paging/load counters (`paging_*`), and TUI frame/scroll counters
+//!   (`tui_draw_count`, `tui_draw_max_ms`, `tui_draw_p95_ms`, `tui_sync_*`,
+//!   `tui_scroll_*`). Additive fields keep schema version 1.
 //! * Tokens-per-second uses an explicit decode window
 //!   (`first_token_at` → `last_token_at`); see `PerfSample::decode_tok_s`.
 //!
@@ -30,6 +38,210 @@ use serde::{Deserialize, Serialize};
 
 /// Schema version of the emitted records.
 pub const PERF_SCHEMA_VERSION: u32 = 1;
+
+/// Estimated session-history dimensions (FEAT-102). Values are counts and
+/// estimated bytes only; no prompt or response text is carried.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HistoryStats {
+    pub message_count: u64,
+    pub part_count: u64,
+    pub bytes: u64,
+    pub prompt_count: u64,
+}
+
+/// Identity/context tags shared by turn, TUI, and runtime records.
+#[derive(Debug, Clone, Default)]
+pub struct PerfTags {
+    pub hostname: Option<String>,
+    pub harness: Option<String>,
+    pub build_version: Option<String>,
+    pub build_commit: Option<String>,
+    pub model_id: Option<String>,
+    pub provider_id: Option<String>,
+    pub workspace_repo: Option<String>,
+    pub directory: Option<String>,
+    pub agent_role: Option<String>,
+    pub plan_mode: Option<bool>,
+    pub thinking: Option<bool>,
+    pub endpoint_kind: Option<String>,
+    pub target_endpoint_host: Option<String>,
+}
+
+impl PerfTags {
+    /// Best-effort tags for a process running in `directory`.
+    pub fn for_process(directory: Option<String>) -> Self {
+        let workspace_repo = directory.as_deref().and_then(repo_name_from_directory);
+        Self {
+            hostname: Some(hostname()),
+            harness: Some("ort".to_string()),
+            build_version: Some(build_version()),
+            build_commit: build_commit(),
+            workspace_repo,
+            directory,
+            ..Default::default()
+        }
+    }
+
+    /// Copy the tags onto a sample.
+    pub fn apply_to(&self, sample: &mut PerfSample) {
+        if self.hostname.is_some() {
+            sample.hostname = self.hostname.clone();
+        }
+        if self.harness.is_some() {
+            sample.harness = self.harness.clone();
+        }
+        if self.build_version.is_some() {
+            sample.build_version = self.build_version.clone();
+        }
+        if self.build_commit.is_some() {
+            sample.build_commit = self.build_commit.clone();
+        }
+        if self.model_id.is_some() {
+            sample.model_id = self.model_id.clone();
+        }
+        if self.provider_id.is_some() {
+            sample.provider_id = self.provider_id.clone();
+        }
+        if self.workspace_repo.is_some() {
+            sample.workspace_repo = self.workspace_repo.clone();
+        }
+        if self.directory.is_some() {
+            sample.directory = self.directory.clone();
+        }
+        if self.agent_role.is_some() {
+            sample.agent_role = self.agent_role.clone();
+        }
+        if self.plan_mode.is_some() {
+            sample.plan_mode = self.plan_mode;
+        }
+        if self.thinking.is_some() {
+            sample.thinking = self.thinking;
+        }
+        if self.endpoint_kind.is_some() {
+            sample.endpoint_kind = self.endpoint_kind.clone();
+        }
+        if self.target_endpoint_host.is_some() {
+            sample.target_endpoint_host = self.target_endpoint_host.clone();
+        }
+    }
+}
+
+/// Classify a provider id as a local or hosted endpoint.
+pub fn endpoint_kind_for_provider(provider_id: &str) -> &'static str {
+    let provider = provider_id.to_ascii_lowercase();
+    if provider.contains("ollama")
+        || provider.contains("llama")
+        || provider.contains("local")
+        || provider.contains("lmstudio")
+        || provider.contains("vllm")
+    {
+        "local"
+    } else {
+        "hosted"
+    }
+}
+
+/// Best-effort repository/workspace name from a directory path.
+pub fn repo_name_from_directory(directory: &str) -> Option<String> {
+    std::path::Path::new(directory)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// Process memory sample in MiB (FEAT-102).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessMemory {
+    pub rss_mb: u64,
+    pub peak_rss_mb: Option<u64>,
+    pub swap_mb: Option<u64>,
+}
+
+/// Parse `/proc/<pid>/status` memory fields (Linux). Available on all targets
+/// so the parser can be unit-tested without Linux.
+pub fn parse_proc_status_memory(text: &str) -> Option<ProcessMemory> {
+    let mut rss_kb = None;
+    let mut peak_kb = None;
+    let mut swap_kb = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            rss_kb = parse_status_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("VmHWM:") {
+            peak_kb = parse_status_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("VmSwap:") {
+            swap_kb = parse_status_kb(rest);
+        }
+    }
+    let rss_kb = rss_kb?;
+    Some(ProcessMemory {
+        rss_mb: rss_kb / 1024,
+        peak_rss_mb: peak_kb.map(|kb| kb / 1024),
+        swap_mb: swap_kb.map(|kb| kb / 1024),
+    })
+}
+
+fn parse_status_kb(value: &str) -> Option<u64> {
+    value.split_whitespace().next()?.parse::<u64>().ok()
+}
+
+/// Best-effort current process memory. Linux reads `/proc/self/status`; other
+/// platforms fall back to `ps` for RSS only.
+pub fn current_process_memory() -> Option<ProcessMemory> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(text) = std::fs::read_to_string("/proc/self/status") {
+            if let Some(memory) = parse_proc_status_memory(&text) {
+                return Some(memory);
+            }
+        }
+    }
+    let rss_mb = ps_rss_mb(std::process::id())?;
+    Some(ProcessMemory {
+        rss_mb,
+        peak_rss_mb: None,
+        swap_mb: None,
+    })
+}
+
+/// Best-effort RSS in MiB for another pid.
+pub fn process_rss_mb(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let path = format!("/proc/{pid}/status");
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if let Some(memory) = parse_proc_status_memory(&text) {
+                return Some(memory.rss_mb);
+            }
+        }
+    }
+    ps_rss_mb(pid)
+}
+
+/// Aggregate RSS in MiB for the supplied pids, ignoring probes that fail.
+pub fn aggregate_rss_mb(pids: &[u32]) -> u64 {
+    pids.iter()
+        .filter_map(|pid| process_rss_mb(*pid))
+        .fold(0u64, u64::saturating_add)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn ps_rss_mb(pid: u32) -> Option<u64> {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let kb = text.trim().split_whitespace().next()?.parse::<u64>().ok()?;
+    Some(kb / 1024)
+}
+
+#[cfg(target_os = "linux")]
+fn ps_rss_mb(_pid: u32) -> Option<u64> {
+    None
+}
 
 const ENABLED_UNSET: u8 = 0;
 const ENABLED_ON: u8 = 1;
@@ -96,6 +308,54 @@ pub struct PerfSample {
     pub tui_sync_ms: Option<f64>,
     pub tui_starvation_events: Option<u64>,
     pub tui_starvation_ms: Option<f64>,
+    pub tui_draw_count: Option<u64>,
+    pub tui_draw_max_ms: Option<f64>,
+    pub tui_draw_p95_ms: Option<f64>,
+    pub tui_sync_count: Option<u64>,
+    pub tui_sync_messages: Option<u64>,
+    pub tui_sync_bytes: Option<u64>,
+    pub tui_scroll_events: Option<u64>,
+    pub tui_scroll_draw_ms: Option<f64>,
+
+    // ---- long-session history dimensions (FEAT-102, additive) ----
+    pub history_message_count: Option<u64>,
+    pub history_part_count: Option<u64>,
+    pub history_bytes: Option<u64>,
+    pub history_timeline_count: Option<u64>,
+
+    // ---- server runtime / loaded state (FEAT-102, additive) ----
+    pub server_pid: Option<u32>,
+    pub server_rss_mb: Option<u64>,
+    pub server_peak_rss_mb: Option<u64>,
+    pub server_swap_mb: Option<u64>,
+    pub plugin_child_count: Option<u64>,
+    pub plugin_child_rss_mb: Option<u64>,
+    pub session_memory_max_mb: Option<u64>,
+    pub loaded_session_count: Option<u64>,
+    pub loaded_message_count: Option<u64>,
+    pub loaded_part_count: Option<u64>,
+    pub loaded_history_bytes: Option<u64>,
+    pub active_session_count: Option<u64>,
+    pub active_session_id: Option<String>,
+    /// `"sample"` for periodic runtime records; lifecycle events use
+    /// `"cap_breach"`, `"server_lost"`, `"resume"`,
+    /// `"memory_pressure_warning"`, or `"memory_pressure_critical"`.
+    pub runtime_event: Option<String>,
+
+    // ---- paging / load counters (FEAT-102, additive; paged path FEAT-101) ----
+    pub paging_page_requests: Option<u64>,
+    pub paging_bytes_fetched: Option<u64>,
+    pub paging_load_ms_sum: Option<f64>,
+    pub paging_load_ms_max: Option<f64>,
+    pub paging_load_errors: Option<u64>,
+    pub paging_load_cancelled: Option<u64>,
+    pub paging_loaded_pages: Option<u64>,
+    pub paging_cache_entries: Option<u64>,
+    pub paging_cache_bytes: Option<u64>,
+    pub paging_timeline_jumps: Option<u64>,
+    pub paging_timeline_jump_ms_sum: Option<f64>,
+    pub paging_timeline_jump_ms_max: Option<f64>,
+    pub paging_loading_wait_ms: Option<f64>,
 
     // ---- GPU host (best-effort, local endpoints only) ----
     pub gpu_vram_used_mb: Option<u64>,
@@ -264,6 +524,69 @@ mod tests {
     fn env_switch_parsing() {
         // Pure helper-level checks; do not mutate process-global env in tests.
         assert_eq!(PERF_SCHEMA_VERSION, 1);
+    }
+
+    #[test]
+    fn new_schema_fields_are_additive_and_text_free() {
+        let sample = PerfSample {
+            schema_version: PERF_SCHEMA_VERSION,
+            record_type: "runtime".to_string(),
+            created_at: 1,
+            runtime_event: Some("sample".to_string()),
+            server_rss_mb: Some(128),
+            loaded_session_count: Some(2),
+            loaded_message_count: Some(50),
+            history_bytes: Some(4096),
+            paging_page_requests: Some(0),
+            tui_draw_p95_ms: Some(12.5),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&sample).unwrap();
+        assert!(json.contains("\"record_type\":\"runtime\""));
+        assert!(json.contains("\"server_rss_mb\":128"));
+        assert!(json.contains("\"loaded_message_count\":50"));
+        assert!(json.contains("\"history_bytes\":4096"));
+        assert!(json.contains("\"paging_page_requests\":0"));
+        assert!(!json.contains("prompt"));
+        assert!(!json.contains("response"));
+    }
+
+    #[test]
+    fn parses_linux_proc_status_memory_and_falls_back() {
+        let text = "Name:\topencode\nVmHWM:\t 4096000 kB\nVmRSS:\t 2048000 kB\nVmSwap:\t 1024 kB\n";
+        let memory = parse_proc_status_memory(text).expect("status should parse");
+        assert_eq!(memory.rss_mb, 2000);
+        assert_eq!(memory.peak_rss_mb, Some(4000));
+        assert_eq!(memory.swap_mb, Some(1));
+        assert!(parse_proc_status_memory("Name:\topencode\n").is_none());
+    }
+
+    #[test]
+    fn history_stats_and_tags_apply_to_sample() {
+        let mut sample = PerfSample::default();
+        let tags = PerfTags {
+            hostname: Some("host".to_string()),
+            harness: Some("ort".to_string()),
+            model_id: Some("model".to_string()),
+            provider_id: Some("provider".to_string()),
+            endpoint_kind: Some(endpoint_kind_for_provider("ollama").to_string()),
+            ..Default::default()
+        };
+        tags.apply_to(&mut sample);
+        assert_eq!(sample.hostname.as_deref(), Some("host"));
+        assert_eq!(sample.endpoint_kind.as_deref(), Some("local"));
+        assert_eq!(endpoint_kind_for_provider("openai"), "hosted");
+        assert_eq!(
+            repo_name_from_directory("/tmp/example-repo").as_deref(),
+            Some("example-repo")
+        );
+        let stats = HistoryStats {
+            message_count: 3,
+            part_count: 4,
+            bytes: 100,
+            prompt_count: 2,
+        };
+        assert_eq!(stats.message_count, 3);
     }
 
     #[test]

@@ -1464,6 +1464,7 @@ impl SessionPrompt {
             agent_name.map(|name| name.to_string()),
             Some(session.directory.clone()),
         );
+        turn_perf.set_history(crate::perf::session_history_stats(session));
 
         // Title generation is driven by the first *user* message, not the first
         // assistant step, so tool-first, aborted, and stream entrypoints all get
@@ -2284,6 +2285,7 @@ impl SessionPrompt {
         }
 
         Self::prune_after_loop(session);
+        turn_perf.set_history(crate::perf::session_history_stats(session));
         session.touch();
         Self::emit_session_update(update_hook.as_ref(), session);
 

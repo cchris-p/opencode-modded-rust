@@ -231,6 +231,9 @@ impl App {
         // capability, resolved the same way the server does (env or project config).
         let config =
             opencode_config::load_config(std::path::Path::new(&workspace_dir)).unwrap_or_default();
+        opencode_util::perf::configure(
+            config.perf_telemetry.as_ref().and_then(|perf| perf.enabled),
+        );
         let context = Arc::new(AppContext::new_with_config(&config));
         *context.directory.write() = workspace_dir.clone();
         *context.git_branch.write() = detect_git_branch(&workspace_dir);
@@ -461,6 +464,7 @@ impl App {
             // The messages are already loaded, so restore the session's model
             // before the first draw instead of waiting for the next sync tick.
             app.apply_session_model(&session_id);
+            app.emit_perf_event("resume", Some(&session_id));
         }
         app.sync_prompt_spinner_style();
         app.sync_prompt_spinner_state();
@@ -483,6 +487,7 @@ impl App {
             }
 
             let mut should_draw = false;
+            let mut frame_scrolled = false;
 
             let first_event = match self
                 .event_rx
@@ -494,6 +499,10 @@ impl App {
             };
 
             if let Some(event) = first_event {
+                if event_is_scroll(&event) {
+                    frame_scrolled = true;
+                    trace::record_scroll_event();
+                }
                 self.handle_event(&event)?;
                 should_draw |= self.event_caused_change;
 
@@ -526,6 +535,10 @@ impl App {
                         should_draw |= self.event_caused_change;
                     }
 
+                    if event_is_scroll(&next) {
+                        frame_scrolled = true;
+                        trace::record_scroll_event();
+                    }
                     self.handle_event(&next)?;
                     should_draw |= self.event_caused_change;
                 }
@@ -539,7 +552,11 @@ impl App {
             if should_draw {
                 let draw_started = Instant::now();
                 self.draw()?;
-                trace::record_draw(draw_started.elapsed());
+                let draw_elapsed = draw_started.elapsed();
+                trace::record_draw(draw_elapsed);
+                if frame_scrolled {
+                    trace::record_scroll_draw(draw_elapsed);
+                }
             }
         }
 
@@ -1182,6 +1199,8 @@ impl App {
                     // connection. Leave the loop so the terminal is restored and
                     // the CLI can print the exact resume command instead of
                     // leaving the TUI frozen on a dead backend.
+                    let lost_session = self.current_perf_session_id();
+                    self.emit_perf_event("server_lost", lost_session.as_deref());
                     self.server_lost = true;
                     self.state = AppState::Exiting;
                     self.event_caused_change = true;
@@ -1259,7 +1278,6 @@ impl App {
                     self.sync_prompt_spinner_state();
                 }
                 CustomEvent::StateChanged(StateChange::SessionStatusIdle(session_id)) => {
-                    trace::perf_turn_end(&session_id);
                     self.set_session_status(session_id, SessionStatus::Idle);
                     // The turn ended; pull the final transcript immediately so the
                     // completed content appears without waiting for the periodic
@@ -1270,6 +1288,8 @@ impl App {
                             self.pending_session_sync = None;
                         }
                     }
+                    let ctx = self.perf_context(Some(&session_id));
+                    trace::perf_turn_end(&session_id, &ctx);
                     self.sync_prompt_spinner_state();
                 }
                 CustomEvent::StateChanged(StateChange::SessionStatusRetrying {
@@ -1368,6 +1388,15 @@ impl App {
                 tick_changed |= self.sync_prompt_spinner_state();
                 if let Some(level) = self.memory.maybe_sample(Instant::now()) {
                     tick_changed = true;
+                    match level {
+                        MemoryLevel::Warning => {
+                            self.emit_perf_event("memory_pressure_warning", None)
+                        }
+                        MemoryLevel::Critical => {
+                            self.emit_perf_event("memory_pressure_critical", None)
+                        }
+                        MemoryLevel::Normal => {}
+                    }
                     if let Some(banner) = self.memory.banner() {
                         let toast_variant = match level {
                             MemoryLevel::Warning => ToastVariant::Warning,
@@ -5328,9 +5357,14 @@ impl App {
         let session = client.get_session(session_id)?;
         let get_session_elapsed = get_session_started.elapsed();
         let get_messages_started = Instant::now();
-        let messages = client.get_messages(session_id)?;
+        let (messages, bytes) = client.get_messages_with_size(session_id)?;
         let get_messages_elapsed = get_messages_started.elapsed();
-        trace::record_sync(get_session_elapsed, get_messages_elapsed, messages.len());
+        trace::record_sync(
+            get_session_elapsed,
+            get_messages_elapsed,
+            messages.len(),
+            bytes,
+        );
 
         let mut session_ctx = self.context.session.write();
         session_ctx.upsert_session(map_api_session(&session));
@@ -5347,6 +5381,72 @@ impl App {
 
         self.last_session_sync = Instant::now();
         Ok(())
+    }
+
+    fn current_perf_session_id(&self) -> Option<String> {
+        match self.context.current_route() {
+            Route::Session { session_id } => Some(session_id),
+            _ => self
+                .last_session_id
+                .clone()
+                .or_else(|| self.active_session_id.clone()),
+        }
+    }
+
+    fn perf_context(&self, session_id: Option<&str>) -> trace::PerfTurnContext {
+        use opencode_util::perf::{endpoint_kind_for_provider, repo_name_from_directory, PerfTags};
+        let session_ctx = self.context.session.read();
+        let history = session_id
+            .map(|id| session_ctx.history_stats(id))
+            .unwrap_or_default();
+        let messages_model = session_id
+            .and_then(|id| session_ctx.messages.get(id))
+            .and_then(|messages| session_model_from_messages(messages));
+        drop(session_ctx);
+
+        let directory = self.context.directory.read().clone();
+        let workspace_repo = repo_name_from_directory(&directory);
+        let model_ref = self.context.current_model.read().clone().or(messages_model);
+        let provider = self
+            .context
+            .current_provider
+            .read()
+            .clone()
+            .or_else(|| model_ref.as_deref().and_then(provider_from_model));
+        let model_id = model_ref.map(|model| {
+            model
+                .split_once('/')
+                .or_else(|| model.split_once(':'))
+                .map(|(_, id)| id.to_string())
+                .unwrap_or(model)
+        });
+        let agent = self.context.current_agent.read().clone();
+        let tags = PerfTags {
+            hostname: Some(opencode_util::perf::hostname()),
+            harness: Some("ort".to_string()),
+            build_version: Some(opencode_util::perf::build_version()),
+            build_commit: opencode_util::perf::build_commit(),
+            model_id,
+            provider_id: provider.clone(),
+            workspace_repo,
+            directory: (!directory.is_empty()).then_some(directory),
+            agent_role: (!agent.is_empty()).then(|| agent.clone()),
+            plan_mode: (!agent.is_empty()).then(|| agent == "plan"),
+            thinking: None,
+            endpoint_kind: provider
+                .as_deref()
+                .map(|provider| endpoint_kind_for_provider(provider).to_string()),
+            target_endpoint_host: None,
+        };
+        trace::PerfTurnContext { tags, history }
+    }
+
+    fn emit_perf_event(&self, event: &str, session_id: Option<&str>) {
+        let session_id = session_id
+            .map(str::to_string)
+            .or_else(|| self.current_perf_session_id());
+        let ctx = self.perf_context(session_id.as_deref());
+        trace::perf_event(event, session_id.as_deref(), &ctx);
     }
 
     fn set_session_status(&mut self, session_id: &str, status: SessionStatus) {
@@ -6340,6 +6440,21 @@ fn agent_color_from_name(theme: &crate::theme::Theme, agent_name: &str) -> ratat
     agent_name.hash(&mut hasher);
     let idx = (hasher.finish() as usize) % theme.agent_colors.len();
     theme.agent_colors[idx]
+}
+
+fn event_is_scroll(event: &Event) -> bool {
+    match event {
+        Event::Mouse(mouse) => matches!(
+            mouse.kind,
+            crossterm::event::MouseEventKind::ScrollUp
+                | crossterm::event::MouseEventKind::ScrollDown
+        ),
+        Event::Key(key) => matches!(
+            key.code,
+            KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End
+        ),
+        _ => false,
+    }
 }
 
 fn provider_from_model(model: &str) -> Option<String> {
