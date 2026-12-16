@@ -197,9 +197,9 @@ pub struct App {
     available_models: HashSet<String>,
     model_variants: HashMap<String, Vec<String>>,
     model_variant_selection: HashMap<String, Option<String>>,
-    /// True when the model was set explicitly for this launch (`--model` /
-    /// `OPENCODE_TUI_MODEL`). An explicit choice always wins over the model a
-    /// resumed session recorded, so `--model` keeps working as an override.
+    /// True when the model was set explicitly for this launch (`--model`). An
+    /// explicit choice always wins over the model a resumed session recorded,
+    /// so `--model` keeps working as an override.
     explicit_model_override: bool,
     pending_question_flow: Option<PendingQuestionFlow>,
     pending_initial_submit: bool,
@@ -210,7 +210,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new() -> anyhow::Result<Self> {
+    pub fn new(launch: crate::TuiLaunch) -> anyhow::Result<Self> {
         let (event_tx, event_rx) = mpsc::channel();
         let event_tx_input = event_tx.clone();
         let workspace_dir = std::env::current_dir()
@@ -235,40 +235,53 @@ impl App {
 
         let workspace_identity = context.directory.read().clone();
 
-        let base_url = resolve_tui_base_url();
+        let base_url = launch.base_url.trim().to_string();
+        let base_url = if base_url.is_empty() {
+            "http://localhost:3000".to_string()
+        } else {
+            base_url
+        };
         let api_client = Arc::new(ApiClient::new(base_url.clone(), workspace_identity));
         context.set_api_client(api_client);
         spawn_server_event_listener(event_tx.clone(), base_url);
 
-        if let Ok(agent) = std::env::var("OPENCODE_TUI_AGENT") {
-            let agent = agent.trim();
-            if !agent.is_empty() {
-                context.set_agent(agent.to_string());
-            }
+        if let Some(agent) = launch
+            .agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|agent| !agent.is_empty())
+        {
+            context.set_agent(agent.to_string());
         }
-        if let Ok(model) = std::env::var("OPENCODE_TUI_MODEL") {
-            let model = model.trim();
-            if !model.is_empty() {
-                context.set_model_selection(model.to_string(), provider_from_model(model));
-                context.set_model_variant(None);
-                explicit_model_override = true;
-            }
+        if let Some(model) = launch
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+        {
+            context.set_model_selection(model.to_string(), provider_from_model(model));
+            context.set_model_variant(None);
+            explicit_model_override = true;
         }
-        if let Ok(session_id) = std::env::var("OPENCODE_TUI_SESSION") {
-            let session_id = session_id.trim();
-            if !session_id.is_empty() {
-                initial_session_id = Some(session_id.to_string());
-                context.navigate(Route::Session {
-                    session_id: session_id.to_string(),
-                });
-            }
+        if let Some(session_id) = launch
+            .session
+            .as_deref()
+            .map(str::trim)
+            .filter(|session_id| !session_id.is_empty())
+        {
+            initial_session_id = Some(session_id.to_string());
+            context.navigate(Route::Session {
+                session_id: session_id.to_string(),
+            });
         }
-        if let Ok(initial_prompt) = std::env::var("OPENCODE_TUI_PROMPT") {
-            let initial_prompt = initial_prompt.trim();
-            if !initial_prompt.is_empty() {
-                prompt.set_input(initial_prompt.to_string());
-                pending_initial_submit = true;
-            }
+        if let Some(initial_prompt) = launch
+            .prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|prompt| !prompt.is_empty())
+        {
+            prompt.set_input(initial_prompt.to_string());
+            pending_initial_submit = true;
         }
         {
             let theme = context.theme.read().clone();
@@ -4873,8 +4886,8 @@ impl App {
     /// assistant turn persists `model_provider`/`model_id`, so the newest
     /// recorded model is the durable source of truth for the session.
     ///
-    /// An explicit `--model` / `OPENCODE_TUI_MODEL` always wins, so a resumed
-    /// session can still be deliberately moved to a different model.
+    /// An explicit `--model` always wins, so a resumed session can still be
+    /// deliberately moved to a different model.
     fn apply_session_model(&mut self, session_id: &str) {
         if self.explicit_model_override {
             return;
@@ -6254,42 +6267,6 @@ fn session_model_from_messages(messages: &[Message]) -> Option<String> {
             .filter(|model| !model.is_empty())
             .map(str::to_string)
     })
-}
-
-fn resolve_tui_base_url() -> String {
-    if let Ok(value) = std::env::var("OPENCODE_TUI_BASE_URL") {
-        let trimmed = value.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-
-    // Prefer a live backend endpoint over a hardcoded default. This avoids
-    // accidental 404s when localhost:3000 is occupied by a non-opencode service.
-    let candidates = [
-        "http://127.0.0.1:3000",
-        "http://localhost:3000",
-        "http://127.0.0.1:4096",
-        "http://localhost:4096",
-    ];
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(300))
-        .build()
-    {
-        Ok(client) => client,
-        Err(_) => return "http://localhost:3000".to_string(),
-    };
-
-    for base in candidates {
-        let health_url = format!("{}/health", base);
-        if let Ok(response) = client.get(&health_url).send() {
-            if response.status().is_success() {
-                return base.to_string();
-            }
-        }
-    }
-
-    "http://localhost:3000".to_string()
 }
 
 fn spawn_server_event_listener(event_tx: Sender<Event>, base_url: String) {

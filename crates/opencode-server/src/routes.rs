@@ -7309,7 +7309,7 @@ mod model_selection_source_tests {
             ..Default::default()
         };
 
-        let setup = effective_provider_setup_with_tui_model(
+        let setup = effective_provider_setup_with_launch_model(
             &state,
             &config,
             Some(MODEL_SOURCE_PRODUCT_DEFAULT),
@@ -7329,7 +7329,7 @@ mod model_selection_source_tests {
             ..Default::default()
         };
 
-        let setup = effective_provider_setup_with_tui_model(
+        let setup = effective_provider_setup_with_launch_model(
             &state,
             &config,
             Some(MODEL_SOURCE_PROJECT_CONFIG),
@@ -7364,9 +7364,31 @@ mod model_selection_source_tests {
         let state = ServerState::new();
         let config = AppConfig::default();
 
-        let setup = effective_provider_setup_with_tui_model(&state, &config, None, None).await;
+        let setup = effective_provider_setup_with_launch_model(&state, &config, None, None).await;
 
         assert!(setup.auth.contains_key("sail"));
+    }
+
+    #[tokio::test]
+    async fn launch_model_reports_launch_arg_source() {
+        let mut state = ServerState::new();
+        state.launch_model = Some("openai/gpt-5".to_string());
+        let config = AppConfig {
+            model: Some(DEFAULT_MODEL.to_string()),
+            ..Default::default()
+        };
+
+        let setup = effective_provider_setup_with_launch_model(
+            &state,
+            &config,
+            Some(MODEL_SOURCE_PRODUCT_DEFAULT),
+            state.launch_model.as_deref(),
+        )
+        .await;
+
+        assert_eq!(setup.effective_model.as_deref(), Some("openai/gpt-5"));
+        assert_eq!(setup.effective_provider.as_deref(), Some("openai"));
+        assert_eq!(setup.selection_source, "launch arg (--model)");
     }
 }
 
@@ -9816,20 +9838,25 @@ async fn effective_provider_setup(
     config: &AppConfig,
     model_source: Option<&str>,
 ) -> ProviderSetupInfo {
-    let tui_model = std::env::var("OPENCODE_TUI_MODEL").ok();
-    effective_provider_setup_with_tui_model(state, config, model_source, tui_model.as_deref()).await
+    effective_provider_setup_with_launch_model(
+        state,
+        config,
+        model_source,
+        state.launch_model.as_deref(),
+    )
+    .await
 }
 
-async fn effective_provider_setup_with_tui_model(
+async fn effective_provider_setup_with_launch_model(
     state: &ServerState,
     config: &AppConfig,
     model_source: Option<&str>,
-    tui_model: Option<&str>,
+    launch_model: Option<&str>,
 ) -> ProviderSetupInfo {
     let (effective_provider, effective_model, selection_source) = {
         let providers = state.providers.read().unwrap();
         let resolve_from_model = |model: &str| providers.parse_model_string(model);
-        if let Some(model) = tui_model {
+        if let Some(model) = launch_model {
             let model = model.trim();
             if !model.is_empty() {
                 let provider_id = resolve_from_model(model)
@@ -9842,7 +9869,7 @@ async fn effective_provider_setup_with_tui_model(
                 (
                     provider_id,
                     Some(model.to_string()),
-                    "environment (OPENCODE_TUI_MODEL)".to_string(),
+                    "launch arg (--model)".to_string(),
                 )
             } else {
                 (None, None, "runtime default".to_string())
