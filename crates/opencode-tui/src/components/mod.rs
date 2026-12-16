@@ -13,7 +13,6 @@ mod message_palette;
 mod permission;
 mod prompt;
 mod question;
-mod revert_card;
 pub mod semantic_highlight;
 mod session;
 mod session_message;
@@ -43,8 +42,8 @@ pub use dialogs::{
     McpDialog, McpItem, MessageAction, MessageActionItem, MessageActionsDialog, Model,
     ModelSelectDialog, PromptStashDialog, Provider, ProviderDialog, ProviderStatus,
     SessionDeleteState, SessionExportDialog, SessionItem, SessionListDialog, SessionRenameDialog,
-    SkillListDialog, StashItem, StatusDialog, StatusLine, Tag, TagDialog, ThemeListDialog,
-    ThemeOption, TimelineDialog, TimelineEntry, UpdateDialog,
+    SkillListDialog, StashItem, StatusDialog, StatusLine, Tag, TagDialog, TextEdit,
+    ThemeListDialog, ThemeOption, TimelineDialog, TimelineEntry, UpdateDialog,
 };
 pub use diff::{DiffLine, DiffLineType, DiffMode, DiffView};
 pub use home::HomeView;
@@ -54,9 +53,7 @@ pub use permission::{PermissionAction, PermissionPrompt, PermissionRequest, Perm
 pub use prompt::{Prompt, PromptStashEntry};
 pub use question::{QuestionOption, QuestionPrompt, QuestionRequest, QuestionType};
 pub use session::SessionView;
-pub use settings::{
-    ollama_base_url_patch, provider_selection_patch, SettingsInputMode, SettingsView,
-};
+pub use settings::{ollama_base_url_patch, SettingsInputMode, SettingsView};
 pub use sidebar::Sidebar;
 pub use slash_command::SlashCommandPopup;
 pub use spinner::{KnightRiderSpinner, Spinner, SpinnerMode, TaskKind};

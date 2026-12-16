@@ -1,9 +1,9 @@
 ---
 id: "H-029"
 title: "Session resource containment: plugin-host reaping + per-session memory bound - Handoff"
-status: "ready"
+status: "partial"
 created: "2026-12-12"
-updated: "2026-12-12"
+updated: "2026-12-15"
 owner: ""
 target: "development"
 blocked_reason: ""
@@ -199,3 +199,33 @@ Manual on mb1:
   only explicit detach leaves it alive; normal exit terminates it.
 - Keep the fix in the owning crate; no cross-repo inheritance from
   `~/repos/opencode-modded`.
+
+---
+
+## Completion — 2026-12-15 (QA-lane audit)
+
+- **BUG-102** — Done. Promoted `qa` -> `done` in the QA-lane audit; evidence:
+  v0.1.18 deployed Linux QA on mb1 (reaper, SIGTERM shutdown, SIGKILL/PDEATHSIG)
+  plus macOS runtime checks; PR #265 (`ff09c74`).
+- **BUG-103** — Still in `qa`. Scope/teardown mechanism verified on deployed
+  v0.1.18/mb1, but the interactive TUI run with
+  `OPENCODE_SESSION_MEMORY_MAX_MB=2048` confirming the `ort --session <id>`
+  resume hint on a bound breach remains unrecorded. Shipped v0.1.18; 90-day
+  auto-close backstop 2027-03-12.
+- Full triage: `work-logs/2026-12-15-qa-lane-audit.md`.
+
+## Next Agent Instructions
+
+**Current state:** BUG-102 is done; BUG-103 is merged/shipped and awaiting its
+interactive TUI bound-breach QA on mb1. Handoff is partial, not archive-ready.
+**Start here:** `boards/qa/BUG-103-unbounded-session-memory-host-oom.md` and
+`work-logs/2026-12-15-qa-lane-audit.md`.
+**Verify:** on mb1 with v0.1.18+, run a TUI session with
+`OPENCODE_SESSION_MEMORY_MAX_MB=2048`, trigger a bound breach, confirm
+co-located services survive and the TUI prints the `ort --session <id>` hint,
+then promote BUG-103 to `done` (or let the 2027-03-12 auto-close apply).
+**Known issues:** `OPENCODE_SESSION_MEMORY_MAX_MB` defaults to `0` in ORT;
+standards launcher supplies the per-host value.
+**Gates:** owner/live TUI check on mb1; no further code gate.
+**Do not:** mark BUG-103 done from unit tests alone; do not touch `main`.
+**References:** H-029, `invariants/qa/README.md`, PR #265/#266, `BUG-102`.

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -42,6 +42,24 @@ pub const SLO_WATCHER_LAG_MS: u64 = 1_000;
 /// Freshness SLO: an incremental rebuild at or below this is `Fresh`.
 pub const SLO_REBUILD_MS: u64 = 500;
 
+/// Environment variable overriding the bounded initial map-build wait.
+pub const BUILD_TIMEOUT_ENV: &str = "OPENCODE_SCOPEMUX_BUILD_TIMEOUT_MS";
+
+/// Default bounded wait for an initial map build before falling back to generic.
+pub const DEFAULT_BUILD_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Resolve the bounded initial map-build timeout from the environment.
+///
+/// Unset or invalid values use [`DEFAULT_BUILD_TIMEOUT`]. Zero is allowed and
+/// means do not wait at all (useful for tests and diagnostics).
+pub fn build_timeout_from_env() -> Duration {
+    std::env::var(BUILD_TIMEOUT_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_BUILD_TIMEOUT)
+}
+
 /// Classify a completed update batch into the shared freshness vocabulary.
 ///
 /// Measurement only: the runtime decides whether `Lagging` warns or `Stale`
@@ -66,6 +84,8 @@ pub enum SupervisorError {
     WorkerStopped,
     /// A query job failed or panicked.
     JobFailed(String),
+    /// The initial map build did not become ready within the bounded wait.
+    TimedOut { timeout_ms: u64 },
 }
 
 impl std::fmt::Display for SupervisorError {
@@ -74,6 +94,11 @@ impl std::fmt::Display for SupervisorError {
             Self::Unavailable(reason) => write!(f, "workspace map unavailable: {reason}"),
             Self::WorkerStopped => f.write_str("workspace map worker stopped"),
             Self::JobFailed(reason) => write!(f, "workspace map job failed: {reason}"),
+            Self::TimedOut { timeout_ms } => write!(
+                f,
+                "workspace map unavailable: initial build timed out after {timeout_ms}ms \
+                 (freshness=unknown; build continues in background)"
+            ),
         }
     }
 }
@@ -82,6 +107,92 @@ impl std::error::Error for SupervisorError {}
 
 type BoxedJob = Box<dyn FnOnce(&mut WorkspaceEngine) -> Box<dyn Any + Send> + Send + 'static>;
 type BoxedReply = Sender<Result<Box<dyn Any + Send>, SupervisorError>>;
+
+enum InitStatus {
+    Pending,
+    Ready,
+    Failed(SupervisorError),
+}
+
+/// Readiness state shared between the map worker and callers waiting on the
+/// initial build. Callers wait with a bounded timeout; the worker keeps running
+/// after a timeout so later turns can use the map once it is ready.
+struct InitState {
+    status: Mutex<InitStatus>,
+    ready: Condvar,
+}
+
+impl InitState {
+    fn new() -> Self {
+        Self {
+            status: Mutex::new(InitStatus::Pending),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn complete_ready(&self) {
+        let mut status = self
+            .status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *status = InitStatus::Ready;
+        self.ready.notify_all();
+    }
+
+    fn complete_failed(&self, error: SupervisorError) {
+        let mut status = self
+            .status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *status = InitStatus::Failed(error);
+        self.ready.notify_all();
+    }
+
+    fn wait_ready(&self, timeout: Option<Duration>) -> Result<(), SupervisorError> {
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        let mut status = self
+            .status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            match &*status {
+                InitStatus::Ready => return Ok(()),
+                InitStatus::Failed(error) => return Err(error.clone()),
+                InitStatus::Pending => {}
+            }
+            match deadline {
+                None => {
+                    status = self
+                        .ready
+                        .wait(status)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+                Some(deadline) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(SupervisorError::TimedOut {
+                            timeout_ms: timeout
+                                .map(|timeout| timeout.as_millis() as u64)
+                                .unwrap_or(0),
+                        });
+                    }
+                    let (next, wait_result) = self
+                        .ready
+                        .wait_timeout(status, deadline - now)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    status = next;
+                    if wait_result.timed_out() && matches!(*status, InitStatus::Pending) {
+                        return Err(SupervisorError::TimedOut {
+                            timeout_ms: timeout
+                                .map(|timeout| timeout.as_millis() as u64)
+                                .unwrap_or(0),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
 
 struct CommandMsg {
     job: BoxedJob,
@@ -102,12 +213,18 @@ pub struct MapEntry {
     refs: AtomicUsize,
     last_used: Mutex<Instant>,
     freshness: Arc<RwLock<MapFreshnessReport>>,
+    init: Arc<InitState>,
 }
 
 impl MapEntry {
     /// Canonical workspace root this map owns.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Wait for the initial build to become ready, optionally bounded.
+    pub fn wait_ready(&self, timeout: Option<Duration>) -> Result<(), SupervisorError> {
+        self.init.wait_ready(timeout)
     }
 
     /// Latest recorded freshness measurement.
@@ -341,31 +458,79 @@ impl WorkspaceMapRegistry {
         }
     }
 
+    /// Acquire the persistent map for `root`, waiting unbounded for readiness.
+    ///
+    /// Prefer [`Self::acquire_with_timeout`] on runtime paths so a slow initial
+    /// build cannot block a prompt turn.
+    pub fn acquire(&self, root: &str) -> Result<MapHandle, SupervisorError> {
+        self.acquire_with_timeout(root, None)
+    }
+
     /// Acquire the persistent map for `root`, creating it on first use.
     ///
-    /// Creation failure (missing root, engine/watcher failure) is returned as
-    /// [`SupervisorError::Unavailable`], never silently ignored.
-    pub fn acquire(&self, root: &str) -> Result<MapHandle, SupervisorError> {
+    /// The registry entry is registered before the initial build finishes, so a
+    /// caller that times out leaves the worker building in the background for
+    /// later turns. Creation or build failure is returned explicitly; a timeout
+    /// returns [`SupervisorError::TimedOut`] and keeps the entry alive.
+    pub fn acquire_with_timeout(
+        &self,
+        root: &str,
+        timeout: Option<Duration>,
+    ) -> Result<MapHandle, SupervisorError> {
         let canonical = canonical_root(root)?;
-        let mut maps = self
-            .maps
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(entry) = maps.get(&canonical) {
-            entry.refs.fetch_add(1, Ordering::AcqRel);
-            *entry
-                .last_used
+        let entry = {
+            let mut maps = self
+                .maps
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
-            return Ok(MapHandle {
-                entry: entry.clone(),
-            });
-        }
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = maps.get(&canonical) {
+                entry.refs.fetch_add(1, Ordering::AcqRel);
+                *entry
+                    .last_used
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
+                entry.clone()
+            } else {
+                let entry = self.spawn_map(canonical.clone())?;
+                entry.refs.store(1, Ordering::Release);
+                maps.insert(canonical.clone(), entry.clone());
+                entry
+            }
+        };
 
-        let entry = self.spawn_map(canonical.clone())?;
-        entry.refs.store(1, Ordering::Release);
-        maps.insert(canonical, entry.clone());
-        Ok(MapHandle { entry })
+        let handle = MapHandle {
+            entry: entry.clone(),
+        };
+        match entry.wait_ready(timeout) {
+            Ok(()) => Ok(handle),
+            Err(error) => {
+                drop(handle);
+                if !matches!(error, SupervisorError::TimedOut { .. }) {
+                    self.remove_failed(&canonical, &entry);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn remove_failed(&self, root: &PathBuf, failed: &Arc<MapEntry>) {
+        let removed = {
+            let mut maps = self
+                .maps
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if maps
+                .get(root)
+                .is_some_and(|entry| Arc::ptr_eq(entry, failed))
+            {
+                maps.remove(root)
+            } else {
+                None
+            }
+        };
+        if let Some(entry) = removed {
+            entry.shutdown();
+        }
     }
 
     /// Number of resident maps (primarily for tests/observability).
@@ -430,12 +595,13 @@ impl WorkspaceMapRegistry {
 
     fn spawn_map(&self, root: PathBuf) -> Result<Arc<MapEntry>, SupervisorError> {
         let (event_tx, event_rx) = mpsc::channel();
-        let (init_tx, init_rx) = mpsc::channel();
+        let init = Arc::new(InitState::new());
         let freshness = Arc::new(RwLock::new(MapFreshnessReport::default()));
 
         let worker_root = root.clone();
         let worker_events = event_tx.clone();
         let worker_freshness = freshness.clone();
+        let worker_init = init.clone();
         let debounce = self.debounce;
         let worker = thread::Builder::new()
             .name(format!("scopemux-map:{}", root.display()))
@@ -446,26 +612,12 @@ impl WorkspaceMapRegistry {
                     event_rx,
                     worker_freshness,
                     debounce,
-                    init_tx,
+                    worker_init,
                 )
             })
             .map_err(|error| {
                 SupervisorError::Unavailable(format!("worker spawn failed: {error}"))
             })?;
-
-        match init_rx.recv() {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                let _ = worker.join();
-                return Err(error);
-            }
-            Err(_) => {
-                let _ = worker.join();
-                return Err(SupervisorError::Unavailable(
-                    "map worker exited during initialization".to_string(),
-                ));
-            }
-        }
 
         Ok(Arc::new(MapEntry {
             root,
@@ -474,6 +626,7 @@ impl WorkspaceMapRegistry {
             refs: AtomicUsize::new(0),
             last_used: Mutex::new(Instant::now()),
             freshness,
+            init,
         }))
     }
 }
@@ -500,7 +653,10 @@ impl RegistryWorkspaceSearch {
 
 impl WorkspaceSearch for RegistryWorkspaceSearch {
     fn search_code(&self, request: &WorkspaceSearchRequest) -> WorkspaceSearchResponse {
-        let Ok(map) = self.registry.acquire(&request.workspace_root) else {
+        let Ok(map) = self
+            .registry
+            .acquire_with_timeout(&request.workspace_root, Some(build_timeout_from_env()))
+        else {
             return WorkspaceSearchResponse {
                 candidates: Vec::new(),
                 freshness: MapFreshness::Unknown,
@@ -552,12 +708,12 @@ fn worker_main(
     event_rx: Receiver<MapEvent>,
     freshness: Arc<RwLock<MapFreshnessReport>>,
     debounce: Duration,
-    init_tx: Sender<Result<(), SupervisorError>>,
+    init: Arc<InitState>,
 ) {
     let mut engine = match WorkspaceEngine::open(&root.to_string_lossy()) {
         Ok(engine) => engine,
         Err(error) => {
-            let _ = init_tx.send(Err(SupervisorError::Unavailable(error.0)));
+            init.complete_failed(SupervisorError::Unavailable(error.0));
             return;
         }
     };
@@ -565,17 +721,17 @@ fn worker_main(
     let watcher = match FileWatcher::new(WatcherConfig::default()) {
         Ok(watcher) => watcher,
         Err(error) => {
-            let _ = init_tx.send(Err(SupervisorError::Unavailable(format!(
+            init.complete_failed(SupervisorError::Unavailable(format!(
                 "watcher create failed: {error}"
-            ))));
+            )));
             return;
         }
     };
     if let Err(error) = watcher.watch(&root) {
-        let _ = init_tx.send(Err(SupervisorError::Unavailable(format!(
+        init.complete_failed(SupervisorError::Unavailable(format!(
             "watcher failed for {}: {error}",
             root.display()
-        ))));
+        )));
         return;
     }
 
@@ -597,10 +753,15 @@ fn worker_main(
         .ok();
 
     if let Err(error) = build_initial(&mut engine, &root, &freshness) {
-        let _ = init_tx.send(Err(error));
+        let mut report = freshness
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        report.state = MapFreshness::Unknown;
+        drop(report);
+        init.complete_failed(error);
         return;
     }
-    let _ = init_tx.send(Ok(()));
+    init.complete_ready();
 
     while let Ok(first) = event_rx.recv() {
         match first {
@@ -1068,6 +1229,94 @@ mod tests {
         assert_eq!(
             result.metadata["fallbackReason"],
             serde_json::json!("prose_mode")
+        );
+    }
+
+    #[test]
+    fn vendor_files_are_not_discovered_or_indexed() {
+        let _guard = native_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "src/kept.c",
+            "int kept_symbol(void) { return 1; }\n",
+        );
+        write(
+            dir.path(),
+            "vendor/curl/lib/vendored.c",
+            "int vendored_curl_symbol(void) { return 2; }\n",
+        );
+        let root = dir.path().to_string_lossy().to_string();
+
+        let registry =
+            WorkspaceMapRegistry::new(Duration::from_millis(20), Duration::from_secs(60));
+        let handle = registry.acquire(&root).unwrap();
+
+        assert!(
+            !search(&handle, "kept_symbol").is_empty(),
+            "non-vendored source must be indexed"
+        );
+        assert!(
+            search(&handle, "vendored_curl_symbol").is_empty(),
+            "vendor/ must not be parsed into the map"
+        );
+        assert_eq!(
+            handle.counters().unwrap().last_rebuild_file_count,
+            1,
+            "only the non-vendored file should be discovered"
+        );
+
+        let revision = handle.freshness().last_revision;
+        write(
+            dir.path(),
+            "vendor/json-c/added.c",
+            "int vendored_json_symbol(void) { return 3; }\n",
+        );
+        thread::sleep(Duration::from_millis(250));
+        assert!(search(&handle, "vendored_json_symbol").is_empty());
+        assert_eq!(
+            handle.freshness().last_revision,
+            revision,
+            "vendor edits must not trigger a map revision"
+        );
+    }
+
+    #[test]
+    fn slow_initial_build_times_out_and_continues_in_background() {
+        let _guard = native_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = String::new();
+        for index in 0..1_000 {
+            source.push_str(&format!(
+                "int generated_{index}(void) {{ return {index}; }}\n"
+            ));
+        }
+        write(dir.path(), "large.c", &source);
+        let root = dir.path().to_string_lossy().to_string();
+
+        let registry =
+            WorkspaceMapRegistry::new(Duration::from_millis(20), Duration::from_secs(60));
+        let error = registry
+            .acquire_with_timeout(&root, Some(Duration::ZERO))
+            .expect_err("zero-timeout acquire must report an unready build");
+        assert!(
+            matches!(error, SupervisorError::TimedOut { .. }),
+            "expected a timeout error, got {error:?}"
+        );
+        assert!(error.to_string().contains("freshness=unknown"));
+        assert_eq!(
+            registry.len(),
+            1,
+            "the building worker must stay registered"
+        );
+
+        let handle = registry
+            .acquire_with_timeout(&root, Some(Duration::from_secs(30)))
+            .expect("the background build should eventually become ready");
+        assert_eq!(handle.freshness().state, MapFreshness::Fresh);
+        assert!(
+            !search(&handle, "generated_999").is_empty(),
+            "the continued background build must index the workspace"
         );
     }
 

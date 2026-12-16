@@ -102,7 +102,6 @@ pub struct SessionContext {
     pub session_status: HashMap<String, SessionStatus>,
     pub session_diff: HashMap<String, Vec<DiffEntry>>,
     pub todos: HashMap<String, Vec<TodoItem>>,
-    pub revert: HashMap<String, RevertInfo>,
 }
 
 #[derive(Clone, Debug)]
@@ -127,14 +126,6 @@ pub struct DiffEntry {
     pub file: String,
     pub additions: u32,
     pub deletions: u32,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RevertInfo {
-    pub message_id: String,
-    pub part_id: Option<String>,
-    pub snapshot: Option<String>,
-    pub diff: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

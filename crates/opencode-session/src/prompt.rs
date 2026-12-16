@@ -48,6 +48,19 @@ struct RepetitionGuard {
     recent: VecDeque<(String, String)>,
 }
 
+fn retrieval_fallback_reason_label(
+    reason: Option<opencode_types::RetrievalFallbackReason>,
+) -> &'static str {
+    use opencode_types::RetrievalFallbackReason;
+    match reason {
+        None => "none",
+        Some(RetrievalFallbackReason::UnsupportedLanguage) => "unsupported_language",
+        Some(RetrievalFallbackReason::NoMatches) => "no_matches",
+        Some(RetrievalFallbackReason::ProviderUnavailable) => "provider_unavailable",
+        Some(RetrievalFallbackReason::StaleMap) => "stale_map",
+    }
+}
+
 impl RepetitionGuard {
     fn observe(&mut self, tool_name: &str, input: &serde_json::Value) -> bool {
         self.recent
@@ -210,6 +223,10 @@ pub type SessionUpdateHook = Arc<dyn Fn(SessionUpdate) + Send + Sync + 'static>;
 #[derive(Debug, Clone)]
 pub struct SteerInput {
     pub message_id: String,
+    /// Canonical accept-time materialized user message from shared session
+    /// state. The runner must adopt this exact message (including its part ids)
+    /// instead of creating a second user message for a steered prompt.
+    pub materialized: SessionMessage,
     pub parts: Vec<PartInput>,
     pub model: Option<ModelRef>,
     pub agent: Option<String>,
@@ -572,6 +589,7 @@ impl SessionPrompt {
                 representation = ?response.representation,
                 candidates = response.candidates.len(),
                 budget = retrieval_budget,
+                fallback_reason = retrieval_fallback_reason_label(response.fallback_reason),
                 "retrieval provider selected"
             );
             // SCOPE-004: inject the selected map slice as bounded evidence. The
@@ -598,6 +616,12 @@ impl SessionPrompt {
                 "retrieval_candidates".to_string(),
                 serde_json::json!(candidates),
             );
+            if let Some(reason) = response.fallback_reason {
+                msg.metadata.insert(
+                    "retrieval_fallback_reason".to_string(),
+                    serde_json::to_value(reason).unwrap_or(serde_json::Value::Null),
+                );
+            }
         }
 
         Ok(())
@@ -1241,6 +1265,54 @@ impl SessionPrompt {
         Ok(())
     }
 
+    async fn steer_queued_prompt(
+        runner: &Self,
+        handoff: Option<&QueueHandoff>,
+        session: &mut Session,
+        session_id: &str,
+        update_hook: Option<&SessionUpdateHook>,
+    ) {
+        let Some(handoff) = handoff else {
+            return;
+        };
+        let Some(steer) = handoff().await else {
+            return;
+        };
+        // BUG-113: the queued prompt was already materialized at accept time in
+        // shared session state, but this runner holds a clone from before it
+        // existed. Adopt the canonical message (same id and part ids) so
+        // create_user_message reuses it instead of creating a duplicate part.
+        if session.get_message(&steer.message_id).is_none() {
+            let mut materialized = steer.materialized.clone();
+            materialized.id = steer.message_id.clone();
+            materialized.session_id = session_id.to_string();
+            materialized.metadata.remove("queued_pending");
+            session.messages.push(materialized);
+            session.touch();
+        }
+        let input = PromptInput {
+            session_id: session_id.to_string(),
+            message_id: Some(steer.message_id.clone()),
+            model: steer.model.clone(),
+            agent: steer.agent.clone(),
+            no_reply: false,
+            system: None,
+            variant: steer.variant.clone(),
+            parts: steer.parts,
+            tools: None,
+        };
+        match runner.create_user_message(&input, session).await {
+            Ok(()) => {
+                session.touch();
+                Self::emit_session_update(update_hook, session);
+                tracing::info!(session = %session_id, message = %steer.message_id, "Steered queued prompt into the active turn");
+            }
+            Err(error) => {
+                tracing::error!(session = %session_id, message = %steer.message_id, %error, "Failed to steer queued prompt");
+            }
+        }
+    }
+
     pub async fn resume_session(
         &self,
         session_id: &str,
@@ -1438,32 +1510,17 @@ impl SessionPrompt {
             // the first, hand the next compatible queued prompt into the running
             // turn before the next provider request is built. The active prompt
             // is always answered first because the first iteration is skipped.
+            // BUG-113: this is the single steering call site per step boundary;
+            // each step consumes at most the next compatible queued prompt.
             if step > 0 {
-                if let Some(handoff) = queue_handoff.as_ref() {
-                    if let Some(steer) = handoff().await {
-                        let input = PromptInput {
-                            session_id: session_id.clone(),
-                            message_id: Some(steer.message_id.clone()),
-                            model: steer.model.clone(),
-                            agent: steer.agent.clone(),
-                            no_reply: false,
-                            system: None,
-                            variant: steer.variant.clone(),
-                            parts: steer.parts,
-                            tools: None,
-                        };
-                        match runner.create_user_message(&input, session).await {
-                            Ok(()) => {
-                                session.touch();
-                                Self::emit_session_update(update_hook.as_ref(), session);
-                                tracing::info!(session = %session_id, message = %steer.message_id, "Steered queued prompt into the active turn");
-                            }
-                            Err(error) => {
-                                tracing::error!(session = %session_id, message = %steer.message_id, %error, "Failed to steer queued prompt");
-                            }
-                        }
-                    }
-                }
+                Self::steer_queued_prompt(
+                    runner,
+                    queue_handoff.as_ref(),
+                    session,
+                    &session_id,
+                    update_hook.as_ref(),
+                )
+                .await;
             }
 
             let mut filtered_messages = Self::filter_compacted_messages(&session.messages);
@@ -1526,47 +1583,6 @@ impl SessionPrompt {
                     Self::finalize_incomplete_turn(session, "max-steps", &error);
                     Self::emit_session_update(update_hook.as_ref(), session);
                     break;
-                }
-            }
-
-            // BUG-079 step-boundary steering: before the next provider request,
-            // hand the next compatible queued prompt into the running turn. Skip
-            // the first step so the active prompt is always answered first;
-            // `step > 0` means a model step and/or tool batch has completed.
-            if step > 0 {
-                if let Some(handoff) = queue_handoff.as_ref() {
-                    if let Some(steer) = handoff().await {
-                        let input = PromptInput {
-                            session_id: session_id.clone(),
-                            message_id: Some(steer.message_id.clone()),
-                            model: steer.model.clone(),
-                            agent: steer.agent.clone(),
-                            no_reply: false,
-                            system: None,
-                            variant: steer.variant.clone(),
-                            parts: steer.parts,
-                            tools: None,
-                        };
-                        match runner.create_user_message(&input, session).await {
-                            Ok(()) => {
-                                session.touch();
-                                Self::emit_session_update(update_hook.as_ref(), session);
-                                tracing::info!(
-                                    session = %session_id,
-                                    message = %steer.message_id,
-                                    "Steered queued prompt into the active turn"
-                                );
-                            }
-                            Err(error) => {
-                                tracing::error!(
-                                    session = %session_id,
-                                    message = %steer.message_id,
-                                    %error,
-                                    "Failed to steer queued prompt into the active turn"
-                                );
-                            }
-                        }
-                    }
                 }
             }
 
@@ -2552,11 +2568,22 @@ impl SessionPrompt {
         let tool_results_msg = {
             let mut msg = SessionMessage::assistant(ctx.session_id.clone());
             for (call_id, tool_name, input) in tool_calls {
-                let mut tool_ctx = ctx.clone();
-                tool_ctx.call_id = Some(call_id.clone());
-                let result = match tool_registry.execute(&tool_name, input, tool_ctx).await {
-                    Ok(result) => (result.output, false),
-                    Err(e) => (format!("Error: {}", e), true),
+                // BUG-057: once the prompt is cancelled, do not execute any
+                // remaining parallel/sequential tool calls. Each unstarted call
+                // gets an aborted error result instead of continuing work the
+                // user just stopped.
+                let result = if ctx.is_cancelled() {
+                    ("Tool execution aborted".to_string(), true)
+                } else {
+                    let mut tool_ctx = ctx.clone();
+                    tool_ctx.call_id = Some(call_id.clone());
+                    match tool_registry.execute(&tool_name, input, tool_ctx).await {
+                        Ok(result) => (result.output, false),
+                        Err(opencode_tool::ToolError::Cancelled) => {
+                            ("Tool execution aborted".to_string(), true)
+                        }
+                        Err(e) => (format!("Error: {}", e), true),
+                    }
                 };
 
                 msg.parts.push(crate::MessagePart {
@@ -5816,10 +5843,16 @@ mod tests {
         let mut session = Session::new("proj", ".");
         session.set_title("Steering test");
 
+        let mut materialized = SessionMessage::user(&session.id, "steered prompt");
+        materialized.id = "msg_steer".to_string();
+        let materialized_part_id = materialized.parts[0].id.clone();
+        let materialized_for_handoff = materialized.clone();
+
         let handed_off = Arc::new(StdMutex::new(false));
         let handoff_flag = handed_off.clone();
         let handoff: QueueHandoff = Arc::new(move || {
             let flag = handoff_flag.clone();
+            let materialized = materialized_for_handoff.clone();
             Box::pin(async move {
                 let mut done = flag.lock().unwrap();
                 if *done {
@@ -5828,6 +5861,7 @@ mod tests {
                 *done = true;
                 Some(SteerInput {
                     message_id: "msg_steer".to_string(),
+                    materialized,
                     parts: vec![PartInput::Text {
                         text: "steered prompt".to_string(),
                     }],
@@ -5885,7 +5919,136 @@ mod tests {
         drop(requests);
 
         let steered = session.get_message("msg_steer").expect("steered message");
-        assert!(steered.get_text().contains("steered prompt"));
+        assert_eq!(
+            steered.get_text(),
+            "steered prompt",
+            "the steered prompt must appear exactly once"
+        );
+        let text_parts: Vec<_> = steered
+            .parts
+            .iter()
+            .filter(|part| matches!(part.part_type, PartType::Text { .. }))
+            .collect();
+        assert_eq!(
+            text_parts.len(),
+            1,
+            "steering must reuse the accept-time materialized text part"
+        );
+        assert_eq!(
+            text_parts[0].id, materialized_part_id,
+            "the runner must keep the canonical materialized part id"
+        );
+    }
+
+    #[tokio::test]
+    async fn step_boundary_steers_at_most_one_queued_prompt_per_boundary() {
+        let requests = Arc::new(StdMutex::new(Vec::<Vec<String>>::new()));
+        let provider = Arc::new(SteeringSequenceProvider {
+            model: ModelInfo {
+                id: "test-model".to_string(),
+                name: "Test Model".to_string(),
+                provider: "mock".to_string(),
+                context_window: 8192,
+                max_output_tokens: 1024,
+                supports_vision: false,
+                supports_tools: false,
+                cost_per_million_input: 0.0,
+                cost_per_million_output: 0.0,
+            },
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            requests: requests.clone(),
+        });
+        let prompt = SessionPrompt::default();
+        let mut session = Session::new("proj", ".");
+        session.set_title("Single handoff test");
+        let session_id = session.id.clone();
+
+        let make_steer = |id: &str, text: &str| {
+            let mut materialized = SessionMessage::user(&session_id, text);
+            materialized.id = id.to_string();
+            SteerInput {
+                message_id: id.to_string(),
+                materialized,
+                parts: vec![PartInput::Text {
+                    text: text.to_string(),
+                }],
+                model: Some(ModelRef {
+                    provider_id: "mock".to_string(),
+                    model_id: "test-model".to_string(),
+                }),
+                agent: None,
+                variant: None,
+            }
+        };
+        let handoffs = Arc::new(StdMutex::new(std::collections::VecDeque::from([
+            make_steer("msg_first", "first queued prompt"),
+            make_steer("msg_second", "second queued prompt"),
+        ])));
+        let handoff_calls = Arc::new(StdMutex::new(0usize));
+        let handoff_calls_for_callback = handoff_calls.clone();
+        let handoff: QueueHandoff = Arc::new(move || {
+            let handoffs = handoffs.clone();
+            let calls = handoff_calls_for_callback.clone();
+            Box::pin(async move {
+                *calls.lock().unwrap() += 1;
+                handoffs.lock().unwrap().pop_front()
+            })
+        });
+
+        let input = PromptInput {
+            session_id: session.id.clone(),
+            message_id: None,
+            model: Some(ModelRef {
+                provider_id: "mock".to_string(),
+                model_id: "test-model".to_string(),
+            }),
+            agent: None,
+            no_reply: false,
+            system: None,
+            variant: None,
+            parts: vec![PartInput::Text {
+                text: "active prompt".to_string(),
+            }],
+            tools: None,
+        };
+
+        prompt
+            .prompt_with_update_hook_and_handoff(
+                input,
+                &mut session,
+                provider,
+                None,
+                None,
+                Vec::new(),
+                AgentParams::default(),
+                None,
+                Some(handoff),
+            )
+            .await
+            .expect("single-step boundary steering should succeed");
+
+        assert_eq!(
+            *handoff_calls.lock().unwrap(),
+            1,
+            "a step boundary must call the queue handoff once"
+        );
+        assert!(session.get_message("msg_first").is_some());
+        assert!(
+            session.get_message("msg_second").is_none(),
+            "only the next queued prompt may be steered at a boundary"
+        );
+        let requests = requests.lock().unwrap();
+        assert!(requests.len() >= 2);
+        assert!(requests[1]
+            .iter()
+            .any(|text| text.contains("first queued prompt")));
+        assert!(
+            requests[1]
+                .iter()
+                .all(|text| !text.contains("second queued prompt")),
+            "the second queued prompt must wait for the next boundary: {:?}",
+            requests[1]
+        );
     }
 
     #[tokio::test]

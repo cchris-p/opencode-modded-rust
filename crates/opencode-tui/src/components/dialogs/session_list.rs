@@ -9,7 +9,7 @@ use ratatui::{
 
 use crate::theme::Theme;
 
-use super::text_input::DialogTextInput;
+use super::text_input::{DialogTextInput, TextEdit};
 
 #[derive(Clone, Debug)]
 pub struct SessionItem {
@@ -30,7 +30,7 @@ pub enum DeleteState {
 pub struct SessionListDialog {
     sessions: Vec<SessionItem>,
     filtered: Vec<usize>,
-    query: String,
+    query: DialogTextInput,
     state: ListState,
     open: bool,
     active_session_id: Option<String>,
@@ -46,7 +46,7 @@ impl SessionListDialog {
         Self {
             sessions: Vec::new(),
             filtered: Vec::new(),
-            query: String::new(),
+            query: DialogTextInput::new(),
             state,
             open: false,
             active_session_id: None,
@@ -112,19 +112,24 @@ impl SessionListDialog {
     }
 
     pub fn query(&self) -> &str {
-        &self.query
+        self.query.value()
+    }
+
+    pub fn apply_edit(&mut self, edit: TextEdit) -> bool {
+        let changed = self.query.apply(edit);
+        if changed {
+            self.pending_delete_session_id = None;
+            self.filter();
+        }
+        changed
     }
 
     pub fn handle_input(&mut self, c: char) {
-        self.query.push(c);
-        self.pending_delete_session_id = None;
-        self.filter();
+        self.apply_edit(TextEdit::Insert(c));
     }
 
     pub fn handle_backspace(&mut self) {
-        self.query.pop();
-        self.pending_delete_session_id = None;
-        self.filter();
+        self.apply_edit(TextEdit::Backspace);
     }
 
     pub fn move_up(&mut self) {
@@ -237,7 +242,7 @@ impl SessionListDialog {
     }
 
     fn filter_preserving_selection(&mut self, selected_id: Option<&str>) {
-        let query = self.query.to_lowercase();
+        let query = self.query.value().to_lowercase();
         self.filtered = self
             .sessions
             .iter()
@@ -291,11 +296,15 @@ impl SessionListDialog {
             .split(inner);
 
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("> ", Style::default().fg(theme.primary)),
-                Span::styled(&self.query, Style::default().fg(theme.text)),
-                Span::styled("▏", Style::default().fg(theme.primary)),
-            ])),
+            Paragraph::new(Line::from({
+                let (before, after) = self.query.split_at_cursor();
+                vec![
+                    Span::styled("> ", Style::default().fg(theme.primary)),
+                    Span::styled(before, Style::default().fg(theme.text)),
+                    Span::styled("▏", Style::default().fg(theme.primary)),
+                    Span::styled(after, Style::default().fg(theme.text)),
+                ]
+            })),
             layout[0],
         );
 
@@ -436,6 +445,27 @@ mod tests {
         assert_eq!(session.title, "New title");
         assert_eq!(session.updated_at, 3);
         assert_eq!(dialog.selected_session_id().as_deref(), Some("ses_a"));
+    }
+
+    #[test]
+    fn filter_input_supports_caret_and_word_skip() {
+        let mut dialog = SessionListDialog::new();
+        dialog.set_sessions(vec![
+            item("ses_a", "alpha Xbeta", 1),
+            item("ses_b", "unrelated", 2),
+        ]);
+        dialog.open(None);
+
+        for c in "alpha beta".chars() {
+            dialog.apply_edit(TextEdit::Insert(c));
+        }
+        assert_eq!(dialog.query(), "alpha beta");
+        assert!(dialog.filtered.is_empty());
+
+        assert!(!dialog.apply_edit(TextEdit::WordLeft));
+        assert!(dialog.apply_edit(TextEdit::Insert('X')));
+        assert_eq!(dialog.query(), "alpha Xbeta");
+        assert_eq!(dialog.filtered.len(), 1);
     }
 }
 

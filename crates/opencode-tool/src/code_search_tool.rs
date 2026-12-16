@@ -140,6 +140,9 @@ impl Tool for WorkspaceCodeSearchTool {
         )
         .await?;
 
+        if ctx.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
         let workspace_root = if ctx.worktree.is_empty() {
             ctx.directory.clone()
         } else {
@@ -174,11 +177,15 @@ impl Tool for WorkspaceCodeSearchTool {
         let fallback_reason = fallback_reason(mode, map_response.as_ref());
         let scan_base = base_dir.clone();
         let scan_query = query.clone();
+        let scan_abort = ctx.abort.clone();
         let outcome = tokio::task::spawn_blocking(move || {
-            crate::grep_tool::scan_literal(scan_base, &scan_query, false)
+            crate::grep_tool::scan_literal(scan_base, &scan_query, false, Some(scan_abort))
         })
         .await
         .map_err(|e| ToolError::ExecutionError(format!("code_search task failed: {e}")))?;
+        if outcome.cancelled || ctx.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
 
         Ok(grep_result(&query, outcome, &fallback_reason, limit))
     }

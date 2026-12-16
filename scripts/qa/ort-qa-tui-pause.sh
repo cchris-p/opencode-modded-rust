@@ -8,7 +8,7 @@
 # asserts NO further provider step happens while the prompt is unanswered. It
 # then answers through the API and asserts the run resumes.
 #
-# Usage: scripts/qa/ort-qa-tui-pause.sh question|permission
+# Usage: scripts/qa/ort-qa-tui-pause.sh question|permission|child
 #
 # Requires: tmux.
 
@@ -19,8 +19,9 @@ MODE="${1:-question}"
 case "$MODE" in
   question)   SCENARIO="question_call";   PANE_RE='Proceed with the QA|QA confirm|question' ;;
   permission) SCENARIO="permission_call"; PANE_RE='Permission Request|\\[y\\] Allow|hostname' ;;
+  child)      SCENARIO="child_permission_call"; PANE_RE='Permission Request|\\[y\\] Allow|hostname' ;;
   *)
-    echo "usage: $0 question|permission" >&2
+    echo "usage: $0 question|permission|child" >&2
     exit 2
     ;;
 esac
@@ -90,6 +91,11 @@ fi
 if [ "$MODE" = "question" ]; then
   PENDING_ID="$(qa_wait_question_pending 20)" || {
     qa_log "no pending question appeared"
+    exit 1
+  }
+elif [ "$MODE" = "child" ]; then
+  PENDING_ID="$(qa_wait_session_permission_pending "$QA_SID" 20)" || {
+    qa_log "no pending child permission appeared on the parent route"
     exit 1
   }
 else

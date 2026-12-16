@@ -1,6 +1,62 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
 use crate::components::prompt::{
     next_char_boundary, next_word_boundary, prev_char_boundary, prev_word_boundary,
 };
+
+/// One editable step decoded from a key event.
+///
+/// This is the single place that maps Alt/Option word navigation to an edit, so
+/// every text input that applies these edits behaves identically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextEdit {
+    Insert(char),
+    Backspace,
+    Delete,
+    MoveLeft,
+    MoveRight,
+    WordLeft,
+    WordRight,
+    Home,
+    End,
+}
+
+impl TextEdit {
+    /// Decode a key event into an edit, or `None` when the key is not a text edit.
+    ///
+    /// Both terminal forms of Alt/Option word navigation are accepted: the arrow
+    /// form (`Alt+Left`/`Alt+Right`) and the escaped form (`Alt+b`/`Alt+f`).
+    pub fn from_key(key: KeyEvent) -> Option<TextEdit> {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return None;
+        }
+
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let edit = match key.code {
+            KeyCode::Char(c) => {
+                if alt {
+                    match c {
+                        'b' | 'B' => TextEdit::WordLeft,
+                        'f' | 'F' => TextEdit::WordRight,
+                        _ => return None,
+                    }
+                } else {
+                    TextEdit::Insert(c)
+                }
+            }
+            KeyCode::Left if alt => TextEdit::WordLeft,
+            KeyCode::Right if alt => TextEdit::WordRight,
+            KeyCode::Left => TextEdit::MoveLeft,
+            KeyCode::Right => TextEdit::MoveRight,
+            KeyCode::Home => TextEdit::Home,
+            KeyCode::End => TextEdit::End,
+            KeyCode::Backspace => TextEdit::Backspace,
+            KeyCode::Delete => TextEdit::Delete,
+            _ => return None,
+        };
+        Some(edit)
+    }
+}
 
 /// Small cursor-aware single-line edit buffer for dialog text fields.
 ///
@@ -118,6 +174,56 @@ impl DialogTextInput {
         self.cursor = next_word_boundary(&self.value, self.cursor());
     }
 
+    /// Apply a decoded edit. Returns `true` only when the value changed, so
+    /// callers can skip re-filtering on pure caret movement.
+    pub fn apply(&mut self, edit: TextEdit) -> bool {
+        match edit {
+            TextEdit::Insert(c) => {
+                self.insert_char(c);
+                true
+            }
+            TextEdit::Backspace => {
+                let changed = prev_char_boundary(&self.value, self.cursor()).is_some();
+                self.backspace();
+                changed
+            }
+            TextEdit::Delete => {
+                let changed = next_char_boundary(&self.value, self.cursor()).is_some();
+                self.delete();
+                changed
+            }
+            TextEdit::MoveLeft => {
+                self.move_left();
+                false
+            }
+            TextEdit::MoveRight => {
+                self.move_right();
+                false
+            }
+            TextEdit::WordLeft => {
+                self.move_word_left();
+                false
+            }
+            TextEdit::WordRight => {
+                self.move_word_right();
+                false
+            }
+            TextEdit::Home => {
+                self.move_home();
+                false
+            }
+            TextEdit::End => {
+                self.move_end();
+                false
+            }
+        }
+    }
+
+    /// Number of characters before the caret, for masked rendering.
+    pub fn chars_before_cursor(&self) -> usize {
+        self.split_at_cursor().0.chars().count()
+    }
+
     pub fn move_home(&mut self) {
         self.cursor = 0;
     }
@@ -214,5 +320,106 @@ mod tests {
         input.move_right();
         input.delete();
         assert_eq!(input.value(), "A你世");
+    }
+
+    #[test]
+    fn text_edit_decodes_alt_word_forms() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        for c in ['b', 'B'] {
+            assert_eq!(
+                TextEdit::from_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)),
+                Some(TextEdit::WordLeft)
+            );
+        }
+        for c in ['f', 'F'] {
+            assert_eq!(
+                TextEdit::from_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)),
+                Some(TextEdit::WordRight)
+            );
+        }
+        assert_eq!(
+            TextEdit::from_key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT)),
+            Some(TextEdit::WordLeft)
+        );
+        assert_eq!(
+            TextEdit::from_key(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT)),
+            Some(TextEdit::WordRight)
+        );
+    }
+
+    #[test]
+    fn text_edit_decodes_plain_edits() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let plain = |code| TextEdit::from_key(KeyEvent::new(code, KeyModifiers::empty()));
+        assert_eq!(plain(KeyCode::Char('x')), Some(TextEdit::Insert('x')));
+        assert_eq!(plain(KeyCode::Left), Some(TextEdit::MoveLeft));
+        assert_eq!(plain(KeyCode::Right), Some(TextEdit::MoveRight));
+        assert_eq!(plain(KeyCode::Home), Some(TextEdit::Home));
+        assert_eq!(plain(KeyCode::End), Some(TextEdit::End));
+        assert_eq!(plain(KeyCode::Backspace), Some(TextEdit::Backspace));
+        assert_eq!(plain(KeyCode::Delete), Some(TextEdit::Delete));
+    }
+
+    #[test]
+    fn text_edit_rejects_commands_and_control() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        for code in [
+            KeyCode::Enter,
+            KeyCode::Esc,
+            KeyCode::Tab,
+            KeyCode::BackTab,
+            KeyCode::Up,
+            KeyCode::Down,
+        ] {
+            assert_eq!(
+                TextEdit::from_key(KeyEvent::new(code, KeyModifiers::empty())),
+                None
+            );
+        }
+        assert_eq!(
+            TextEdit::from_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(
+            TextEdit::from_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT)),
+            None
+        );
+    }
+
+    #[test]
+    fn apply_reports_only_content_changes() {
+        let mut input = DialogTextInput::new();
+        input.set("ab".to_string());
+
+        assert!(!input.apply(TextEdit::MoveLeft));
+        assert!(!input.apply(TextEdit::WordLeft));
+        assert!(!input.apply(TextEdit::Home));
+        assert!(!input.apply(TextEdit::End));
+
+        assert!(input.apply(TextEdit::Insert('c')));
+        assert_eq!(input.value(), "abc");
+
+        assert!(input.apply(TextEdit::Backspace));
+        assert_eq!(input.value(), "ab");
+
+        assert!(!input.apply(TextEdit::Delete));
+        input.apply(TextEdit::Home);
+        assert!(input.apply(TextEdit::Delete));
+        assert_eq!(input.value(), "b");
+    }
+
+    #[test]
+    fn chars_before_cursor_counts_characters_not_bytes() {
+        let mut input = DialogTextInput::new();
+        input.set("你a好".to_string());
+        input.move_home();
+        input.move_right();
+        assert_eq!(input.chars_before_cursor(), 1);
+        assert_eq!(input.split_at_cursor().0.len(), "你".len());
+        input.move_end();
+        assert_eq!(input.chars_before_cursor(), 3);
     }
 }

@@ -8,6 +8,8 @@ use ratatui::{
 
 use crate::theme::Theme;
 
+use super::text_input::{DialogTextInput, TextEdit};
+
 #[derive(Clone, Debug)]
 pub struct Model {
     pub id: String,
@@ -19,7 +21,7 @@ pub struct Model {
 pub struct ModelSelectDialog {
     models: Vec<Model>,
     filtered: Vec<usize>,
-    query: String,
+    query: DialogTextInput,
     state: ListState,
     open: bool,
     current_model: Option<String>,
@@ -85,7 +87,7 @@ impl ModelSelectDialog {
         Self {
             models,
             filtered,
-            query: String::new(),
+            query: DialogTextInput::new(),
             state,
             open: false,
             current_model: None,
@@ -116,14 +118,24 @@ impl ModelSelectDialog {
         self.current_model = current.filter(|value| !value.trim().is_empty());
     }
 
+    pub fn query(&self) -> &str {
+        self.query.value()
+    }
+
+    pub fn apply_edit(&mut self, edit: TextEdit) -> bool {
+        let changed = self.query.apply(edit);
+        if changed {
+            self.filter();
+        }
+        changed
+    }
+
     pub fn handle_input(&mut self, c: char) {
-        self.query.push(c);
-        self.filter();
+        self.apply_edit(TextEdit::Insert(c));
     }
 
     pub fn handle_backspace(&mut self) {
-        self.query.pop();
-        self.filter();
+        self.apply_edit(TextEdit::Backspace);
     }
 
     pub fn move_up(&mut self) {
@@ -156,7 +168,7 @@ impl ModelSelectDialog {
     }
 
     fn filter(&mut self) {
-        let query_lower = self.query.to_lowercase();
+        let query_lower = self.query.value().to_lowercase();
         self.filtered = self
             .models
             .iter()
@@ -201,10 +213,12 @@ impl ModelSelectDialog {
         let inner_area = super::dialog_inner(block.inner(dialog_area));
         frame.render_widget(block, dialog_area);
 
+        let (before, after) = self.query.split_at_cursor();
         let search_line = Line::from(vec![
             Span::styled("> ", Style::default().fg(theme.primary)),
-            Span::styled(&self.query, Style::default().fg(theme.text)),
+            Span::styled(before, Style::default().fg(theme.text)),
             Span::styled("▏", Style::default().fg(theme.primary)),
+            Span::styled(after, Style::default().fg(theme.text)),
         ]);
 
         frame.render_widget(

@@ -26,8 +26,6 @@ pub struct SessionInfo {
     pub title: String,
     pub version: String,
     pub time: SessionTimeInfo,
-    #[serde(default)]
-    pub revert: Option<SessionRevertInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,17 +34,6 @@ pub struct SessionTimeInfo {
     pub updated: i64,
     pub compacting: Option<i64>,
     pub archived: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionRevertInfo {
-    pub message_id: String,
-    #[serde(default)]
-    pub part_id: Option<String>,
-    #[serde(default)]
-    pub snapshot: Option<String>,
-    #[serde(default)]
-    pub diff: Option<String>,
 }
 
 /// Explicit fork boundary, mirroring vanilla's `{type:"through"}` and
@@ -416,16 +403,6 @@ pub struct CompactResponse {
     pub summary: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RevertRequest {
-    pub message_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RevertResponse {
-    pub success: bool,
-}
-
 pub struct ApiClient {
     client: Client,
     /// Short-timeout client for auxiliary status/list endpoints. Session
@@ -718,8 +695,34 @@ impl ApiClient {
         Ok(response.json::<AppConfig>()?)
     }
 
-    /// Clears the persisted manual model selection so the product default is
-    /// effective again. Returns `true` when a local runtime config was found.
+    /// Writes the explicit workspace default model to tracked `opencode.jsonc`.
+    pub fn set_workspace_default_model(&self, model_ref: &str) -> anyhow::Result<String> {
+        let url = format!("{}/config/model", self.base_url);
+        let response = self
+            .client
+            .patch(&url)
+            .json(&serde_json::json!({ "model": model_ref }))
+            .send()?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().unwrap_or_default();
+            anyhow::bail!(
+                "Failed to set workspace default model: {} - {}",
+                status,
+                text
+            );
+        }
+
+        Ok(response
+            .json::<serde_json::Value>()?
+            .get("path")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    /// Clears the tracked workspace default model pin from `opencode.jsonc`.
     pub fn reset_model_selection(&self) -> anyhow::Result<bool> {
         let url = format!("{}/config/model", self.base_url);
         let response = self.client.delete(&url).send()?;
@@ -915,6 +918,22 @@ impl ApiClient {
             let status = response.status();
             let text = response.text().unwrap_or_default();
             anyhow::bail!("Failed to list permissions: {} - {}", status, text);
+        }
+
+        Ok(response.json::<Vec<PermissionRequestInfo>>()?)
+    }
+
+    pub fn list_session_permissions(
+        &self,
+        session_id: &str,
+    ) -> anyhow::Result<Vec<PermissionRequestInfo>> {
+        let url = format!("{}/session/{}/permission", self.base_url, session_id);
+        let response = self.client.get(&url).send()?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().unwrap_or_default();
+            anyhow::bail!("Failed to list session permissions: {} - {}", status, text);
         }
 
         Ok(response.json::<Vec<PermissionRequestInfo>>()?)
@@ -1191,29 +1210,6 @@ impl ApiClient {
             );
         }
         Ok(response.json::<CompactResponse>()?)
-    }
-
-    pub fn revert_session(
-        &self,
-        session_id: &str,
-        message_id: &str,
-    ) -> anyhow::Result<RevertResponse> {
-        let url = format!("{}/session/{}/revert", self.base_url, session_id);
-        let request = RevertRequest {
-            message_id: message_id.to_string(),
-        };
-        let response = self.client.post(&url).json(&request).send()?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let text = response.text().unwrap_or_default();
-            anyhow::bail!(
-                "Failed to revert session `{}`: {} - {}",
-                session_id,
-                status,
-                text
-            );
-        }
-        Ok(response.json::<RevertResponse>()?)
     }
 
     /// Explicit fork boundary, mirroring vanilla's `{type:"through"}` and

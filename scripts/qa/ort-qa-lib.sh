@@ -341,6 +341,19 @@ print(n)
 PY
 }
 
+# qa_wait_conversation_open [timeout] - wait until the mock logged at least one
+# conversation step (a request carrying the tool catalogue).
+qa_wait_conversation_open() {
+  local timeout="${1:-12}" i
+  for i in $(seq 1 $((timeout * 10))); do
+    if [ "$(qa_mock_conversation_open_count)" -ge 1 ]; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
 # qa_assistant_signature - stable fingerprint of persisted assistant content and
 # parts. Growth while a prompt is pending means the run continued. (In-progress
 # steps may not persist until the run ends, so the mock open count is the
@@ -385,6 +398,30 @@ print(p[0]["id"] if p else "")' "$sid" 2>/dev/null || true)
     sleep 0.1
   done
   return 1
+}
+
+# qa_wait_session_permission_pending <session_id> [timeout] - print first
+# pending permission id visible on the session-scoped (descendant-inclusive)
+# permission route.
+qa_wait_session_permission_pending() {
+  local sid="$1" timeout="${2:-15}" i pid
+  for i in $(seq 1 $((timeout * 10))); do
+    pid=$(curl -sf "${QA_BASE}/session/${sid}/permission" | python3 -c 'import json,sys
+p=json.load(sys.stdin)
+print(p[0]["id"] if p else "")' 2>/dev/null || true)
+    if [ -n "$pid" ]; then printf '%s' "$pid"; return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
+
+# qa_pending_permission_session <session_id> - print the session id that owns
+# the first permission visible on the session-scoped route.
+qa_pending_permission_session() {
+  local sid="$1"
+  curl -sf "${QA_BASE}/session/${sid}/permission" | python3 -c 'import json,sys
+p=json.load(sys.stdin)
+print(p[0]["session_id"] if p else "")' 2>/dev/null || true
 }
 
 qa_reply_question() {

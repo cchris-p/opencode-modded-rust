@@ -7,7 +7,8 @@ use std::time::{Duration, Instant, SystemTime};
 use walkdir::WalkDir;
 
 use crate::{
-    external_directory_permission_request, Metadata, Tool, ToolContext, ToolError, ToolResult,
+    external_directory_permission_request, CancellationToken, Metadata, Tool, ToolContext,
+    ToolError, ToolResult,
 };
 
 const MAX_LINE_LENGTH: usize = 2000;
@@ -51,15 +52,21 @@ pub(crate) struct ScanOutcome {
     pub has_errors: bool,
     pub files_scanned: usize,
     pub budget_exhausted: bool,
+    pub cancelled: bool,
 }
 
 /// Bounded literal search used as the code-search fallback.
 ///
 /// Shares the same walk, exclusions, byte/duration/file limits, and result
 /// ordering as the grep tool. Callers must run it on a blocking thread.
-pub(crate) fn scan_literal(base_dir: PathBuf, query: &str, include_hidden: bool) -> ScanOutcome {
+pub(crate) fn scan_literal(
+    base_dir: PathBuf,
+    query: &str,
+    include_hidden: bool,
+    abort: Option<CancellationToken>,
+) -> ScanOutcome {
     let regex = Regex::new(&regex::escape(query)).expect("escaped query is a valid regex");
-    scan_blocking(base_dir, regex, None, include_hidden)
+    scan_blocking(base_dir, regex, None, include_hidden, abort)
 }
 
 fn truncate_line(line: &str) -> String {
@@ -82,11 +89,13 @@ fn scan_blocking(
     regex: Regex,
     glob_pattern: Option<glob::Pattern>,
     include_hidden: bool,
+    abort: Option<CancellationToken>,
 ) -> ScanOutcome {
     let mut matches: Vec<GrepMatch> = Vec::new();
     let mut has_errors = false;
     let mut files_scanned = 0usize;
     let mut budget_exhausted = false;
+    let mut cancelled = false;
     let deadline = Instant::now() + MAX_SCAN_DURATION;
 
     let walker = WalkDir::new(&base_dir)
@@ -104,6 +113,10 @@ fn scan_blocking(
         });
 
     for entry in walker.filter_map(|e| e.ok()) {
+        if abort.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            cancelled = true;
+            break;
+        }
         if files_scanned >= MAX_FILES_SCANNED || Instant::now() >= deadline {
             budget_exhausted = true;
             break;
@@ -133,6 +146,12 @@ fn scan_blocking(
                 let reader = BufReader::new(file).take(MAX_FILE_BYTES);
 
                 for (line_num, line_result) in reader.lines().enumerate() {
+                    if line_num % 256 == 0
+                        && abort.as_ref().is_some_and(CancellationToken::is_cancelled)
+                    {
+                        cancelled = true;
+                        break;
+                    }
                     let Ok(line) = line_result else {
                         continue;
                     };
@@ -151,7 +170,7 @@ fn scan_blocking(
                     }
                 }
 
-                if budget_exhausted {
+                if budget_exhausted || cancelled {
                     break;
                 }
             }
@@ -166,6 +185,7 @@ fn scan_blocking(
         has_errors,
         files_scanned,
         budget_exhausted,
+        cancelled,
     }
 }
 
@@ -270,8 +290,15 @@ impl Tool for GrepTool {
             .and_then(|g| glob::Pattern::new(g).ok());
 
         let scan_base = base_dir.to_path_buf();
+        let scan_abort = ctx.abort.clone();
         let outcome = tokio::task::spawn_blocking(move || {
-            scan_blocking(scan_base, regex, glob_pattern, include_hidden)
+            scan_blocking(
+                scan_base,
+                regex,
+                glob_pattern,
+                include_hidden,
+                Some(scan_abort),
+            )
         })
         .await
         .map_err(|e| ToolError::ExecutionError(format!("grep task failed: {}", e)))?;
@@ -281,7 +308,11 @@ impl Tool for GrepTool {
             has_errors,
             files_scanned,
             budget_exhausted,
+            cancelled,
         } = outcome;
+        if cancelled || ctx.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
 
         let limit = RESULT_LIMIT;
         let total_matches = matches.len();

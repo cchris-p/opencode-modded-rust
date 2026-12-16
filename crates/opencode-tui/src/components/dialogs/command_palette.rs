@@ -10,6 +10,8 @@ use crate::command::{fuzzy_match, CommandAction};
 use crate::context::MessageDensity;
 use crate::theme::Theme;
 
+use super::text_input::{DialogTextInput, TextEdit};
+
 #[derive(Clone, Debug)]
 pub struct Command {
     pub action: CommandAction,
@@ -21,7 +23,7 @@ pub struct Command {
 pub struct CommandPalette {
     commands: Vec<Command>,
     filtered: Vec<usize>,
-    query: String,
+    query: DialogTextInput,
     state: ListState,
     open: bool,
 }
@@ -254,7 +256,7 @@ impl CommandPalette {
         Self {
             commands,
             filtered,
-            query: String::new(),
+            query: DialogTextInput::new(),
             state,
             open: false,
         }
@@ -275,14 +277,24 @@ impl CommandPalette {
         self.open
     }
 
+    pub fn query(&self) -> &str {
+        self.query.value()
+    }
+
+    pub fn apply_edit(&mut self, edit: TextEdit) -> bool {
+        let changed = self.query.apply(edit);
+        if changed {
+            self.filter_commands();
+        }
+        changed
+    }
+
     pub fn handle_input(&mut self, c: char) {
-        self.query.push(c);
-        self.filter_commands();
+        self.apply_edit(TextEdit::Insert(c));
     }
 
     pub fn handle_backspace(&mut self) {
-        self.query.pop();
-        self.filter_commands();
+        self.apply_edit(TextEdit::Backspace);
     }
 
     pub fn move_up(&mut self) {
@@ -401,10 +413,10 @@ impl CommandPalette {
     }
 
     fn filter_commands(&mut self) {
-        if self.query.is_empty() {
+        if self.query.value().is_empty() {
             self.filtered = (0..self.commands.len()).collect();
         } else {
-            let query_lower = self.query.trim().to_ascii_lowercase();
+            let query_lower = self.query.value().trim().to_ascii_lowercase();
             // Typing the first characters of "session" should surface "Switch
             // session" first; otherwise unrelated commands that happen to match
             // the same needle (or the "Session" category) can win the score.
@@ -417,8 +429,8 @@ impl CommandPalette {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, cmd)| {
-                    let title_score = fuzzy_match(&self.query, &cmd.title);
-                    let cat_score = fuzzy_match(&self.query, &cmd.category);
+                    let title_score = fuzzy_match(self.query.value(), &cmd.title);
+                    let cat_score = fuzzy_match(self.query.value(), &cmd.category);
                     let best = title_score.into_iter().chain(cat_score).max();
                     best.map(|s| {
                         if session_prefix && matches!(cmd.action, CommandAction::SwitchSession) {
@@ -466,10 +478,12 @@ impl CommandPalette {
         let inner_area = super::dialog_inner(block.inner(dialog_area));
         frame.render_widget(block, dialog_area);
 
+        let (before, after) = self.query.split_at_cursor();
         let search_line = Line::from(vec![
             Span::styled("> ", Style::default().fg(theme.primary)),
-            Span::styled(&self.query, Style::default().fg(theme.text)),
+            Span::styled(before, Style::default().fg(theme.text)),
             Span::styled("▏", Style::default().fg(theme.primary)),
+            Span::styled(after, Style::default().fg(theme.text)),
         ]);
 
         let search_paragraph = Paragraph::new(search_line);
@@ -561,5 +575,26 @@ mod tests {
                 "query {query:?} should select Switch session"
             );
         }
+    }
+
+    #[test]
+    fn apply_edit_edits_mid_query_and_skips_words() {
+        let mut palette = CommandPalette::new();
+        palette.open();
+        for c in "alpha beta".chars() {
+            palette.apply_edit(TextEdit::Insert(c));
+        }
+        assert_eq!(palette.query(), "alpha beta");
+
+        assert!(!palette.apply_edit(TextEdit::WordLeft));
+        assert!(palette.apply_edit(TextEdit::Insert('X')));
+        assert_eq!(palette.query(), "alpha Xbeta");
+
+        assert!(palette.apply_edit(TextEdit::Delete));
+        assert_eq!(palette.query(), "alpha Xeta");
+
+        assert!(!palette.apply_edit(TextEdit::Home));
+        assert!(palette.apply_edit(TextEdit::Insert('>')));
+        assert_eq!(palette.query(), ">alpha Xeta");
     }
 }

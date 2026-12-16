@@ -359,10 +359,14 @@ The local server's stdout/stderr is written to
 `dirs::data_local_dir()/opencode/traces/server.log` (macOS:
 `~/Library/Application Support/opencode/traces/server.log`) instead of being
 discarded, and a panic hook appends the panic message, source location, and
-backtrace there. Set `OPENCODE_SERVER_LOG` to override the path, or to
+backtrace there. The sink is bounded: it rotates to `server.log.1` when the
+active file would exceed 8 MiB (`OPENCODE_SERVER_LOG_MAX_BYTES` overrides the
+cap). Set `OPENCODE_SERVER_LOG` to override the path, or to
 `0`/`false`/`off` to disable the durable sink. Find it with
 `opencode-modded-rust debug paths` (`server-log`) or `opencode-modded-rust session inspect <id>`
-(`Server log:`). Turn progress is persisted incrementally (throttled to ~1s) so
+(`Server log:`). Native ScopeMux core logging defaults to warnings/errors and is
+routed through `tracing`; set `OPENCODE_SCOPEMUX_LOG=debug` (or `info`,
+`warning`, `error`, `off`) to opt in to verbose core diagnostics. Turn progress is persisted incrementally (throttled to ~1s) so
 exiting, stalling, or aborting mid-turn keeps the latest chunk for resume.
 
 ### Memory pressure and session recovery

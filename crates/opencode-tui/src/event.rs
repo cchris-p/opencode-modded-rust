@@ -40,6 +40,13 @@ pub enum CustomEvent {
 pub enum StateChange {
     SessionCreated(String),
     SessionUpdated(String),
+    /// A permission request was answered through the server (possibly from an
+    /// external client such as Watchdog). The TUI must refresh pending prompts
+    /// for the matching active session without waiting for a full transcript sync.
+    PermissionReplied {
+        session_id: String,
+        request_id: String,
+    },
     /// An incremental text/reasoning append for token-rate rendering.
     PartDelta {
         session_id: String,

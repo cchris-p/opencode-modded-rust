@@ -8,7 +8,83 @@ use jsonc_parser::{parse_to_serde_value, ParseOptions};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+/// Serializes in-process read-modify-write updates to project/global config.
+static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
+static CONFIG_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn write_config_atomic(config_path: &Path, json: &str) -> Result<()> {
+    let parent = config_path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Config path has no parent directory: {:?}", config_path))?;
+    if !parent.is_dir() {
+        anyhow::bail!("Config directory does not exist: {:?}", parent);
+    }
+    let file_name = config_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("opencode.json");
+    let sequence = CONFIG_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_path = parent.join(format!(
+        ".{}.tmp.{}.{}",
+        file_name,
+        std::process::id(),
+        sequence
+    ));
+
+    let existing_permissions = fs::metadata(config_path)
+        .ok()
+        .map(|metadata| metadata.permissions());
+    let write_result = (|| -> Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&temp_path)
+            .with_context(|| format!("Failed to create temporary config {:?}", temp_path))?;
+        if let Some(permissions) = existing_permissions {
+            let _ = file.set_permissions(permissions);
+        }
+        file.write_all(json.as_bytes())
+            .with_context(|| format!("Failed to write temporary config {:?}", temp_path))?;
+        file.sync_all()
+            .with_context(|| format!("Failed to sync temporary config {:?}", temp_path))?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temp_path, config_path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error).with_context(|| {
+            format!(
+                "Failed to replace config {:?} atomically from {:?}",
+                config_path, temp_path
+            )
+        });
+    }
+    Ok(())
+}
+
+fn read_existing_config(config_path: &Path) -> Result<Config> {
+    if !config_path.exists() {
+        return Ok(Config::default());
+    }
+    let content = fs::read_to_string(config_path)
+        .with_context(|| format!("Failed to read config file: {:?}", config_path))?;
+    parse_jsonc(&content)
+        .with_context(|| format!("Failed to parse existing config file: {:?}", config_path))
+}
 
 /// Product-owned default model.
 ///
@@ -28,8 +104,6 @@ pub const DEFAULT_MODEL: &str = "opencode-go/deepseek-v4.1-flash";
 /// so `Settings > Provider` can report why a given model is active instead of
 /// always claiming it was a manual selection.
 pub const MODEL_SOURCE_PRODUCT_DEFAULT: &str = "product default";
-pub const MODEL_SOURCE_CUSTOM_CONFIG: &str = "config file (OPENCODE_CONFIG)";
-pub const MODEL_SOURCE_ENV_CONFIG_CONTENT: &str = "environment (OPENCODE_CONFIG_CONTENT)";
 pub const MODEL_SOURCE_PROJECT_CONFIG: &str = "project config";
 pub const MODEL_SOURCE_OPENCODE_DIR: &str = ".opencode config";
 pub const MODEL_SOURCE_MANAGED_CONFIG: &str = "managed config";
@@ -67,8 +141,18 @@ impl ConfigLoader {
     }
 
     pub fn load_from_str(&mut self, content: &str) -> Result<()> {
-        let config: Config =
+        self.load_from_str_impl(content, true)
+    }
+
+    /// Parse inline config content. When `keep_model` is false, the top-level
+    /// `model` key is dropped before merge so providers/permissions still load
+    /// without changing the chat model.
+    fn load_from_str_impl(&mut self, content: &str, keep_model: bool) -> Result<()> {
+        let mut config: Config =
             parse_jsonc(content).with_context(|| "Failed to parse config content")?;
+        if !keep_model {
+            config.model = None;
+        }
         self.config.merge(config);
         Ok(())
     }
@@ -172,21 +256,18 @@ impl ConfigLoader {
 
     pub fn load_from_env(&mut self) -> Result<()> {
         if let Ok(config_path) = env::var("OPENCODE_CONFIG") {
-            self.load_from_file(&config_path)?;
+            self.load_from_file_impl(Path::new(&config_path), false)?;
         }
 
         Ok(())
     }
 
-    /// Load inline config content from OPENCODE_CONFIG_CONTENT env var.
-    /// Model-only content generated alongside the shared global config is treated
-    /// as a vanilla opencode default and ignored by this product.
+    /// Load inline config content from OPENCODE_CONFIG_CONTENT env var. The
+    /// `model` key is ignored for the chat model; providers/permissions still
+    /// merge (owner decision D1=A).
     pub fn load_from_env_content(&mut self) -> Result<()> {
         if let Ok(config_content) = env::var("OPENCODE_CONFIG_CONTENT") {
-            if should_ignore_model_only_env_content(&config_content) {
-                return Ok(());
-            }
-            self.load_from_str(&config_content)?;
+            self.load_from_str_impl(&config_content, false)?;
         }
 
         Ok(())
@@ -198,9 +279,8 @@ impl ConfigLoader {
     ///    - then the product default model (`DEFAULT_MODEL`) replaces the
     ///      global-derived `model` so an unconfigured workspace does not inherit
     ///      the vanilla opencode model
-    /// 2. Custom config (OPENCODE_CONFIG)
-    /// 3. Inline config (OPENCODE_CONFIG_CONTENT), except model-only content
-    ///    attached to the shared global config path
+    /// 2. Custom config (OPENCODE_CONFIG), model key ignored
+    /// 3. Inline config (OPENCODE_CONFIG_CONTENT), model key ignored
     /// 4. Project config (opencode.json{,c})
     /// 5. .opencode directories (agents, commands, plugins, modes, config)
     /// 6. Managed config directory (enterprise, highest priority)
@@ -208,9 +288,8 @@ impl ConfigLoader {
     ///
     /// Deviation from strict TS parity: `OPENCODE_CONFIG_CONTENT` is applied
     /// before project config so an explicit workspace config wins over the
-    /// inline env overlay. The Rust product is launched from shells that set
-    /// `OPENCODE_CONFIG_CONTENT` as a vanilla-opencode model default, and that
-    /// auto-default must not silently override the workspace's own default.
+    /// inline env overlay. The env config sources still load providers and
+    /// permissions, but their `model` key never sets the chat model.
     pub fn load_all<P: AsRef<Path>>(&mut self, project_dir: P) -> Result<Config> {
         let project_dir = project_dir.as_ref();
 
@@ -219,17 +298,13 @@ impl ConfigLoader {
         // The shared global config may be generated for vanilla opencode. This
         // product owns its model default: replace the global-derived model so an
         // unconfigured workspace does not inherit the vanilla model. Later
-        // sources (custom, inline env, project, .opencode, managed) override it.
+        // sources (project, .opencode, managed) override it; env config sources
+        // can load providers/permissions but never set the chat model.
         self.config.model = Some(DEFAULT_MODEL.to_string());
         self.model_source = Some(MODEL_SOURCE_PRODUCT_DEFAULT.to_string());
 
-        let before = self.config.model.clone();
         self.load_from_env()?;
-        self.record_model_change(before, MODEL_SOURCE_CUSTOM_CONFIG);
-
-        let before = self.config.model.clone();
         self.load_from_env_content()?;
-        self.record_model_change(before, MODEL_SOURCE_ENV_CONFIG_CONTENT);
 
         let before = self.config.model.clone();
         self.load_project(project_dir)?;
@@ -395,35 +470,6 @@ fn same_existing_path(left: &Path, right: &Path) -> bool {
         (Ok(left), Ok(right)) => left == right,
         _ => false,
     }
-}
-
-fn env_config_dir_is_protected_global() -> bool {
-    let Ok(config_dir) = env::var("OPENCODE_CONFIG_DIR") else {
-        return false;
-    };
-    let config_dir = PathBuf::from(config_dir);
-    protected_global_config_dirs()
-        .iter()
-        .any(|global| same_existing_path(global, &config_dir))
-}
-
-fn is_model_only_config_content(config_content: &str) -> bool {
-    let Ok(Some(serde_json::Value::Object(map))) =
-        parse_to_serde_value(config_content, &ParseOptions::default())
-    else {
-        return false;
-    };
-
-    if !map.contains_key("model") {
-        return false;
-    }
-
-    map.keys()
-        .all(|key| matches!(key.as_str(), "$schema" | "model" | "small_model"))
-}
-
-fn should_ignore_model_only_env_content(config_content: &str) -> bool {
-    env_config_dir_is_protected_global() && is_model_only_config_content(config_content)
 }
 
 /// Migrate legacy global TOML config (`~/.config/opencode/config`) into
@@ -1535,56 +1581,31 @@ pub async fn load_config_with_remote<P: AsRef<Path>>(project_dir: P) -> Result<C
 
 /// Update project-level config by merging a patch.
 pub fn update_config(project_dir: &Path, patch: &Config) -> Result<()> {
-    let config_path = project_dir.join("opencode.json");
-
-    let existing = if config_path.exists() {
-        let content = fs::read_to_string(&config_path)?;
-        parse_jsonc(&content).unwrap_or_default()
-    } else {
-        Config::default()
-    };
-
-    let mut merged = existing;
-    merged.merge(patch.clone());
-
-    let json =
-        serde_json::to_string_pretty(&merged).with_context(|| "Failed to serialize config")?;
-    fs::write(&config_path, json)
-        .with_context(|| format!("Failed to write config to {:?}", config_path))?;
-
-    Ok(())
-}
-
-/// Update global config by merging a patch.
-pub fn update_global_config(patch: &Config) -> Result<()> {
-    let global_path = get_global_config_path();
-
-    // Try to find existing global config file
-    let config_path = ["jsonc", "json"]
-        .iter()
-        .map(|ext| global_path.with_extension(ext))
-        .find(|p| p.exists())
-        .unwrap_or_else(|| global_path.with_extension("json"));
-
-    // Ensure parent directory exists
-    if let Some(parent) = config_path.parent() {
-        fs::create_dir_all(parent)?;
+    if project_dir.as_os_str().is_empty() || !project_dir.is_absolute() {
+        anyhow::bail!(
+            "Cannot update project config: workspace directory is missing or relative: {:?}",
+            project_dir
+        );
     }
-
-    let existing = if config_path.exists() {
-        let content = fs::read_to_string(&config_path)?;
-        parse_jsonc(&content).unwrap_or_default()
-    } else {
-        Config::default()
-    };
+    if !project_dir.is_dir() {
+        anyhow::bail!(
+            "Cannot update project config: workspace directory does not exist: {:?}",
+            project_dir
+        );
+    }
+    let _guard = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let config_path = project_dir.join("opencode.json");
+    let existing = read_existing_config(&config_path)?;
 
     let mut merged = existing;
     merged.merge(patch.clone());
 
     let json =
         serde_json::to_string_pretty(&merged).with_context(|| "Failed to serialize config")?;
-    fs::write(&config_path, json)
-        .with_context(|| format!("Failed to write global config to {:?}", config_path))?;
+    write_config_atomic(&config_path, &json)
+        .with_context(|| format!("Failed to write config to {:?}", config_path))?;
 
     Ok(())
 }
@@ -1598,29 +1619,319 @@ pub fn load_config_with_source<P: AsRef<Path>>(project_dir: P) -> Result<(Config
     Ok((config, loader.model_source().map(str::to_string)))
 }
 
-/// Removes the manual `model` selection from the project-local runtime config
-/// (`<project>/opencode.json`), restoring the product default for future runs.
+/// Sets the tracked workspace default `model` in `<project>/opencode.jsonc`,
+/// preserving comments, formatting, and unrelated keys.
+pub fn set_project_model_selection(project_dir: &Path, model_ref: &str) -> Result<PathBuf> {
+    if project_dir.as_os_str().is_empty() || !project_dir.is_absolute() {
+        anyhow::bail!(
+            "Cannot set workspace default model: workspace directory is missing or relative: {:?}",
+            project_dir
+        );
+    }
+    if !project_dir.is_dir() {
+        anyhow::bail!(
+            "Cannot set workspace default model: workspace directory does not exist: {:?}",
+            project_dir
+        );
+    }
+    let model_ref = model_ref.trim();
+    if model_ref.is_empty() {
+        anyhow::bail!("Cannot set workspace default model: model is empty");
+    }
+    let _guard = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let config_path = project_dir.join("opencode.jsonc");
+    let content = if config_path.exists() {
+        fs::read_to_string(&config_path)
+            .with_context(|| format!("Failed to read config file: {:?}", config_path))?
+    } else {
+        String::new()
+    };
+    let updated = set_top_level_model_in_jsonc(&content, model_ref)
+        .with_context(|| format!("Failed to update config: {:?}", config_path))?;
+    parse_jsonc(&updated)
+        .with_context(|| format!("Updated config would be invalid: {:?}", config_path))?;
+    write_config_atomic(&config_path, &updated)
+        .with_context(|| format!("Failed to write config to {:?}", config_path))?;
+    Ok(config_path)
+}
+
+/// Removes the tracked workspace default `model` pin from
+/// `<project>/opencode.jsonc`, preserving comments and unrelated keys.
 ///
-/// Returns the path of the local runtime config when it exists, so callers can
-/// report what was touched. Other keys in that file (for example permission
-/// grants) are preserved.
+/// Returns the tracked config path when a top-level `model` key was removed.
 pub fn reset_project_model_selection(project_dir: &Path) -> Result<Option<PathBuf>> {
-    let config_path = project_dir.join("opencode.json");
+    let _guard = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let config_path = project_dir.join("opencode.jsonc");
     if !config_path.exists() {
         return Ok(None);
     }
+    let content = fs::read_to_string(&config_path)
+        .with_context(|| format!("Failed to read config file: {:?}", config_path))?;
+    let (updated, removed) = remove_top_level_model_in_jsonc(&content)
+        .with_context(|| format!("Failed to update config: {:?}", config_path))?;
+    if !removed {
+        return Ok(None);
+    }
+    parse_jsonc(&updated)
+        .with_context(|| format!("Updated config would be invalid: {:?}", config_path))?;
+    write_config_atomic(&config_path, &updated)
+        .with_context(|| format!("Failed to write config to {:?}", config_path))?;
+    Ok(Some(config_path))
+}
 
-    let content = fs::read_to_string(&config_path)?;
-    let mut config = parse_jsonc(&content).unwrap_or_default();
-    if config.model.is_some() {
-        config.model = None;
-        let json =
-            serde_json::to_string_pretty(&config).with_context(|| "Failed to serialize config")?;
-        fs::write(&config_path, json)
-            .with_context(|| format!("Failed to write config to {:?}", config_path))?;
+#[derive(Clone, Copy, Debug)]
+struct TopLevelProperty {
+    key_start: usize,
+    value_start: usize,
+    value_end: usize,
+    preceding_comma: Option<usize>,
+}
+
+fn skip_jsonc_ws_and_comments(bytes: &[u8], mut index: usize) -> usize {
+    loop {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index + 1 < bytes.len() && bytes[index] == b'/' && bytes[index + 1] == b'/' {
+            index += 2;
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if index + 1 < bytes.len() && bytes[index] == b'/' && bytes[index + 1] == b'*' {
+            index += 2;
+            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
+                index += 1;
+            }
+            index = (index + 2).min(bytes.len());
+            continue;
+        }
+        break;
+    }
+    index
+}
+
+fn scan_jsonc_string_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut index = start + 1;
+    let mut escaped = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if escaped {
+            escaped = false;
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'\\' => {
+                escaped = true;
+                index += 1;
+            }
+            b'"' => return Some(index + 1),
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+fn scan_jsonc_value_end(content: &str, start: usize) -> Option<usize> {
+    let bytes = content.as_bytes();
+    let first = *bytes.get(start)?;
+    match first {
+        b'"' => scan_jsonc_string_end(bytes, start),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            let mut index = start;
+            while index < bytes.len() {
+                let byte = bytes[index];
+                if byte == b'"' {
+                    index = scan_jsonc_string_end(bytes, index)?;
+                    continue;
+                }
+                if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'/' {
+                    index = skip_jsonc_ws_and_comments(bytes, index);
+                    continue;
+                }
+                if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'*' {
+                    index = skip_jsonc_ws_and_comments(bytes, index);
+                    continue;
+                }
+                if byte == b'{' || byte == b'[' {
+                    depth += 1;
+                } else if byte == b'}' || byte == b']' {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(index + 1);
+                    }
+                }
+                index += 1;
+            }
+            None
+        }
+        _ => {
+            let mut index = start;
+            while index < bytes.len() {
+                let byte = bytes[index];
+                if byte == b',' || byte == b'}' || byte == b']' || byte.is_ascii_whitespace() {
+                    break;
+                }
+                if index + 1 < bytes.len()
+                    && byte == b'/'
+                    && (bytes[index + 1] == b'/' || bytes[index + 1] == b'*')
+                {
+                    break;
+                }
+                index += 1;
+            }
+            if index == start {
+                None
+            } else {
+                Some(index)
+            }
+        }
+    }
+}
+
+fn parse_top_level_properties(content: &str) -> Option<(usize, Vec<(String, TopLevelProperty)>)> {
+    let bytes = content.as_bytes();
+    let open = skip_jsonc_ws_and_comments(bytes, 0);
+    if bytes.get(open) != Some(&b'{') {
+        return None;
+    }
+    let mut properties = Vec::new();
+    let mut index = open + 1;
+    let mut last_comma = None;
+    loop {
+        index = skip_jsonc_ws_and_comments(bytes, index);
+        let byte = *bytes.get(index)?;
+        if byte == b'}' {
+            break;
+        }
+        if byte == b',' {
+            last_comma = Some(index);
+            index += 1;
+            continue;
+        }
+        if byte != b'"' {
+            return None;
+        }
+        let key_start = index;
+        let key_end = scan_jsonc_string_end(bytes, key_start)?;
+        let key: String = serde_json::from_str(&content[key_start..key_end]).ok()?;
+        index = skip_jsonc_ws_and_comments(bytes, key_end);
+        if bytes.get(index) != Some(&b':') {
+            return None;
+        }
+        index = skip_jsonc_ws_and_comments(bytes, index + 1);
+        let value_start = index;
+        let value_end = scan_jsonc_value_end(content, value_start)?;
+        properties.push((
+            key,
+            TopLevelProperty {
+                key_start,
+                value_start,
+                value_end,
+                preceding_comma: last_comma,
+            },
+        ));
+        index = skip_jsonc_ws_and_comments(bytes, value_end);
+        if bytes.get(index) == Some(&b',') {
+            last_comma = Some(index);
+            index += 1;
+        }
+    }
+    Some((open, properties))
+}
+
+fn set_top_level_model_in_jsonc(content: &str, model_ref: &str) -> Result<String> {
+    let encoded =
+        serde_json::to_string(model_ref).with_context(|| "Failed to encode model reference")?;
+    if content.trim().is_empty() {
+        return Ok(format!("{{\n  \"model\": {encoded}\n}}\n"));
+    }
+    let Some((open, properties)) = parse_top_level_properties(content) else {
+        anyhow::bail!("config is not a JSON object");
+    };
+    if let Some((_, property)) = properties.iter().find(|(key, _)| key == "model") {
+        let mut updated = String::with_capacity(content.len() + encoded.len());
+        updated.push_str(&content[..property.value_start]);
+        updated.push_str(&encoded);
+        updated.push_str(&content[property.value_end..]);
+        return Ok(updated);
+    }
+    let after_open = open + 1;
+    let rest = &content[after_open..];
+    let starts_with_newline = rest.starts_with('\n') || rest.starts_with("\r\n");
+    let has_properties = !properties.is_empty();
+    let insertion = if has_properties {
+        if starts_with_newline {
+            format!("\n  \"model\": {encoded},")
+        } else {
+            format!(" \"model\": {encoded},\n")
+        }
+    } else if starts_with_newline {
+        format!("\n  \"model\": {encoded}")
+    } else {
+        format!("\n  \"model\": {encoded}\n")
+    };
+    let mut updated = String::with_capacity(content.len() + insertion.len());
+    updated.push_str(&content[..after_open]);
+    updated.push_str(&insertion);
+    updated.push_str(rest);
+    Ok(updated)
+}
+
+fn remove_top_level_model_in_jsonc(content: &str) -> Result<(String, bool)> {
+    if content.trim().is_empty() {
+        return Ok((content.to_string(), false));
+    }
+    let Some((_, properties)) = parse_top_level_properties(content) else {
+        anyhow::bail!("config is not a JSON object");
+    };
+    let Some((_, property)) = properties.iter().find(|(key, _)| key == "model") else {
+        return Ok((content.to_string(), false));
+    };
+    let bytes = content.as_bytes();
+    let mut remove_start = property.key_start;
+    let mut remove_end = property.value_end;
+    let after_value = skip_jsonc_ws_and_comments(bytes, property.value_end);
+    if bytes.get(after_value) == Some(&b',') {
+        remove_end = after_value + 1;
+    } else if let Some(comma) = property.preceding_comma {
+        remove_start = comma;
     }
 
-    Ok(Some(config_path))
+    let line_start = content[..remove_start]
+        .rfind('\n')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    if content[line_start..remove_start]
+        .chars()
+        .all(|ch| ch == ' ' || ch == '\t' || ch == '\r')
+    {
+        remove_start = line_start;
+    }
+    let tail = &content[remove_end..];
+    let trailing_ws = tail
+        .bytes()
+        .take_while(|byte| *byte == b' ' || *byte == b'\t' || *byte == b'\r')
+        .count();
+    let after_ws = remove_end + trailing_ws;
+    if bytes.get(after_ws) == Some(&b'\n') {
+        remove_end = after_ws + 1;
+    }
+
+    let mut updated = String::with_capacity(content.len());
+    updated.push_str(&content[..remove_start]);
+    updated.push_str(&content[remove_end..]);
+    Ok((updated, true))
 }
 
 #[cfg(test)]
@@ -1978,54 +2289,18 @@ mod tests {
     }
 
     #[test]
-    fn model_only_env_content_from_standard_home_config_dir_does_not_replace_product_default() {
+    fn env_config_content_model_is_ignored_but_other_keys_apply() {
         let _guard = ENV_LOCK.lock().unwrap();
         let old_config_dir = std::env::var_os("OPENCODE_CONFIG_DIR");
         let old_config_content = std::env::var_os("OPENCODE_CONFIG_CONTENT");
-        let temp = TestDir::new("opencode_config_model_only_env_default");
+        let old_config = std::env::var_os("OPENCODE_CONFIG");
+        let temp = TestDir::new("opencode_config_env_content_model");
 
-        if let Some(home) = dirs::home_dir() {
-            std::env::set_var("OPENCODE_CONFIG_DIR", home.join(".config/opencode"));
-        }
+        std::env::remove_var("OPENCODE_CONFIG_DIR");
+        std::env::remove_var("OPENCODE_CONFIG");
         std::env::set_var(
             "OPENCODE_CONFIG_CONTENT",
-            r#"{"$schema":"https://opencode.ai/config.json","model":"openrouter/deepseek/deepseek-v4-flash:free"}"#,
-        );
-
-        let result = {
-            let mut loader = ConfigLoader::new();
-            loader
-                .load_all(&temp.path)
-                .map(|_| loader.config().model.clone())
-        };
-
-        if let Some(value) = old_config_dir {
-            std::env::set_var("OPENCODE_CONFIG_DIR", value);
-        } else {
-            std::env::remove_var("OPENCODE_CONFIG_DIR");
-        }
-        if let Some(value) = old_config_content {
-            std::env::set_var("OPENCODE_CONFIG_CONTENT", value);
-        } else {
-            std::env::remove_var("OPENCODE_CONFIG_CONTENT");
-        }
-
-        assert_eq!(result.unwrap().as_deref(), Some(DEFAULT_MODEL));
-    }
-
-    #[test]
-    fn richer_env_content_from_standard_home_config_dir_still_applies() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let old_config_dir = std::env::var_os("OPENCODE_CONFIG_DIR");
-        let old_config_content = std::env::var_os("OPENCODE_CONFIG_CONTENT");
-        let temp = TestDir::new("opencode_config_richer_env_content");
-
-        if let Some(home) = dirs::home_dir() {
-            std::env::set_var("OPENCODE_CONFIG_DIR", home.join(".config/opencode"));
-        }
-        std::env::set_var(
-            "OPENCODE_CONFIG_CONTENT",
-            r#"{"$schema":"https://opencode.ai/config.json","model":"custom/env-model","instructions":["env.md"]}"#,
+            r#"{"$schema":"https://opencode.ai/config.json","model":"openrouter/deepseek/deepseek-v4-flash:free","instructions":["env.md"]}"#,
         );
 
         let result = {
@@ -2043,10 +2318,55 @@ mod tests {
         } else {
             std::env::remove_var("OPENCODE_CONFIG_CONTENT");
         }
+        if let Some(value) = old_config {
+            std::env::set_var("OPENCODE_CONFIG", value);
+        } else {
+            std::env::remove_var("OPENCODE_CONFIG");
+        }
 
         let config = result.unwrap();
-        assert_eq!(config.model.as_deref(), Some("custom/env-model"));
+        assert_eq!(config.model.as_deref(), Some(DEFAULT_MODEL));
         assert!(config.instructions.iter().any(|item| item == "env.md"));
+    }
+
+    #[test]
+    fn env_config_file_model_is_ignored_but_other_keys_apply() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let old_config = std::env::var_os("OPENCODE_CONFIG");
+        let old_config_content = std::env::var_os("OPENCODE_CONFIG_CONTENT");
+        let temp = TestDir::new("opencode_config_env_file_model");
+        let custom_config = temp.path.join("custom-config.json");
+        fs::write(
+            &custom_config,
+            r#"{ "model": "custom/env-file-model", "instructions": ["from-config.md"] }"#,
+        )
+        .unwrap();
+
+        std::env::remove_var("OPENCODE_CONFIG_CONTENT");
+        std::env::set_var("OPENCODE_CONFIG", &custom_config);
+
+        let result = {
+            let mut loader = ConfigLoader::new();
+            loader.load_all(&temp.path).map(|_| loader.config().clone())
+        };
+
+        if let Some(value) = old_config {
+            std::env::set_var("OPENCODE_CONFIG", value);
+        } else {
+            std::env::remove_var("OPENCODE_CONFIG");
+        }
+        if let Some(value) = old_config_content {
+            std::env::set_var("OPENCODE_CONFIG_CONTENT", value);
+        } else {
+            std::env::remove_var("OPENCODE_CONFIG_CONTENT");
+        }
+
+        let config = result.unwrap();
+        assert_eq!(config.model.as_deref(), Some(DEFAULT_MODEL));
+        assert!(config
+            .instructions
+            .iter()
+            .any(|item| item == "from-config.md"));
     }
 
     #[test]
@@ -2078,6 +2398,38 @@ mod tests {
         loader.load_all(&temp.path).unwrap();
 
         assert_eq!(loader.config().model.as_deref(), Some(DEFAULT_MODEL));
+    }
+
+    #[test]
+    fn product_default_model_matches_centralized_base_config() {
+        let mut candidates = Vec::new();
+        if let Some(root) = std::env::var_os("OPENCODE_STANDARDS_DIR") {
+            let root = PathBuf::from(root);
+            candidates.push(root.join("opencode/opencode.base.json"));
+            candidates.push(root.join("opencode.base.json"));
+        }
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join("standards/opencode/opencode.base.json"));
+        }
+
+        let Some(base_path) = candidates.into_iter().find(|path| path.exists()) else {
+            return;
+        };
+        let content = fs::read_to_string(&base_path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", base_path.display()));
+        let parsed: serde_json::Value = serde_json::from_str(&content)
+            .unwrap_or_else(|error| panic!("failed to parse {}: {error}", base_path.display()));
+        let base_model = parsed
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("{} has no string model", base_path.display()));
+
+        assert_eq!(
+            DEFAULT_MODEL,
+            base_model,
+            "DEFAULT_MODEL must match centralized base config {}",
+            base_path.display()
+        );
     }
 
     #[test]
@@ -2178,48 +2530,141 @@ mod tests {
     }
 
     #[test]
-    fn reset_project_model_selection_restores_default_and_preserves_other_keys() {
+    fn set_project_model_selection_creates_tracked_jsonc_when_absent() {
+        let temp = TestDir::new("opencode_config_set_model_create");
+        let path = set_project_model_selection(&temp.path, "openai/gpt-5").unwrap();
+        assert_eq!(path, temp.path.join("opencode.jsonc"));
+        assert!(!temp.path.join("opencode.json").exists());
+        let written = fs::read_to_string(&path).unwrap();
+        let parsed: Config = parse_jsonc(&written).unwrap();
+        assert_eq!(parsed.model.as_deref(), Some("openai/gpt-5"));
+    }
+
+    #[test]
+    fn set_project_model_selection_replaces_existing_top_level_key_only() {
+        let temp = TestDir::new("opencode_config_set_model_replace");
+        let path = temp.path.join("opencode.jsonc");
+        fs::write(
+            &path,
+            r#"{
+  "model": "old/model",
+  "provider": {
+    "nested": { "model": "keep/nested" }
+  }
+}
+"#,
+        )
+        .unwrap();
+
+        set_project_model_selection(&temp.path, "openai/gpt-5").unwrap();
+
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("\"keep/nested\""));
+        let parsed: Config = parse_jsonc(&written).unwrap();
+        assert_eq!(parsed.model.as_deref(), Some("openai/gpt-5"));
+        assert_eq!(
+            written.matches("\"model\"").count(),
+            2,
+            "nested model key must remain untouched"
+        );
+    }
+
+    #[test]
+    fn set_project_model_selection_preserves_comments_and_trailing_comma() {
+        let temp = TestDir::new("opencode_config_set_model_comments");
+        let path = temp.path.join("opencode.jsonc");
+        fs::write(
+            &path,
+            r#"{
+  // keep this comment
+  "theme": "dark",
+  "provider": {
+    "nested": { "model": "keep/nested" }
+  },
+}
+"#,
+        )
+        .unwrap();
+
+        set_project_model_selection(&temp.path, "openai/gpt-5").unwrap();
+
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("// keep this comment"));
+        assert!(written.contains("\"keep/nested\""));
+        assert!(written.contains("\"theme\": \"dark\""));
+        let parsed: Config = parse_jsonc(&written).unwrap();
+        assert_eq!(parsed.model.as_deref(), Some("openai/gpt-5"));
+        assert_eq!(parsed.theme.as_deref(), Some("dark"));
+    }
+
+    #[test]
+    fn reset_project_model_selection_clears_only_tracked_jsonc_model() {
         let _guard = ENV_LOCK.lock().unwrap();
         std::env::remove_var("OPENCODE_CONFIG_CONTENT");
         let temp = TestDir::new("opencode_config_reset_selection");
-        update_config(
-            &temp.path,
-            &Config {
-                model: Some("openai/gpt-5".to_string()),
-                permission: Some(PermissionConfig {
-                    rules: HashMap::from([(
-                        "bash".to_string(),
-                        PermissionRule::Object(HashMap::from([(
-                            "cargo test".to_string(),
-                            PermissionAction::Allow,
-                        )])),
-                    )]),
-                }),
-                ..Default::default()
-            },
+        let jsonc_path = temp.path.join("opencode.jsonc");
+        fs::write(
+            &jsonc_path,
+            r#"{
+  // keep this comment
+  "theme": "dark",
+  "model": "openai/gpt-5",
+  "instructions": ["keep.md"]
+}
+"#,
+        )
+        .unwrap();
+        let overlay_path = temp.path.join("opencode.json");
+        fs::write(
+            &overlay_path,
+            r#"{ "model": "overlay/keep", "theme": "system" }"#,
         )
         .unwrap();
 
         let reset_path = reset_project_model_selection(&temp.path)
             .unwrap()
-            .expect("local runtime config should exist");
-        assert_eq!(reset_path, temp.path.join("opencode.json"));
+            .expect("tracked jsonc config should be updated");
+        assert_eq!(reset_path, jsonc_path);
 
         let (config, source) = load_config_with_source(&temp.path).unwrap();
         assert_eq!(config.model.as_deref(), Some(DEFAULT_MODEL));
         assert_eq!(source.as_deref(), Some(MODEL_SOURCE_PRODUCT_DEFAULT));
+        assert!(config.instructions.iter().any(|item| item == "keep.md"));
 
-        let written = fs::read_to_string(temp.path.join("opencode.json")).unwrap();
+        let written = fs::read_to_string(&jsonc_path).unwrap();
+        assert!(written.contains("// keep this comment"));
+        assert!(!written.contains("\"model\""));
         let parsed: Config = parse_jsonc(&written).unwrap();
         assert!(parsed.model.is_none());
-        let rules = parsed.permission.unwrap().rules;
-        assert!(rules.contains_key("bash"));
+        assert_eq!(parsed.theme.as_deref(), Some("dark"));
+
+        let overlay = fs::read_to_string(&overlay_path).unwrap();
+        assert!(overlay.contains("\"model\": \"overlay/keep\""));
     }
 
     #[test]
-    fn reset_project_model_selection_without_local_config_is_a_noop() {
+    fn reset_project_model_selection_without_tracked_jsonc_is_a_noop() {
         let temp = TestDir::new("opencode_config_reset_noop");
         assert!(reset_project_model_selection(&temp.path).unwrap().is_none());
+
+        fs::write(
+            temp.path.join("opencode.json"),
+            r#"{ "model": "overlay/keep" }"#,
+        )
+        .unwrap();
+        assert!(reset_project_model_selection(&temp.path).unwrap().is_none());
+        let overlay = fs::read_to_string(temp.path.join("opencode.json")).unwrap();
+        assert!(overlay.contains("\"model\": \"overlay/keep\""));
+    }
+
+    #[test]
+    fn reset_project_model_selection_without_model_key_is_a_noop() {
+        let temp = TestDir::new("opencode_config_reset_no_model");
+        let path = temp.path.join("opencode.jsonc");
+        let original = "{ \"theme\": \"dark\" }\n";
+        fs::write(&path, original).unwrap();
+        assert!(reset_project_model_selection(&temp.path).unwrap().is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
 
     #[test]
@@ -2269,6 +2714,94 @@ mod tests {
         let input = format!(r#"{{"api_key": "{{file:{}}}"}}"#, secret_path.display());
         let result = resolve_file_references(&input, &temp.path).unwrap();
         assert!(result.contains("absolute-secret"));
+    }
+
+    #[test]
+    fn test_update_config_rejects_missing_workspace_directory() {
+        let temp = TestDir::new("opencode_update_missing");
+        let missing = temp.path.join("does-not-exist");
+        let patch = Config {
+            model: Some("nope".to_string()),
+            ..Default::default()
+        };
+        let err = update_config(&missing, &patch).unwrap_err().to_string();
+        assert!(err.contains("does not exist"), "unexpected error: {err}");
+        assert!(!temp.path.join("opencode.json").exists());
+    }
+
+    #[test]
+    fn test_update_config_rejects_invalid_existing_json_without_overwriting() {
+        let temp = TestDir::new("opencode_update_invalid");
+        let path = temp.path.join("opencode.json");
+        let original = r#"{ "model": "keep-me", "permission": { "bash": "allow" "#;
+        fs::write(&path, original).unwrap();
+        let patch = Config {
+            model: Some("new-model".to_string()),
+            ..Default::default()
+        };
+        let err = update_config(&temp.path, &patch).unwrap_err().to_string();
+        assert!(err.contains("parse"), "unexpected error: {err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let leftovers: Vec<_> = fs::read_dir(&temp.path)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "atomic write left temp files behind");
+    }
+
+    #[test]
+    fn test_update_config_serializes_concurrent_writers_without_lost_grants() {
+        let temp = TestDir::new("opencode_update_concurrent");
+        let path = temp.path.clone();
+        let handles: Vec<_> = (0..4)
+            .map(|index| {
+                let dir = path.clone();
+                std::thread::spawn(move || {
+                    let patch = Config {
+                        permission: Some(PermissionConfig {
+                            rules: HashMap::from([(
+                                "bash".to_string(),
+                                PermissionRule::Object(HashMap::from([(
+                                    format!("cargo test {index}"),
+                                    PermissionAction::Allow,
+                                )])),
+                            )]),
+                        }),
+                        ..Default::default()
+                    };
+                    update_config(&dir, &patch).unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let written = fs::read_to_string(temp.path.join("opencode.json")).unwrap();
+        let parsed: Config = parse_jsonc(&written).unwrap();
+        let rules = parsed.permission.unwrap().rules;
+        let PermissionRule::Object(patterns) = rules.get("bash").unwrap() else {
+            panic!("expected pattern map for bash");
+        };
+        for index in 0..4 {
+            assert_eq!(
+                patterns.get(&format!("cargo test {index}")),
+                Some(&PermissionAction::Allow),
+                "lost concurrent grant {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_update_config_surfaces_directory_as_opencode_json() {
+        let temp = TestDir::new("opencode_update_dir_conflict");
+        fs::create_dir_all(temp.path.join("opencode.json")).unwrap();
+        let patch = Config {
+            model: Some("new-model".to_string()),
+            ..Default::default()
+        };
+        let err = update_config(&temp.path, &patch).unwrap_err().to_string();
+        assert!(err.contains("opencode.json"), "unexpected error: {err}");
     }
 
     #[test]

@@ -22,6 +22,8 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=SCOPEMUX_CORE_DIR");
     println!("cargo:rerun-if-env-changed=SCOPEMUX_SKIP_NATIVE_BUILD");
+    println!("cargo:rerun-if-env-changed=SCOPEMUX_PREBUILT_DIR");
+    println!("cargo:rerun-if-env-changed=SCOPEMUX_PREBUILT_ROOT");
 
     if env::var_os("CARGO_FEATURE_NATIVE").is_none() {
         return;
@@ -29,10 +31,30 @@ fn main() {
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
-    // Dev aid: compile the Rust FFI surface without building the C library
-    // (`cargo check` does not link, so unresolved symbols are not an issue).
+    // Dev aid: compile the Rust FFI surface without building the C library.
+    // `cargo check` does not link, so a query stub is enough there. `cargo test`
+    // does link, so prefer an already-cached prebuilt bundle when one exists and
+    // only fall back to the stub (with an actionable warning) when it does not.
+    // This is `INFRA-019`: the old stub-only path linked with no `libparser_core`
+    // and produced hundreds of opaque `project_context_*` linker errors.
     if env::var_os("SCOPEMUX_SKIP_NATIVE_BUILD").is_some() {
-        println!("cargo:warning=SCOPEMUX_SKIP_NATIVE_BUILD set; skipping scopemux-core build");
+        if let Some(prebuilt) = cached_prebuilt_bundle() {
+            println!(
+                "cargo:warning=SCOPEMUX_SKIP_NATIVE_BUILD set; linking cached prebuilt bundle {}",
+                prebuilt.display()
+            );
+            embed_queries(&prebuilt.join("queries"), &out_dir);
+            link_prebuilt(&prebuilt);
+            return;
+        }
+        println!(
+            "cargo:warning=SCOPEMUX_SKIP_NATIVE_BUILD set with no cached prebuilt bundle; \
+             writing the query stub (fine for `cargo check`, but `cargo test` will fail to link)"
+        );
+        println!(
+            "cargo:warning=Run scripts/ensure-native-artifacts.sh and set \
+             SCOPEMUX_PREBUILT_DIR to the printed bundle, then retry the linking command."
+        );
         write_queries_stub(&out_dir);
         return;
     }
@@ -44,8 +66,9 @@ fn main() {
     // `scripts/ensure-native-artifacts.sh` (wired into `ort-build`); build.rs
     // only consumes the resolved `SCOPEMUX_PREBUILT_DIR`.
     println!("cargo:rerun-if-env-changed=SCOPEMUX_PREBUILT_DIR");
+    println!("cargo:rerun-if-env-changed=SCOPEMUX_PREBUILT_ROOT");
     if env::var_os("SCOPEMUX_CORE_DIR").is_none() {
-        if let Some(prebuilt) = prebuilt_bundle() {
+        if let Some(prebuilt) = cached_prebuilt_bundle() {
             embed_queries(&prebuilt.join("queries"), &out_dir);
             link_prebuilt(&prebuilt);
             return;
@@ -183,18 +206,85 @@ const GRAMMAR_LIBS: &[&str] = &[
     "tree-sitter-rust",
 ];
 
-/// Resolve a prebuilt native bundle from `SCOPEMUX_PREBUILT_DIR`.
+/// A bundle is complete when it has `lib/libparser_core.a` and a `queries/`
+/// directory, which is what [`link_prebuilt`] and [`embed_queries`] require.
+fn is_complete_bundle(dir: &Path) -> bool {
+    dir.join("lib").join("libparser_core.a").is_file() && dir.join("queries").is_dir()
+}
+
+/// Resolve a prebuilt native bundle from an explicit `SCOPEMUX_PREBUILT_DIR`.
 ///
-/// Returns `None` unless the path looks like a complete bundle
-/// (`lib/libparser_core.a` plus a `queries/` directory), so a stray or partial
-/// directory falls back to the source build instead of failing the link.
+/// Returns `None` unless the path looks like a complete bundle, so a stray or
+/// partial directory falls back to the next resolution step instead of failing
+/// the link.
 fn prebuilt_bundle() -> Option<PathBuf> {
     let dir = PathBuf::from(env::var_os("SCOPEMUX_PREBUILT_DIR")?);
-    if dir.join("lib").join("libparser_core.a").is_file() && dir.join("queries").is_dir() {
-        Some(dir)
-    } else {
-        None
+    is_complete_bundle(&dir).then_some(dir)
+}
+
+/// Resolve a prebuilt bundle from `SCOPEMUX_PREBUILT_DIR`, else from the
+/// `scripts/ensure-native-artifacts.sh` cache for the pinned revision.
+///
+/// The cache path is `<root>/<os>-<arch>-<pin12>`, matching
+/// `scripts/ensure-native-artifacts.sh`. `SCOPEMUX_PREBUILT_ROOT` overrides the
+/// default `~/.cache/opencode-modded-rust/native` root. This lets the documented
+/// `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test` command link when the pinned bundle
+/// is already cached, instead of failing with `project_context_*` link errors
+/// (`INFRA-019`).
+fn cached_prebuilt_bundle() -> Option<PathBuf> {
+    if let Some(explicit) = prebuilt_bundle() {
+        return Some(explicit);
     }
+    let root = env::var_os("SCOPEMUX_PREBUILT_ROOT")
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join(".cache/opencode-modded-rust/native"))
+        })?;
+    let dir = root.join(format!(
+        "{}-{}-{}",
+        target_os_tag()?,
+        target_arch_tag()?,
+        pinned_rev_short()?
+    ));
+    is_complete_bundle(&dir).then_some(dir)
+}
+
+/// Target OS tag used by `ensure-native-artifacts.sh` (`linux`/`macos`).
+fn target_os_tag() -> Option<&'static str> {
+    match env::var("CARGO_CFG_TARGET_OS").ok()?.as_str() {
+        "linux" => Some("linux"),
+        "macos" => Some("macos"),
+        _ => None,
+    }
+}
+
+/// Target arch tag used by `ensure-native-artifacts.sh` (`x86_64`/`aarch64`).
+fn target_arch_tag() -> Option<&'static str> {
+    match env::var("CARGO_CFG_TARGET_ARCH").ok()?.as_str() {
+        "x86_64" => Some("x86_64"),
+        "aarch64" => Some("aarch64"),
+        _ => None,
+    }
+}
+
+/// First 12 hex chars of the pinned scopemux-core revision.
+///
+/// Read from `scripts/fetch-scopemux-core.sh` so the build script and the ensure
+/// script agree on the cache key without a second source of truth.
+fn pinned_rev_short() -> Option<String> {
+    let manifest_dir = env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from)?;
+    let workspace_root = manifest_dir.parent()?.parent()?;
+    let script = workspace_root.join("scripts/fetch-scopemux-core.sh");
+    let contents = std::fs::read_to_string(script).ok()?;
+    for line in contents.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("PINNED_REV=\"") {
+            let rev = rest.split('"').next()?;
+            return Some(rev.chars().take(12).collect());
+        }
+    }
+    None
 }
 
 /// Stage the query set into `OUT_DIR` and generate a module that embeds it in

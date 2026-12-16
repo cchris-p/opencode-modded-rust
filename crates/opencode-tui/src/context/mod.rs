@@ -11,6 +11,6 @@ pub use keybind::{Keybind, KeybindRegistry};
 
 pub use opencode_util::update::short_rev;
 pub use session_context::{
-    DiffEntry, Message, MessagePart, MessageRole, RevertInfo, Session, SessionContext,
-    SessionStatus, TodoItem, TodoStatus, TokenUsage,
+    DiffEntry, Message, MessagePart, MessageRole, Session, SessionContext, SessionStatus, TodoItem,
+    TodoStatus, TokenUsage,
 };

@@ -814,13 +814,10 @@ pub fn variants(model: &models::ModelInfo) -> HashMap<String, HashMap<String, se
     // DeepSeek's OpenAI-compatible endpoint advertises effort `low`/`high`/`max`
     // (default `high`) on both current models. Only the direct provider path gets
     // this control; DeepSeek models routed through other providers keep their
-    // provider's own variant policy.
+    // provider's own variant policy. Names come from the canonical catalog.
     if id.contains("deepseek") {
         if npm == "@ai-sdk/openai-compatible" {
-            return ["low", "high", "max"]
-                .iter()
-                .map(|e| (e.to_string(), hashmap! {"reasoningEffort" => json!(*e)}))
-                .collect();
+            return crate::deepseek::effort_variants();
         }
         return HashMap::new();
     }

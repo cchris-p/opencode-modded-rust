@@ -36,10 +36,11 @@ use crate::worktree::{self, WorktreeInfo as WorktreeInfoStruct};
 use crate::{ApiError, Result, ServerState};
 use opencode_agent::{AgentMode, AgentRegistry};
 use opencode_config::{
-    load_config, load_config_with_source, reset_project_model_selection, update_config,
-    Config as AppConfig, McpServerConfig as LoadedMcpServerConfig,
-    PermissionAction as ConfigPermissionAction, PermissionConfig as ConfigPermissionConfig,
-    PermissionRule as ConfigPermissionRule, MODEL_SOURCE_PROJECT_CONFIG,
+    load_config, load_config_with_source, reset_project_model_selection,
+    set_project_model_selection, update_config, Config as AppConfig,
+    McpServerConfig as LoadedMcpServerConfig, PermissionAction as ConfigPermissionAction,
+    PermissionConfig as ConfigPermissionConfig, PermissionRule as ConfigPermissionRule,
+    MODEL_SOURCE_PROJECT_CONFIG,
 };
 use opencode_plugin::subprocess::{PluginAuthBridge, PluginLoader, PluginSubprocessError};
 use opencode_provider::{
@@ -117,16 +118,14 @@ fn session_routes() -> Router<Arc<ServerState>> {
         .route("/{id}/share", post(share_session).delete(unshare_session))
         .route("/{id}/archive", post(archive_session))
         .route("/{id}/title", patch(set_session_title))
-        .route("/{id}/permission", patch(set_session_permission))
+        .route(
+            "/{id}/permission",
+            get(list_session_permissions).patch(set_session_permission),
+        )
         .route(
             "/{id}/summary",
             get(get_session_summary).patch(set_session_summary),
         )
-        .route(
-            "/{id}/revert",
-            post(session_revert).delete(clear_session_revert),
-        )
-        .route("/{id}/unrevert", post(session_unrevert))
         .route("/{id}/compaction", post(start_compaction))
         .route("/{id}/summarize", post(summarize_session))
         .route("/{id}/init", post(init_session))
@@ -182,7 +181,6 @@ pub struct SessionInfo {
     pub time: SessionTimeInfo,
     pub summary: Option<SessionSummaryInfo>,
     pub share: Option<SessionShareInfo>,
-    pub revert: Option<SessionRevertInfo>,
     pub permission: Option<PermissionRulesetInfo>,
     pub task: Option<opencode_types::SessionTask>,
 }
@@ -205,14 +203,6 @@ pub struct SessionSummaryInfo {
 #[derive(Debug, Serialize)]
 pub struct SessionShareInfo {
     pub url: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SessionRevertInfo {
-    pub message_id: String,
-    pub part_id: Option<String>,
-    pub snapshot: Option<String>,
-    pub diff: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -247,12 +237,6 @@ fn session_to_info(session: &opencode_session::Session) -> SessionInfo {
             .share
             .as_ref()
             .map(|s| SessionShareInfo { url: s.url.clone() }),
-        revert: session.revert.as_ref().map(|r| SessionRevertInfo {
-            message_id: r.message_id.clone(),
-            part_id: r.part_id.clone(),
-            snapshot: r.snapshot.clone(),
-            diff: r.diff.clone(),
-        }),
         permission: session.permission.as_ref().map(|p| PermissionRulesetInfo {
             allow: p.allow.clone(),
             deny: p.deny.clone(),
@@ -446,6 +430,9 @@ struct SessionQueue {
     /// Cancels the currently running turn. `abort` triggers this so a run parked
     /// on a non-cancellable await is dropped and finalized instead of wedging.
     run_cancel: Option<opencode_tool::CancellationToken>,
+    /// BUG-057: set by abort before cancelling the active run so the drain loop
+    /// cannot pop and start another queued prompt while the abort grace elapses.
+    stopping: bool,
 }
 
 static SESSION_QUEUES: Lazy<Mutex<HashMap<String, SessionQueue>>> =
@@ -897,51 +884,6 @@ async fn set_session_summary(
                 diffs: None,
             },
         )
-        .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
-    let info = session_to_info(&updated);
-    drop(sessions);
-    persist_sessions_if_enabled(&state).await;
-    Ok(Json(info))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct RevertRequest {
-    pub message_id: String,
-    pub part_id: Option<String>,
-    pub snapshot: Option<String>,
-    pub diff: Option<String>,
-}
-
-async fn session_revert(
-    State(state): State<Arc<ServerState>>,
-    Path(id): Path<String>,
-    Json(req): Json<RevertRequest>,
-) -> Result<Json<SessionInfo>> {
-    let mut sessions = state.sessions.lock().await;
-    let updated = sessions
-        .set_revert(
-            &id,
-            opencode_session::SessionRevert {
-                message_id: req.message_id,
-                part_id: req.part_id,
-                snapshot: req.snapshot,
-                diff: req.diff,
-            },
-        )
-        .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
-    let info = session_to_info(&updated);
-    drop(sessions);
-    persist_sessions_if_enabled(&state).await;
-    Ok(Json(info))
-}
-
-async fn clear_session_revert(
-    State(state): State<Arc<ServerState>>,
-    Path(id): Path<String>,
-) -> Result<Json<SessionInfo>> {
-    let mut sessions = state.sessions.lock().await;
-    let updated = sessions
-        .clear_revert(&id)
         .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
     let info = session_to_info(&updated);
     drop(sessions);
@@ -1443,6 +1385,7 @@ mod provider_resolution_tests {
 mod session_queue_tests {
     use super::*;
     use opencode_provider::{ChatRequest, ChatResponse, ModelInfo, ProviderError, StreamResult};
+    use std::sync::atomic::AtomicUsize;
 
     /// Provider that is never expected to stream in these queue tests.
     struct NullProvider;
@@ -1544,6 +1487,117 @@ mod session_queue_tests {
             Err(ProviderError::InvalidRequest(
                 "stream disabled in test".to_string(),
             ))
+        }
+    }
+
+    /// First model step blocks on a gate and then emits a `read` tool call; the
+    /// next step returns final text. Requests are captured so the regression
+    /// test can prove a steered queued prompt reaches the model exactly once.
+    struct SteerRegressionProvider {
+        model: ModelInfo,
+        file_path: String,
+        calls: AtomicUsize,
+        first_call_gate: Arc<tokio::sync::Semaphore>,
+        requests: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+    }
+
+    impl SteerRegressionProvider {
+        fn new(
+            file_path: String,
+            first_call_gate: Arc<tokio::sync::Semaphore>,
+            requests: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+        ) -> Self {
+            Self {
+                model: ModelInfo {
+                    id: "steer-model".to_string(),
+                    name: "Steer Model".to_string(),
+                    provider: "test".to_string(),
+                    context_window: 8192,
+                    max_output_tokens: 1024,
+                    supports_vision: false,
+                    supports_tools: true,
+                    cost_per_million_input: 0.0,
+                    cost_per_million_output: 0.0,
+                },
+                file_path,
+                calls: AtomicUsize::new(0),
+                first_call_gate,
+                requests,
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl opencode_provider::Provider for SteerRegressionProvider {
+        fn id(&self) -> &str {
+            "test"
+        }
+
+        fn name(&self) -> &str {
+            "Test"
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![self.model.clone()]
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            (self.model.id == id).then_some(&self.model)
+        }
+
+        async fn chat(
+            &self,
+            _request: ChatRequest,
+        ) -> std::result::Result<ChatResponse, ProviderError> {
+            Err(ProviderError::InvalidRequest("unused".to_string()))
+        }
+
+        async fn chat_stream(
+            &self,
+            request: ChatRequest,
+        ) -> std::result::Result<StreamResult, ProviderError> {
+            if request.system.as_deref() == Some(opencode_core::SESSION_TITLE_PROMPT) {
+                return Ok(Box::pin(futures::stream::empty()));
+            }
+            let texts: Vec<String> = request
+                .messages
+                .iter()
+                .map(|message| match &message.content {
+                    opencode_provider::Content::Text(text) => text.clone(),
+                    _ => String::new(),
+                })
+                .collect();
+            self.requests.lock().unwrap().push(texts);
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                let permit = self
+                    .first_call_gate
+                    .acquire()
+                    .await
+                    .expect("gate is never closed");
+                permit.forget();
+                let events = vec![
+                    Ok(opencode_provider::StreamEvent::ToolCallStart {
+                        id: "call_read".to_string(),
+                        name: "read".to_string(),
+                    }),
+                    Ok(opencode_provider::StreamEvent::ToolCallEnd {
+                        id: "call_read".to_string(),
+                        name: "read".to_string(),
+                        input: serde_json::json!({ "file_path": self.file_path }),
+                    }),
+                    Ok(opencode_provider::StreamEvent::Finish),
+                ];
+                Ok(Box::pin(futures::stream::iter(events)))
+            } else {
+                let events = vec![
+                    Ok(opencode_provider::StreamEvent::TextDelta(
+                        "done".to_string(),
+                    )),
+                    Ok(opencode_provider::StreamEvent::Finish),
+                ];
+                Ok(Box::pin(futures::stream::iter(events)))
+            }
         }
     }
 
@@ -1777,7 +1831,7 @@ mod session_queue_tests {
     }
 
     #[tokio::test]
-    async fn abort_cancels_active_run_without_clearing_queued_prompts() {
+    async fn abort_cancels_active_run_and_clears_queued_prompts() {
         let (state, session_id) = test_state_with_session().await;
         pin_active(&session_id).await;
 
@@ -1815,23 +1869,26 @@ mod session_queue_tests {
             .await
             .unwrap();
         assert_eq!(aborted.0["aborted"], true);
+        assert!(
+            aborted.0["cleared_queued"].as_u64().unwrap_or(0) >= 1,
+            "abort must report the cleared queued prompt"
+        );
+        let _ = active;
 
         let sessions = state.sessions.lock().await;
         let ids = user_message_ids(sessions.get(&session_id).unwrap());
-        assert!(ids.contains(&active.message_id));
         assert!(
-            ids.contains(&waiting.message_id),
-            "abort must leave queued prompts visible"
+            !ids.contains(&waiting.message_id),
+            "queued prompt must be removed so stop is complete"
         );
         drop(sessions);
-        assert_eq!(
+        assert!(
             SESSION_QUEUES
                 .lock()
                 .await
                 .get(&session_id)
-                .map(|queue| queue.pending.len()),
-            Some(2),
-            "abort must not clear the queue"
+                .is_none_or(|queue| queue.pending.is_empty()),
+            "abort must clear the queue"
         );
     }
 
@@ -1864,6 +1921,16 @@ mod session_queue_tests {
         .await
         .expect("compatible prompt should steer");
         assert_eq!(steer.message_id, accepted.message_id);
+        assert_eq!(steer.materialized.id, accepted.message_id);
+        assert_eq!(
+            steer.materialized.get_text(),
+            "waiting",
+            "steering must carry the canonical materialized prompt text"
+        );
+        assert!(
+            !steer.materialized.metadata.contains_key("queued_pending"),
+            "the canonical steer message must not advertise queued"
+        );
         assert_eq!(
             SESSION_QUEUES
                 .lock()
@@ -1884,6 +1951,149 @@ mod session_queue_tests {
             message.metadata.get("queued_pending").is_none(),
             "steered prompt must stop advertising queued"
         );
+        assert_eq!(
+            steer.materialized.parts[0].id, message.parts[0].id,
+            "steering must preserve the accept-time materialized part id"
+        );
+    }
+
+    #[tokio::test]
+    async fn steered_queued_prompt_is_materialized_once_and_sent_once() {
+        let dir = std::env::temp_dir().join(format!("bug113-steer-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp workspace");
+        let file = dir.join("note.txt");
+        std::fs::write(&file, "steer fixture").expect("fixture file");
+
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let requests = Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
+        let provider = Arc::new(SteerRegressionProvider::new(
+            file.to_string_lossy().into_owned(),
+            gate.clone(),
+            requests.clone(),
+        ));
+        let state = Arc::new(ServerState::new());
+        state
+            .providers
+            .write()
+            .unwrap()
+            .register_arc(provider.clone());
+        let directory = dir.to_string_lossy().into_owned();
+        let session_id = state.sessions.lock().await.create("default", &directory).id;
+
+        let request = |message: &str| SessionPromptRequest {
+            message: Some(message.to_string()),
+            model: Some("test/steer-model".to_string()),
+            variant: None,
+            agent: Some("build".to_string()),
+            command: None,
+            arguments: None,
+            parts: None,
+        };
+
+        let first = session_prompt(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(request("first prompt")),
+        )
+        .await
+        .expect("first prompt accepted");
+        assert_eq!(first.0["status"], "started");
+
+        let mut first_call_started = false;
+        for _ in 0..500 {
+            if provider.calls.load(Ordering::SeqCst) >= 1 {
+                first_call_started = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(first_call_started, "first model step should start");
+
+        let queued = session_prompt(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(request("queued prompt")),
+        )
+        .await
+        .expect("queued prompt accepted");
+        assert_eq!(queued.0["status"], "queued");
+        let queued_message_id = queued.0["message_id"].as_str().unwrap().to_string();
+
+        gate.add_permits(1);
+        let mut drained = false;
+        for _ in 0..1000 {
+            let status_idle = SESSION_RUN_STATUS.read().await.get(&session_id).is_none();
+            let queue_empty = SESSION_QUEUES
+                .lock()
+                .await
+                .get(&session_id)
+                .map(|queue| queue.pending.is_empty() && !queue.active)
+                .unwrap_or(true);
+            if status_idle && queue_empty {
+                drained = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(drained, "steered turn should drain to idle");
+
+        {
+            let sessions = state.sessions.lock().await;
+            let session = sessions.get(&session_id).unwrap();
+            let queued_messages: Vec<_> = session
+                .messages
+                .iter()
+                .filter(|message| message.id == queued_message_id)
+                .collect();
+            assert_eq!(
+                queued_messages.len(),
+                1,
+                "the steered prompt must remain one user message"
+            );
+            let message = queued_messages[0];
+            assert_eq!(
+                message.role,
+                opencode_session::MessageRole::User,
+                "steered message must stay a user message"
+            );
+            assert_eq!(
+                message.get_text(),
+                "queued prompt",
+                "the steered prompt text must appear exactly once"
+            );
+            let text_parts = message
+                .parts
+                .iter()
+                .filter(|part| matches!(part.part_type, opencode_session::PartType::Text { .. }))
+                .count();
+            assert_eq!(
+                text_parts, 1,
+                "steering must not duplicate the accept-time text part"
+            );
+            assert!(
+                !message.metadata.contains_key("queued_pending"),
+                "steered message must not keep the queued marker"
+            );
+            assert_eq!(
+                user_message_ids(session).len(),
+                2,
+                "only the active and queued prompt user messages may exist"
+            );
+        }
+
+        let requests = requests.lock().unwrap();
+        assert!(requests.len() >= 2, "expected a steered provider request");
+        let queued_occurrences: usize = requests[1]
+            .iter()
+            .map(|text| text.matches("queued prompt").count())
+            .sum();
+        assert_eq!(
+            queued_occurrences, 1,
+            "the steered prompt must reach the model exactly once: {:?}",
+            requests[1]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2000,12 +2210,8 @@ mod session_queue_tests {
             session
                 .messages
                 .iter()
-                .find(|message| message.id == second.message_id)
-                .unwrap()
-                .metadata
-                .get("queued_pending")
-                .is_some(),
-            "waiting prompt must stay queued"
+                .all(|message| message.id != second.message_id),
+            "waiting prompt must be removed by complete stop (BUG-057)"
         );
     }
 
@@ -3460,28 +3666,79 @@ const STREAM_PERSIST_INTERVAL: Duration = Duration::from_millis(1000);
 
 async fn drain_session_queue(state: Arc<ServerState>, session_id: String) {
     loop {
-        let next = {
+        let (mut next, mut run_cancel, stray) = {
             let mut queues = SESSION_QUEUES.lock().await;
-            let popped = match queues.get_mut(&session_id) {
-                Some(queue) => match queue.pending.pop_front() {
-                    Some(pending) => Some(pending),
+            let Some(queue) = queues.get_mut(&session_id) else {
+                return;
+            };
+            if queue.stopping {
+                // BUG-057: abort asked for a complete stop. Discard anything
+                // that arrived during the abort grace and end the drain instead
+                // of starting another turn.
+                let stray: Vec<String> = queue
+                    .pending
+                    .drain(..)
+                    .map(|pending| pending.message_id)
+                    .collect();
+                queue.active = false;
+                queue.stopping = false;
+                queue.run_cancel = None;
+                (None, None, stray)
+            } else {
+                match queue.pending.pop_front() {
+                    Some(pending) => {
+                        // Register the run token in the same lock as the pop so
+                        // abort either sees the token or prevents the pop.
+                        let token = opencode_tool::CancellationToken::new();
+                        queue.run_cancel = Some(token.clone());
+                        clear_queued_pending_marker_locked(
+                            &state,
+                            &session_id,
+                            &pending.message_id,
+                        )
+                        .await;
+                        (Some(pending), Some(token), Vec::new())
+                    }
                     None => {
                         queue.active = false;
-                        None
+                        queue.run_cancel = None;
+                        (None, None, Vec::new())
                     }
-                },
-                None => None,
-            };
-            if let Some(pending) = &popped {
-                clear_queued_pending_marker_locked(&state, &session_id, &pending.message_id).await;
+                }
             }
-            popped
         };
 
-        let Some(pending) = next else {
+        if !stray.is_empty() {
+            {
+                let mut sessions = state.sessions.lock().await;
+                if let Some(session) = sessions.get_mut(&session_id) {
+                    for message_id in &stray {
+                        session.remove_message(message_id);
+                    }
+                    session.touch();
+                }
+            }
+            state.broadcast(
+                &serde_json::json!({
+                    "type": "session.updated",
+                    "sessionID": session_id,
+                    "source": "prompt.abort_cleared_queue",
+                })
+                .to_string(),
+            );
+        }
+
+        let Some(pending) = next.take() else {
+            if !stray.is_empty() {
+                let persist_state = state.clone();
+                tokio::spawn(async move {
+                    persist_sessions_if_enabled(&persist_state).await;
+                });
+            }
             set_session_run_status(&state, &session_id, SessionRunStatus::Idle).await;
             return;
         };
+        let run_cancel = run_cancel.take().expect("popped prompt has run token");
 
         // Ownership left the waiting queue at the pop: the marker is cleared
         // above, so `queued_pending` now means exactly "waiting in queue".
@@ -3498,13 +3755,6 @@ async fn drain_session_queue(state: Arc<ServerState>, session_id: String) {
         // A run-scoped cancel token that abort can trigger. Selecting the run
         // future against it lets abort drop a run parked on an await that does
         // not observe the prompt token, instead of leaving it wedged (BUG-043).
-        let run_cancel = opencode_tool::CancellationToken::new();
-        {
-            let mut queues = SESSION_QUEUES.lock().await;
-            if let Some(queue) = queues.get_mut(&session_id) {
-                queue.run_cancel = Some(run_cancel.clone());
-            }
-        }
 
         use futures::FutureExt as _;
         let run = std::panic::AssertUnwindSafe(run_prompt_turn(
@@ -3684,16 +3934,29 @@ async fn take_queued_prompt_for_steering(
         parts.push(explicit);
     }
 
-    let (message_id, depth) = {
+    let (message_id, depth, materialized) = {
         let mut queues = SESSION_QUEUES.lock().await;
         let queue = queues.get_mut(&session_id)?;
         if queue.pending.front().map(|front| &front.message_id) != Some(&candidate.message_id) {
             return None;
         }
+        // BUG-113: hand the runner the canonical accept-time materialized user
+        // message (exact id and part ids) while clearing its queued marker, so
+        // steering reuses it instead of materializing a duplicate text part.
+        let materialized = {
+            let mut sessions = state.sessions.lock().await;
+            let session = sessions.get_mut(&session_id)?;
+            let message = session.get_message_mut(&candidate.message_id)?;
+            let was_marked = message.metadata.remove("queued_pending").is_some();
+            let materialized = message.clone();
+            if was_marked {
+                session.touch();
+            }
+            materialized
+        };
         let popped = queue.pending.pop_front()?;
         let depth = queue.pending.len();
-        clear_queued_pending_marker_locked(&state, &session_id, &popped.message_id).await;
-        (popped.message_id, depth)
+        (popped.message_id, depth, materialized)
     };
 
     let status = if depth == 0 {
@@ -3714,6 +3977,7 @@ async fn take_queued_prompt_for_steering(
 
     Some(opencode_session::SteerInput {
         message_id,
+        materialized,
         parts,
         model: Some(opencode_session::prompt::ModelRef {
             provider_id: candidate.provider_id,
@@ -4142,17 +4406,27 @@ async fn prompt_child_subagent(
     // child's tool set (default `todowrite`/`task` denies unless the subagent
     // already permits them).
     let mut resolved = resolved;
-    if let Some(rules) = child.metadata.get("subagent_permission").and_then(|value| {
-        serde_json::from_value::<opencode_permission::PermissionRuleset>(value.clone()).ok()
-    }) {
+    let derived_rules: opencode_permission::PermissionRuleset = child
+        .metadata
+        .get("subagent_permission")
+        .and_then(|value| {
+            serde_json::from_value::<opencode_permission::PermissionRuleset>(value.clone()).ok()
+        })
+        .unwrap_or_default();
+    if !derived_rules.is_empty() {
         let tool_names: Vec<String> = resolved
             .tools
             .iter()
             .map(|tool| tool.name.clone())
             .collect();
-        let disabled = opencode_permission::disabled(&tool_names, &rules);
+        let disabled = opencode_permission::disabled(&tool_names, &derived_rules);
         resolved.tools.retain(|tool| !disabled.contains(&tool.name));
     }
+    // BUG-111: child tool permission asks must evaluate the subagent's agent
+    // rules plus its derived session ruleset, matching vanilla's
+    // `Permission.merge(agent.permission, session.permission)`.
+    let child_agent_rules =
+        crate::agentic::merged_ruleset(&resolved.agent.permission, &derived_rules);
 
     child
         .metadata
@@ -4171,6 +4445,13 @@ async fn prompt_child_subagent(
         opencode_session::SessionStateManager::new(),
     )))
     .with_lsp_registry(state.lsp_registry.clone())
+    // BUG-111: subagent permission asks must park and surface exactly like the
+    // main prompt instead of auto-approving through a missing callback.
+    .with_ask_callback(permission_callback_for(
+        state.clone(),
+        child_id.clone(),
+        child_agent_rules,
+    ))
     // BUG-056: subagent runs must park on a `question` exactly like the main
     // prompt, so the ask becomes a real blocking tool result instead of a
     // no-callback error that lets the turn continue.
@@ -4891,14 +5172,16 @@ async fn run_prompt_turn(
         let mut last_structural = (usize::MAX, usize::MAX);
         let mut last_persist = tokio::time::Instant::now() - STREAM_PERSIST_INTERVAL;
         while let Some(update) = update_rx.recv().await {
+            if update_cancel.is_cancelled() {
+                // The turn was hard-cancelled (BUG-057): drop the pre-interrupt
+                // backlog (both deltas and stale snapshots) so a cancelled run
+                // cannot append "thinking" or resurrect non-terminal state
+                // after the abort finalizes.
+                break;
+            }
             let snapshot = match update {
                 opencode_session::SessionUpdate::Snapshot(snapshot) => *snapshot,
                 opencode_session::SessionUpdate::Delta(delta) => {
-                    if update_cancel.is_cancelled() {
-                        // The turn was aborted; drop the pre-interrupt backlog
-                        // instead of appending it to a halted session.
-                        continue;
-                    }
                     // Token-rate append: forward it to the TUI without touching
                     // the full-session state or triggering a refetch. The TUI
                     // appends it in place, matching vanilla's `message.part.delta`.
@@ -4951,109 +5234,8 @@ async fn run_prompt_turn(
         let _ = update_tx.send(update);
     });
 
-    let permission_state = task_state.clone();
-    let permission_session_id = session_id.clone();
-    let permission_rules = agent_rules.clone();
-    let permission_callback: opencode_tool::AskCallback = Arc::new(move |request| {
-        let state = permission_state.clone();
-        let session_id = permission_session_id.clone();
-        let rules = permission_rules.clone();
-        Box::pin(async move {
-            // Evaluate the request against the resolved agent ruleset plus the
-            // session-level permission overlay so `Allow` tool calls run silently
-            // instead of prompting on every invocation (BUG-004 parity). Only
-            // `Ask` reaches the TUI.
-            use opencode_agent::PermissionDecision as AskDecision;
-            let session_rules = {
-                let sessions = state.sessions.lock().await;
-                sessions
-                    .get(&session_id)
-                    .and_then(|session| session.permission.clone())
-                    .map(|p| crate::agentic::ruleset_from_session(&p))
-                    .unwrap_or_default()
-            };
-            let permanent_rules = {
-                let permanent = PERMANENT_RULES.read().await;
-                permanent.get(&session_id).cloned().unwrap_or_default()
-            };
-            let merged = crate::agentic::merged_ruleset(
-                &crate::agentic::merged_ruleset(&rules, &session_rules),
-                &permanent_rules,
-            );
-            match crate::agentic::classify_permission(
-                &merged,
-                &request.permission,
-                &request.patterns,
-            ) {
-                AskDecision::Allow => return Ok(()),
-                AskDecision::Deny => {
-                    return Err(opencode_tool::ToolError::PermissionDenied(format!(
-                        "Tool '{}' is denied by agent permission rules",
-                        request
-                            .metadata
-                            .get("tool")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or(&request.permission)
-                    )));
-                }
-                AskDecision::Ask => {}
-            }
-
-            let request_id = format!("perm_{}", Uuid::new_v4().simple());
-            let tool_name = request
-                .metadata
-                .get("tool")
-                .and_then(|value| value.as_str())
-                .unwrap_or(&request.permission)
-                .to_string();
-            let message = if request.patterns.is_empty() {
-                request.permission.clone()
-            } else {
-                format!("{}: {}", request.permission, request.patterns.join(", "))
-            };
-            let info = PermissionRequestInfo {
-                id: request_id.clone(),
-                session_id: session_id.clone(),
-                permission: request.permission.clone(),
-                patterns: request.patterns.clone(),
-                tool: tool_name,
-                input: serde_json::json!(request.metadata),
-                message,
-            };
-            let (tx, rx) = oneshot::channel();
-            PERMISSION_REQUESTS
-                .write()
-                .await
-                .insert(request_id.clone(), info);
-            PERMISSION_WAITERS
-                .write()
-                .await
-                .insert(request_id.clone(), tx);
-            state.broadcast(
-                &serde_json::json!({
-                    "type": "session.updated",
-                    "sessionID": session_id,
-                    "source": "permission.request",
-                })
-                .to_string(),
-            );
-
-            match rx.await {
-                Ok(reply) if reply.reply == "reject" => {
-                    Err(opencode_tool::ToolError::PermissionDenied(
-                        reply
-                            .message
-                            .unwrap_or_else(|| "Permission request rejected".to_string()),
-                    ))
-                }
-                Ok(_) => Ok(()),
-                Err(_) => Err(opencode_tool::ToolError::ExecutionError(
-                    "Permission request dropped before reply".to_string(),
-                )),
-            }
-        })
-    });
-
+    let permission_callback =
+        permission_callback_for(task_state.clone(), session_id.clone(), agent_rules.clone());
     // BUG-056: one factory for the question callback, so every runner that can
     // execute the `question` tool (main prompt and `task` subagents) blocks on
     // the ask instead of erroring and continuing the turn.
@@ -5553,16 +5735,54 @@ async fn abort_active_session_prompt(
     }
 
     let prompt_runner = ACTIVE_PROMPTS.read().await.get(&id).cloned();
-    // Capture the run token before any await so a later turn cannot be cancelled
-    // by mistake once this run finishes during the grace period below.
-    let run_cancel = {
-        let queues = SESSION_QUEUES.lock().await;
-        queues
-            .get(&id)
-            .and_then(|queue| queue.run_cancel.as_ref())
-            .cloned()
+    // BUG-057: stop means stop completely. Under one queue lock, mark the
+    // drain as stopping (so it cannot pop another prompt while the abort grace
+    // elapses), capture the active run token, and drain every waiting queued
+    // prompt. Doing this before cancelling the active run closes the race where
+    // cooperative cancellation finishes the run and the drain immediately
+    // starts the queued follow-up ("interrupted" yet still thinking).
+    let (run_cancel, cleared_queued, had_active_queue) = {
+        let mut queues = SESSION_QUEUES.lock().await;
+        match queues.get_mut(&id) {
+            Some(queue) => {
+                let removed: Vec<String> = queue
+                    .pending
+                    .drain(..)
+                    .map(|pending| pending.message_id)
+                    .collect();
+                let cancel = queue.run_cancel.clone();
+                let active = queue.active;
+                if active || cancel.is_some() || !removed.is_empty() {
+                    queue.stopping = true;
+                }
+                (cancel, removed, active)
+            }
+            None => (None, Vec::new(), false),
+        }
     };
-    let aborted = if let Some(prompt_runner) = prompt_runner {
+    let had_run_token = run_cancel.is_some();
+
+    if !cleared_queued.is_empty() {
+        {
+            let mut sessions = state.sessions.lock().await;
+            if let Some(session) = sessions.get_mut(&id) {
+                for message_id in &cleared_queued {
+                    session.remove_message(message_id);
+                }
+                session.touch();
+            }
+        }
+        state.broadcast(
+            &serde_json::json!({
+                "type": "session.updated",
+                "sessionID": id,
+                "source": "prompt.abort_cleared_queue",
+            })
+            .to_string(),
+        );
+    }
+
+    let active_cancelled = if let Some(prompt_runner) = prompt_runner {
         prompt_runner.cancel(&id).await;
         // The prompt token is the cooperative path: tools observe it and a bash
         // tool kills its process tree from that branch. Give that unwinding a
@@ -5587,10 +5807,24 @@ async fn abort_active_session_prompt(
     // unblocks the session instead of leaving it wedged on the question.
     reject_pending_questions_for_session(&state, &id).await;
 
-    // Abort cancels the active run only. Waiting queued prompts are preserved
-    // (vanilla's interrupt does not clear admitted inputs); the drain loop owns
-    // the next status transition and will continue with the queue.
-    Ok(Json(serde_json::json!({ "aborted": aborted })))
+    if !cleared_queued.is_empty() {
+        debug_assert_queue_invariant(&state, &id).await;
+        let persist_state = state.clone();
+        tokio::spawn(async move {
+            persist_sessions_if_enabled(&persist_state).await;
+        });
+    }
+
+    if !had_active_queue && !active_cancelled && !had_run_token && !cleared_queued.is_empty() {
+        set_session_run_status(&state, &id, SessionRunStatus::Idle).await;
+    }
+
+    let aborted =
+        active_cancelled || had_run_token || had_active_queue || !cleared_queued.is_empty();
+    Ok(Json(serde_json::json!({
+        "aborted": aborted,
+        "cleared_queued": cleared_queued.len(),
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -5928,12 +6162,6 @@ async fn summarize_session(
     ))
 }
 
-async fn session_unrevert(Path(_id): Path<String>) -> Result<Json<serde_json::Value>> {
-    Ok(Json(
-        serde_json::json!({ "unreverted": true, "message": "Session unreverted successfully" }),
-    ))
-}
-
 #[derive(Debug, Deserialize)]
 pub struct ExecuteCommandRequest {
     pub command: String,
@@ -6106,10 +6334,14 @@ fn synthetic_variant_names(provider_id: &str, model: &ModelsDevInfo) -> Vec<Stri
     // The direct DeepSeek API advertises effort `low`/`high`/`max` (default
     // `high`) on both current models. The OpenCode gateways forward those
     // DeepSeek models, so they keep the DeepSeek policy; DeepSeek models routed
-    // through any other provider keep that provider's policy.
+    // through any other provider keep that provider's policy. Names come from
+    // the canonical DeepSeek catalog, not a local copy.
     if provider == "deepseek" || (provider.starts_with("opencode") && model_id.contains("deepseek"))
     {
-        return vec!["low".to_string(), "high".to_string(), "max".to_string()];
+        return opencode_provider::deepseek::DEEPSEEK_REASONING_EFFORTS
+            .iter()
+            .map(|effort| (*effort).to_string())
+            .collect();
     }
 
     let is_anthropic = provider.contains("anthropic") || model_id.contains("claude");
@@ -6357,7 +6589,10 @@ fn config_routes() -> Router<Arc<ServerState>> {
     Router::new()
         .route("/", get(get_config).patch(patch_config))
         .route("/providers", get(get_config_providers))
-        .route("/model", delete(reset_model_selection))
+        .route(
+            "/model",
+            patch(set_model_selection).delete(reset_model_selection),
+        )
 }
 
 static CONFIG_STATE: Lazy<RwLock<AppConfig>> = Lazy::new(|| RwLock::new(AppConfig::default()));
@@ -6389,8 +6624,40 @@ async fn patch_config(
     Ok(Json(updated))
 }
 
-/// Clears the persisted manual model selection from the project-local runtime
-/// config so the product default becomes effective again on the next load.
+#[derive(Debug, Deserialize)]
+struct SetModelRequest {
+    model: String,
+}
+
+/// Writes the explicit workspace default model to the tracked `opencode.jsonc`.
+async fn set_model_selection(
+    State(state): State<Arc<ServerState>>,
+    Json(request): Json<SetModelRequest>,
+) -> Result<Json<serde_json::Value>> {
+    let cwd = current_project_dir()?;
+    let path = set_project_model_selection(&cwd, &request.model)
+        .map_err(|error| ApiError::InternalError(error.to_string()))?;
+    let updated = load_config(&cwd).map_err(|error| ApiError::InternalError(error.to_string()))?;
+    *CONFIG_STATE.write().await = updated.clone();
+    state
+        .refresh_providers()
+        .await
+        .map_err(|error| ApiError::InternalError(error.to_string()))?;
+    state.broadcast(
+        &serde_json::json!({
+            "type": "config.updated",
+        })
+        .to_string(),
+    );
+    Ok(Json(serde_json::json!({
+        "updated": true,
+        "model": request.model,
+        "path": path.to_string_lossy(),
+    })))
+}
+
+/// Clears the tracked workspace default model pin from `opencode.jsonc` so the
+/// product default (or the next config source) becomes effective again.
 async fn reset_model_selection(
     State(state): State<Arc<ServerState>>,
 ) -> Result<Json<serde_json::Value>> {
@@ -7204,6 +7471,36 @@ async fn list_permissions() -> Json<Vec<PermissionRequestInfo>> {
     Json(result)
 }
 
+async fn list_session_permissions(
+    State(state): State<Arc<ServerState>>,
+    Path(session_id): Path<String>,
+) -> Json<Vec<PermissionRequestInfo>> {
+    Json(pending_permissions_for_session(&state, &session_id).await)
+}
+
+/// BUG-111: pending permissions for a session and its descendant (`task`)
+/// sessions, so a subagent ask is visible while the operator is in the parent
+/// session. Mirrors `pending_questions_for_session`; the root session's own
+/// requests are listed first.
+async fn pending_permissions_for_session(
+    state: &Arc<ServerState>,
+    session_id: &str,
+) -> Vec<PermissionRequestInfo> {
+    let scope = session_scope_ids(state, session_id).await;
+    let pending = PERMISSION_REQUESTS.read().await;
+    let mut result: Vec<_> = pending
+        .values()
+        .filter(|request| scope.contains(&request.session_id))
+        .cloned()
+        .collect();
+    result.sort_by(|a, b| {
+        let a_is_root = a.session_id == session_id;
+        let b_is_root = b.session_id == session_id;
+        b_is_root.cmp(&a_is_root).then_with(|| a.id.cmp(&b.id))
+    });
+    result
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ReplyPermissionRequest {
     pub reply: String,
@@ -7306,23 +7603,29 @@ async fn reply_permission(
                 .get(&permission.session_id)
                 .map(|session| PathBuf::from(session.directory.clone()))
         };
-        let target_dir = session_dir
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .or_else(|| current_project_dir().ok())
-            .unwrap_or_default();
-
-        match update_config(&target_dir, &permanent_config_patch(&permission)) {
-            Ok(()) => {
-                response.path = Some(
-                    target_dir
-                        .join("opencode.json")
-                        .to_string_lossy()
-                        .to_string(),
-                );
+        match session_dir.filter(|dir| !dir.as_os_str().is_empty()) {
+            Some(target_dir) => {
+                match update_config(&target_dir, &permanent_config_patch(&permission)) {
+                    Ok(()) => {
+                        response.path = Some(
+                            target_dir
+                                .join("opencode.json")
+                                .to_string_lossy()
+                                .to_string(),
+                        );
+                    }
+                    Err(error) => {
+                        response.ok = false;
+                        response.error = Some(error.to_string());
+                    }
+                }
             }
-            Err(error) => {
+            None => {
                 response.ok = false;
-                response.error = Some(error.to_string());
+                response.error = Some(format!(
+                    "Cannot persist permanent permission: session {} has no workspace directory",
+                    permission.session_id
+                ));
             }
         }
 
@@ -7346,13 +7649,6 @@ async fn reply_permission(
         });
     }
 
-    if req.reply == "reject" {
-        PERMISSION_REQUESTS
-            .write()
-            .await
-            .retain(|_, item| item.session_id != permission.session_id);
-    }
-
     state.broadcast(
         &serde_json::json!({
             "type": "permission.replied",
@@ -7364,14 +7660,8 @@ async fn reply_permission(
         })
         .to_string(),
     );
-    state.broadcast(
-        &serde_json::json!({
-            "type": "session.updated",
-            "sessionID": permission.session_id,
-            "source": "permission.reply",
-        })
-        .to_string(),
-    );
+    broadcast_session_updated_with_ancestors(&state, &permission.session_id, "permission.reply")
+        .await;
     Ok(Json(response))
 }
 
@@ -7434,7 +7724,7 @@ mod model_selection_source_tests {
             ..Default::default()
         };
 
-        let setup = effective_provider_setup_with_tui_model(
+        let setup = effective_provider_setup_with_launch_model(
             &state,
             &config,
             Some(MODEL_SOURCE_PRODUCT_DEFAULT),
@@ -7454,7 +7744,7 @@ mod model_selection_source_tests {
             ..Default::default()
         };
 
-        let setup = effective_provider_setup_with_tui_model(
+        let setup = effective_provider_setup_with_launch_model(
             &state,
             &config,
             Some(MODEL_SOURCE_PROJECT_CONFIG),
@@ -7489,9 +7779,31 @@ mod model_selection_source_tests {
         let state = ServerState::new();
         let config = AppConfig::default();
 
-        let setup = effective_provider_setup_with_tui_model(&state, &config, None, None).await;
+        let setup = effective_provider_setup_with_launch_model(&state, &config, None, None).await;
 
         assert!(setup.auth.contains_key("sail"));
+    }
+
+    #[tokio::test]
+    async fn launch_model_reports_launch_arg_source() {
+        let mut state = ServerState::new();
+        state.launch_model = Some("openai/gpt-5".to_string());
+        let config = AppConfig {
+            model: Some(DEFAULT_MODEL.to_string()),
+            ..Default::default()
+        };
+
+        let setup = effective_provider_setup_with_launch_model(
+            &state,
+            &config,
+            Some(MODEL_SOURCE_PRODUCT_DEFAULT),
+            state.launch_model.as_deref(),
+        )
+        .await;
+
+        assert_eq!(setup.effective_model.as_deref(), Some("openai/gpt-5"));
+        assert_eq!(setup.effective_provider.as_deref(), Some("openai"));
+        assert_eq!(setup.selection_source, "launch arg (--model)");
     }
 }
 
@@ -7898,6 +8210,156 @@ fn question_resolution_result(
 
 /// Removes a pending question request and its waiter when the ask callback is
 /// dropped without being resolved (for example an aborted task, a cancelled run,
+/// Broadcast `session.updated` for a session and every ancestor session.
+///
+/// BUG-111: a `task` child session's permission ask must wake the TUI that is
+/// viewing its parent session. The child id alone does not match the active
+/// parent route, so the parent (and any higher ancestor) is notified too.
+async fn broadcast_session_updated_with_ancestors(
+    state: &Arc<ServerState>,
+    session_id: &str,
+    source: &str,
+) {
+    let mut ids = vec![session_id.to_string()];
+    {
+        let sessions = state.sessions.lock().await;
+        let mut cursor = sessions
+            .get(session_id)
+            .and_then(|session| session.parent_id.clone());
+        let mut depth = 0usize;
+        while let Some(parent_id) = cursor {
+            if ids.contains(&parent_id) {
+                break;
+            }
+            ids.push(parent_id.clone());
+            depth += 1;
+            if depth > 64 {
+                break;
+            }
+            cursor = sessions
+                .get(&parent_id)
+                .and_then(|session| session.parent_id.clone());
+        }
+    }
+    for id in ids {
+        state.broadcast(
+            &serde_json::json!({
+                "type": "session.updated",
+                "sessionID": id,
+                "source": source,
+            })
+            .to_string(),
+        );
+    }
+}
+
+/// Build the `ask` callback for tool permission requests in a session.
+///
+/// BUG-111: every runner that can execute permission-gated tools (main prompt
+/// and `task` subagents) must install this callback, so an `Ask` decision parks
+/// the run and surfaces to the TUI instead of auto-approving. `agent_rules`
+/// should already include any derived subagent session ruleset so parent
+/// denies and external-directory rules are honored.
+fn permission_callback_for(
+    state: Arc<ServerState>,
+    session_id: String,
+    agent_rules: opencode_permission::PermissionRuleset,
+) -> opencode_tool::AskCallback {
+    Arc::new(move |request| {
+        let state = state.clone();
+        let session_id = session_id.clone();
+        let rules = agent_rules.clone();
+        Box::pin(async move {
+            // Evaluate the request against the resolved agent ruleset plus the
+            // session-level permission overlay so `Allow` tool calls run silently
+            // instead of prompting on every invocation (BUG-004 parity). Only
+            // `Ask` reaches the TUI.
+            use opencode_agent::PermissionDecision as AskDecision;
+            let session_rules = {
+                let sessions = state.sessions.lock().await;
+                sessions
+                    .get(&session_id)
+                    .and_then(|session| session.permission.clone())
+                    .map(|p| crate::agentic::ruleset_from_session(&p))
+                    .unwrap_or_default()
+            };
+            let permanent_rules = {
+                let permanent = PERMANENT_RULES.read().await;
+                permanent.get(&session_id).cloned().unwrap_or_default()
+            };
+            let merged = crate::agentic::merged_ruleset(
+                &crate::agentic::merged_ruleset(&rules, &session_rules),
+                &permanent_rules,
+            );
+            match crate::agentic::classify_permission(
+                &merged,
+                &request.permission,
+                &request.patterns,
+            ) {
+                AskDecision::Allow => return Ok(()),
+                AskDecision::Deny => {
+                    return Err(opencode_tool::ToolError::PermissionDenied(format!(
+                        "Tool '{}' is denied by agent permission rules",
+                        request
+                            .metadata
+                            .get("tool")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or(&request.permission)
+                    )));
+                }
+                AskDecision::Ask => {}
+            }
+
+            let request_id = format!("perm_{}", Uuid::new_v4().simple());
+            let tool_name = request
+                .metadata
+                .get("tool")
+                .and_then(|value| value.as_str())
+                .unwrap_or(&request.permission)
+                .to_string();
+            let message = if request.patterns.is_empty() {
+                request.permission.clone()
+            } else {
+                format!("{}: {}", request.permission, request.patterns.join(", "))
+            };
+            let info = PermissionRequestInfo {
+                id: request_id.clone(),
+                session_id: session_id.clone(),
+                permission: request.permission.clone(),
+                patterns: request.patterns.clone(),
+                tool: tool_name,
+                input: serde_json::json!(request.metadata),
+                message,
+            };
+            let (tx, rx) = oneshot::channel();
+            PERMISSION_REQUESTS
+                .write()
+                .await
+                .insert(request_id.clone(), info);
+            PERMISSION_WAITERS
+                .write()
+                .await
+                .insert(request_id.clone(), tx);
+            broadcast_session_updated_with_ancestors(&state, &session_id, "permission.request")
+                .await;
+
+            match rx.await {
+                Ok(reply) if reply.reply == "reject" => {
+                    Err(opencode_tool::ToolError::PermissionDenied(
+                        reply
+                            .message
+                            .unwrap_or_else(|| "Permission request rejected".to_string()),
+                    ))
+                }
+                Ok(_) => Ok(()),
+                Err(_) => Err(opencode_tool::ToolError::ExecutionError(
+                    "Permission request dropped before reply".to_string(),
+                )),
+            }
+        })
+    })
+}
+
 /// BUG-056: build the `question` tool callback for a specific session.
 ///
 /// The callback inserts the pending request, broadcasts `question.asked`, and
@@ -8535,6 +8997,255 @@ mod question_tests {
         let err = question_resolution_result(rx.await).unwrap_err();
 
         assert!(matches!(err, opencode_tool::ToolError::ExecutionError(_)));
+    }
+}
+
+#[cfg(test)]
+mod permission_callback_tests {
+    use super::*;
+
+    fn test_permission(request_id: &str, session_id: &str) -> PermissionRequestInfo {
+        PermissionRequestInfo {
+            id: request_id.to_string(),
+            session_id: session_id.to_string(),
+            permission: "external_directory".to_string(),
+            patterns: vec!["/etc/*".to_string()],
+            tool: "read".to_string(),
+            input: serde_json::json!({"file_path": "/etc/hostname"}),
+            message: "external_directory: /etc/*".to_string(),
+        }
+    }
+
+    async fn insert_pending_permission(
+        request_id: &str,
+        session_id: &str,
+    ) -> oneshot::Receiver<ReplyPermissionRequest> {
+        let (tx, rx) = oneshot::channel();
+        PERMISSION_REQUESTS.write().await.insert(
+            request_id.to_string(),
+            test_permission(request_id, session_id),
+        );
+        PERMISSION_WAITERS
+            .write()
+            .await
+            .insert(request_id.to_string(), tx);
+        rx
+    }
+
+    async fn remove_pending_permission(request_id: &str) {
+        PERMISSION_REQUESTS.write().await.remove(request_id);
+        PERMISSION_WAITERS.write().await.remove(request_id);
+    }
+
+    async fn pending_id_for_session(session_id: &str) -> Option<String> {
+        PERMISSION_REQUESTS
+            .read()
+            .await
+            .values()
+            .find(|request| request.session_id == session_id)
+            .map(|request| request.id.clone())
+    }
+
+    /// BUG-111: a `task` subagent permission ask must surface on the parent
+    /// session's permission route (descendant-inclusive), with parent requests
+    /// listed first.
+    #[tokio::test]
+    async fn session_permission_list_includes_descendant_subagent_requests() {
+        let state = Arc::new(ServerState::new());
+        let unrelated_id = "test-perm-unrelated-session";
+        {
+            let mut sessions = state.sessions.lock().await;
+            let parent = opencode_session::Session::new("proj", ".");
+            let mut child = opencode_session::Session::new("proj", ".");
+            child.parent_id = Some(parent.id.clone());
+            let mut grandchild = opencode_session::Session::new("proj", ".");
+            grandchild.parent_id = Some(child.id.clone());
+            sessions.update(parent);
+            sessions.update(child);
+            sessions.update(grandchild);
+        }
+        let (parent_id, child_id, grandchild_id) = {
+            let sessions = state.sessions.lock().await;
+            let parent = sessions
+                .list()
+                .into_iter()
+                .find(|session| session.parent_id.is_none())
+                .expect("parent exists")
+                .id
+                .clone();
+            let child = sessions
+                .list()
+                .into_iter()
+                .find(|session| session.parent_id.as_deref() == Some(parent.as_str()))
+                .expect("child exists")
+                .id
+                .clone();
+            let grandchild = sessions
+                .list()
+                .into_iter()
+                .find(|session| session.parent_id.as_deref() == Some(child.as_str()))
+                .expect("grandchild exists")
+                .id
+                .clone();
+            (parent, child, grandchild)
+        };
+
+        let parent_perm = "test-perm-parent";
+        let child_perm = "test-perm-child";
+        let grandchild_perm = "test-perm-grandchild";
+        let unrelated_perm = "test-perm-unrelated";
+        let _a = insert_pending_permission(parent_perm, &parent_id).await;
+        let _b = insert_pending_permission(child_perm, &child_id).await;
+        let _c = insert_pending_permission(grandchild_perm, &grandchild_id).await;
+        let _d = insert_pending_permission(unrelated_perm, unrelated_id).await;
+
+        let permissions = pending_permissions_for_session(&state, &parent_id).await;
+        let ids: Vec<&str> = permissions.iter().map(|p| p.id.as_str()).collect();
+
+        assert_eq!(
+            permissions.len(),
+            3,
+            "descendants must be included: {ids:?}"
+        );
+        assert_eq!(ids[0], parent_perm, "parent permission listed first");
+        assert!(ids.contains(&child_perm));
+        assert!(ids.contains(&grandchild_perm));
+        assert!(!ids.contains(&unrelated_perm));
+
+        for id in [parent_perm, child_perm, grandchild_perm, unrelated_perm] {
+            remove_pending_permission(id).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn permission_callback_parks_ask_and_reject_returns_permission_denied() {
+        let state = Arc::new(ServerState::new());
+        let session_id = "test-perm-callback-reject";
+        let rules: opencode_permission::PermissionRuleset = Vec::new();
+        let callback = permission_callback_for(state.clone(), session_id.to_string(), rules);
+
+        let handle = tokio::spawn(async move {
+            callback(
+                opencode_tool::PermissionRequest::new("external_directory").with_pattern("/etc/*"),
+            )
+            .await
+        });
+
+        let mut request_id = None;
+        for _ in 0..100 {
+            if let Some(id) = pending_id_for_session(session_id).await {
+                request_id = Some(id);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let request_id = request_id.expect("Ask decision must create a pending request");
+        assert!(!handle.is_finished(), "Ask decision must park the run");
+
+        let _ = reply_permission(
+            State(state.clone()),
+            Path(request_id),
+            Json(ReplyPermissionRequest {
+                reply: "reject".to_string(),
+                message: None,
+            }),
+        )
+        .await
+        .expect("reply should resolve");
+
+        let result = handle.await.expect("callback task should complete");
+        assert!(matches!(
+            result,
+            Err(opencode_tool::ToolError::PermissionDenied(_))
+        ));
+        assert!(pending_id_for_session(session_id).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn permission_callback_parks_ask_and_once_reply_resumes() {
+        let state = Arc::new(ServerState::new());
+        let session_id = "test-perm-callback-once";
+        let callback = permission_callback_for(
+            state.clone(),
+            session_id.to_string(),
+            Vec::<opencode_permission::PermissionRule>::new(),
+        );
+
+        let handle = tokio::spawn(async move {
+            callback(
+                opencode_tool::PermissionRequest::new("external_directory").with_pattern("/etc/*"),
+            )
+            .await
+        });
+
+        let mut request_id = None;
+        for _ in 0..100 {
+            if let Some(id) = pending_id_for_session(session_id).await {
+                request_id = Some(id);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let request_id = request_id.expect("Ask decision must create a pending request");
+
+        let _ = reply_permission(
+            State(state.clone()),
+            Path(request_id),
+            Json(ReplyPermissionRequest {
+                reply: "once".to_string(),
+                message: None,
+            }),
+        )
+        .await
+        .expect("reply should resolve");
+
+        let result = handle.await.expect("callback task should complete");
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn permission_callback_allows_without_prompt_when_ruleset_allows() {
+        use opencode_permission::{PermissionAction, PermissionRule};
+        let state = Arc::new(ServerState::new());
+        let session_id = "test-perm-callback-allow";
+        let rules: opencode_permission::PermissionRuleset = vec![PermissionRule {
+            permission: "external_directory".to_string(),
+            pattern: "*".to_string(),
+            action: PermissionAction::Allow,
+        }];
+        let callback = permission_callback_for(state.clone(), session_id.to_string(), rules);
+
+        let result = callback(
+            opencode_tool::PermissionRequest::new("external_directory").with_pattern("/etc/*"),
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert!(pending_id_for_session(session_id).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn permission_callback_denies_without_prompt_when_ruleset_denies() {
+        use opencode_permission::{PermissionAction, PermissionRule};
+        let state = Arc::new(ServerState::new());
+        let session_id = "test-perm-callback-deny";
+        let rules: opencode_permission::PermissionRuleset = vec![PermissionRule {
+            permission: "external_directory".to_string(),
+            pattern: "*".to_string(),
+            action: PermissionAction::Deny,
+        }];
+        let callback = permission_callback_for(state.clone(), session_id.to_string(), rules);
+
+        let result = callback(
+            opencode_tool::PermissionRequest::new("external_directory").with_pattern("/etc/*"),
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            Err(opencode_tool::ToolError::PermissionDenied(_))
+        ));
+        assert!(pending_id_for_session(session_id).await.is_none());
     }
 }
 
@@ -9542,20 +10253,25 @@ async fn effective_provider_setup(
     config: &AppConfig,
     model_source: Option<&str>,
 ) -> ProviderSetupInfo {
-    let tui_model = std::env::var("OPENCODE_TUI_MODEL").ok();
-    effective_provider_setup_with_tui_model(state, config, model_source, tui_model.as_deref()).await
+    effective_provider_setup_with_launch_model(
+        state,
+        config,
+        model_source,
+        state.launch_model.as_deref(),
+    )
+    .await
 }
 
-async fn effective_provider_setup_with_tui_model(
+async fn effective_provider_setup_with_launch_model(
     state: &ServerState,
     config: &AppConfig,
     model_source: Option<&str>,
-    tui_model: Option<&str>,
+    launch_model: Option<&str>,
 ) -> ProviderSetupInfo {
     let (effective_provider, effective_model, selection_source) = {
         let providers = state.providers.read().unwrap();
         let resolve_from_model = |model: &str| providers.parse_model_string(model);
-        if let Some(model) = tui_model {
+        if let Some(model) = launch_model {
             let model = model.trim();
             if !model.is_empty() {
                 let provider_id = resolve_from_model(model)
@@ -9568,7 +10284,7 @@ async fn effective_provider_setup_with_tui_model(
                 (
                     provider_id,
                     Some(model.to_string()),
-                    "environment (OPENCODE_TUI_MODEL)".to_string(),
+                    "launch arg (--model)".to_string(),
                 )
             } else {
                 (None, None, "runtime default".to_string())
@@ -10658,6 +11374,24 @@ mod variant_listing_tests {
             synthetic_variant_names("opencode-go", &reasoning_model("gpt-5.5")),
             vec!["low", "medium", "high"]
         );
+    }
+
+    #[test]
+    fn deepseek_variant_names_match_the_canonical_catalog() {
+        let expected: Vec<String> = opencode_provider::deepseek::DEEPSEEK_REASONING_EFFORTS
+            .iter()
+            .map(|effort| (*effort).to_string())
+            .collect();
+        assert_eq!(
+            synthetic_variant_names("deepseek", &reasoning_model("deepseek-flash")),
+            expected
+        );
+        for provider in ["opencode", "opencode-go"] {
+            assert_eq!(
+                synthetic_variant_names(provider, &reasoning_model("deepseek-v4.1-flash")),
+                expected
+            );
+        }
     }
 }
 

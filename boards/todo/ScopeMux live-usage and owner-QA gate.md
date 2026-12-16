@@ -87,3 +87,29 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
 - `FUTURE-PROOFING-013` (Workspace Intelligence Protocol program)
 - `DECISION-019` (DECISION-CONFIRMATION)
 - `wiki/workspace-intelligence.md`, `invariants/workspace-intelligence.md`
+
+## Work note — 2026-12-16 (wrap-up before OIZG handoff)
+
+- H-032 (BUG-111 + BUG-112) stopped before implementation; no QA pass yet, so
+  this card stays in `todo` and remains owner-gated.
+- BUG-111 (non-blocking map build + `vendor` exclusion) and BUG-112 (native
+  core log flood + untracked-memory warning + bounded server stderr) still block
+  a clean ScopeMux pass. Investigation findings and next steps are recorded on
+  both cards and in `handoffs/H-032-scopemux-map-build-stall-handoff.md`.
+
+## Work note — 2026-12-16 (H-032 QA evidence; still owner-gated)
+
+- `BUG-111` (PR #283, `dc162fe`) and `BUG-112` (PR #282, `38fc29d`) are
+  implemented and merged to `development`; both moved to `qa` with QA evidence.
+- Merged-development QA on packaged release `opencode-modded-rust` (core pin
+  `b116e1e876088958128b07d23f3822ae7a8b1f5c`): ScopeMux ready path logged
+  `retrieval provider selected provider=scopemux profile="deepseek-experiment"
+  representation=Search candidates=18 budget=400 fallback_reason="none"` and
+  produced an assistant reply; forced bounded timeout logged `provider=generic
+  ... fallback_reason="provider_unavailable"` and also produced an assistant
+  reply; stderr log 4.8–5.1 KB with zero core debug/warning spam; vendor tree
+  excluded from map discovery (map file count 1 in unit test).
+- This card remains **todo and owner-gated**: it still requires owner live
+  daily-driver usage, `scripts/qa/ort-qa.sh all` on the shipped artifact,
+  and explicit owner sign-off. Do not cascade ScopeMux or `DECISION-*` cards
+  until that owner pass is recorded.

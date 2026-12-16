@@ -160,3 +160,46 @@ safety property.
   (transient user scope with `MemorySwapMax=0`, co-located services survive, TUI
   prints the resume hint). This is Linux-primary behavior and must run on mb1 against
   the merged `development` build. Card stays in `qa`.
+
+## Deployed QA — v0.1.18 (rev `6bf91ad`), mb1
+
+The deployed Linux binary (`0.1.18`, rev `6bf91ad`) carries the scope code
+(`ort-session-`, `OPENCODE_SESSION_MEMORY_MAX_MB`). On mb1
+(`systemctl --user is-system-running` = `running`, `XDG_RUNTIME_DIR=/run/user/1000`):
+
+- Ran the exact mechanism the code uses:
+  `systemd-run --user --scope --unit=ort-session-46911.scope -p MemoryMax=2048M
+  -p MemorySwapMax=0 -- <bin> serve ...`.
+- `systemctl --user show` reported `MemoryMax=2147483648`, `MemorySwapMax=0`,
+  `MemoryCurrent=195198976`, `LoadState=loaded`; the server ran with 6 plugin
+  children inside the scope.
+- `systemctl --user stop ort-session-46911.scope` killed the tree
+  (`serve_alive_after_stop=0`, unit `inactive`); co-located `redis-server` stayed up.
+
+Remaining live gate: the interactive TUI run with `OPENCODE_SESSION_MEMORY_MAX_MB=2048`
+confirming the resume hint prints on a bound breach. The scope/teardown mechanism is
+verified and the resume surface is the unchanged FEAT-090 path. Shipped in v0.1.18;
+eligible under the 90-day shipped-unverified auto-close policy if no defect surfaces.
+Card left in `qa`.
+
+## Work note — 2026-12-16 (mb1: bound not wired; second host OOM)
+
+- While investigating a stuck mb1 cap ("ghost" session) on the installed stable
+  binary `0.1.19` (main `355c2d6`), a suspended (`T` state) ORT backend
+  (pid 1675361) was observed holding **10.5 GB RSS** (`Rss` 10,379,580 kB, ~192 MB
+  swap) for ~7.6 h before it was reaped.
+- A **second global OOM** hit mb1 after the bound code shipped:
+  `2026-12-15 09:05:43 Out of memory: Killed process 1689962 (opencode-modded)
+  total-vm:23999892kB, anon-rss:20267048kB` (~20.3 GB). The original 2026-12-11
+  OOM was ~30.3 GB (pid 798307).
+- The per-session bound is not active on mb1: `~/standards/opencode-config`
+  never exports `OPENCODE_SESSION_MEMORY_MAX_MB`, `opencode/host-limits.json`
+  has no memory key, and serve processes run directly under their TUI with no
+  `ort-session-<port>.scope` (`/proc/<pid>/cgroup` had no `ort-session-` scope;
+  `systemctl --user list-units 'ort-session*'` empty).
+- This is the launcher wiring deferred to standards, now tracked as standards
+  `OPS-007` (filed 2026-12-16, P1).
+- Suspended-session cap deadlock and reaping are handled in standards commit
+  `0b5830c` (`opencode-reap-suspended-ort`).
+- Card remains in `qa`: the live bound verification gate is still open and now
+  depends on `OPS-007` wiring the bound on mb1.

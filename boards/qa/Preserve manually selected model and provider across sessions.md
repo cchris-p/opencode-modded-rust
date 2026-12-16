@@ -154,3 +154,13 @@ Documented in `docs/provider-setup.md`.
 - `START-027` Unify provider setup into one authoritative user path
 - `START-019` Add native Ollama support for the local-model-first V1 path
 - `START-015` Mirror OpenAI auth configuration in settings
+
+## Supersession Note (2026-12-16)
+
+`FEAT-099` supersedes this card's project-level persistence behavior. The owner
+approved T3 (session-scoped picker + explicit tracked `opencode.jsonc` default
+action, D2=A repointed reset) on 2026-12-15. Picker selection now applies to the
+current session only and never writes config; workspace defaults are changed
+only by the explicit confirmed `w` action writing tracked `opencode.jsonc` and
+cleared by confirmed `d`. The legacy `opencode.json` overlay model write/reset
+was removed in PR #284. Lane/status left unchanged (`qa`) per owner direction.

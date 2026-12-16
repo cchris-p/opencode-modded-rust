@@ -15,7 +15,7 @@ use crate::api::{
     ApiClient, ForkBoundary, McpStatusInfo, MessageInfo,
     PermissionRequestInfo as ApiPermissionRequestInfo, ProviderAuthMethodInfo,
     QuestionInfo as ApiQuestionInfo, QuestionPromptInfo as ApiQuestionPromptInfo, SessionInfo,
-    SessionRevertInfo, SkillSummary,
+    SkillSummary,
 };
 use crate::app::state::AppState;
 use crate::app::terminal;
@@ -28,13 +28,13 @@ use crate::components::{
     ProviderDialog, QuestionOption, QuestionPrompt, QuestionRequest, QuestionType,
     SessionDeleteState, SessionExportDialog, SessionItem, SessionListDialog, SessionRenameDialog,
     SessionView, SettingsInputMode, SettingsView, SkillListDialog, SlashCommandPopup, StashItem,
-    StatusDialog, StatusLine, TagDialog, TaskKind, ThemeListDialog, ThemeOption, TimelineDialog,
-    TimelineEntry, Toast, ToastVariant, UpdateDialog,
+    StatusDialog, StatusLine, TagDialog, TaskKind, TextEdit, ThemeListDialog, ThemeOption,
+    TimelineDialog, TimelineEntry, Toast, ToastVariant, UpdateDialog,
 };
 use crate::context::keybind::LeaderKeyState;
 use crate::context::{
     AppContext, McpConnectionStatus, McpServerStatus, Message, MessagePart as ContextMessagePart,
-    MessageRole, RevertInfo, Session, SessionStatus, TokenUsage, UpdateNotice,
+    MessageRole, Session, SessionStatus, TokenUsage, UpdateNotice,
 };
 use crate::event::{CustomEvent, Event, StateChange};
 use crate::memory::{MemoryLevel, MemoryMonitor};
@@ -69,6 +69,27 @@ const STREAM_SYNC_MIN_INTERVAL: Duration = Duration::from_millis(200);
 /// coalescing).
 fn can_start_stream_sync(last_sync: Instant, now: Instant) -> bool {
     now.saturating_duration_since(last_sync) >= STREAM_SYNC_MIN_INTERVAL
+}
+
+/// True when `session_id` is `active_session_id` or descends from it through
+/// parent links. Used so an external reply to a child/subagent permission ask
+/// refreshes the parent session's TUI prompt without touching unrelated sessions.
+fn is_session_or_descendant(
+    session_id: &str,
+    active_session_id: &str,
+    parent_of: impl Fn(&str) -> Option<String>,
+) -> bool {
+    let mut current = session_id.to_string();
+    for _ in 0..16 {
+        if current == active_session_id {
+            return true;
+        }
+        match parent_of(&current) {
+            Some(parent) if !parent.is_empty() && parent != current => current = parent,
+            _ => return false,
+        }
+    }
+    false
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -112,6 +133,12 @@ fn clamped_question_index(current: usize, delta: isize, step_count: usize) -> us
     (current as isize + delta).clamp(0, step_count as isize) as usize
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SettingsConfirmation {
+    SetWorkspaceDefault { model_ref: String },
+    ResetWorkspaceDefault,
+}
+
 pub struct App {
     context: Arc<AppContext>,
     state: AppState,
@@ -129,6 +156,7 @@ pub struct App {
     model_select: ModelSelectDialog,
     agent_select: AgentSelectDialog,
     alert_dialog: AlertDialog,
+    pending_settings_confirmation: Option<SettingsConfirmation>,
     help_dialog: HelpDialog,
     session_list_dialog: SessionListDialog,
     session_rename_dialog: SessionRenameDialog,
@@ -176,10 +204,13 @@ pub struct App {
     available_models: HashSet<String>,
     model_variants: HashMap<String, Vec<String>>,
     model_variant_selection: HashMap<String, Option<String>>,
-    /// True when the model was set explicitly for this launch (`--model` /
-    /// `OPENCODE_TUI_MODEL`). An explicit choice always wins over the model a
-    /// resumed session recorded, so `--model` keeps working as an override.
+    /// True when the model was set explicitly for this launch (`--model`). An
+    /// explicit choice always wins over the model a resumed session recorded,
+    /// so `--model` keeps working as an override.
     explicit_model_override: bool,
+    /// Workspace default model (product/launch/config), used for new sessions
+    /// and for existing sessions without a recorded model.
+    base_model: Option<String>,
     pending_question_flow: Option<PendingQuestionFlow>,
     pending_initial_submit: bool,
     pending_session_sync: Option<String>,
@@ -189,7 +220,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new() -> anyhow::Result<Self> {
+    pub fn new(launch: crate::TuiLaunch) -> anyhow::Result<Self> {
         let (event_tx, event_rx) = mpsc::channel();
         let event_tx_input = event_tx.clone();
         let workspace_dir = std::env::current_dir()
@@ -214,40 +245,53 @@ impl App {
 
         let workspace_identity = context.directory.read().clone();
 
-        let base_url = resolve_tui_base_url();
+        let base_url = launch.base_url.trim().to_string();
+        let base_url = if base_url.is_empty() {
+            "http://localhost:3000".to_string()
+        } else {
+            base_url
+        };
         let api_client = Arc::new(ApiClient::new(base_url.clone(), workspace_identity));
         context.set_api_client(api_client);
         spawn_server_event_listener(event_tx.clone(), base_url);
 
-        if let Ok(agent) = std::env::var("OPENCODE_TUI_AGENT") {
-            let agent = agent.trim();
-            if !agent.is_empty() {
-                context.set_agent(agent.to_string());
-            }
+        if let Some(agent) = launch
+            .agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|agent| !agent.is_empty())
+        {
+            context.set_agent(agent.to_string());
         }
-        if let Ok(model) = std::env::var("OPENCODE_TUI_MODEL") {
-            let model = model.trim();
-            if !model.is_empty() {
-                context.set_model_selection(model.to_string(), provider_from_model(model));
-                context.set_model_variant(None);
-                explicit_model_override = true;
-            }
+        if let Some(model) = launch
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+        {
+            context.set_model_selection(model.to_string(), provider_from_model(model));
+            context.set_model_variant(None);
+            explicit_model_override = true;
         }
-        if let Ok(session_id) = std::env::var("OPENCODE_TUI_SESSION") {
-            let session_id = session_id.trim();
-            if !session_id.is_empty() {
-                initial_session_id = Some(session_id.to_string());
-                context.navigate(Route::Session {
-                    session_id: session_id.to_string(),
-                });
-            }
+        if let Some(session_id) = launch
+            .session
+            .as_deref()
+            .map(str::trim)
+            .filter(|session_id| !session_id.is_empty())
+        {
+            initial_session_id = Some(session_id.to_string());
+            context.navigate(Route::Session {
+                session_id: session_id.to_string(),
+            });
         }
-        if let Ok(initial_prompt) = std::env::var("OPENCODE_TUI_PROMPT") {
-            let initial_prompt = initial_prompt.trim();
-            if !initial_prompt.is_empty() {
-                prompt.set_input(initial_prompt.to_string());
-                pending_initial_submit = true;
-            }
+        if let Some(initial_prompt) = launch
+            .prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|prompt| !prompt.is_empty())
+        {
+            prompt.set_input(initial_prompt.to_string());
+            pending_initial_submit = true;
         }
         {
             let theme = context.theme.read().clone();
@@ -314,6 +358,7 @@ impl App {
             model_select: ModelSelectDialog::new(),
             agent_select: AgentSelectDialog::new(),
             alert_dialog: AlertDialog::info(""),
+            pending_settings_confirmation: None,
             help_dialog: HelpDialog::new(),
             session_list_dialog: SessionListDialog::new(),
             session_rename_dialog: SessionRenameDialog::new(),
@@ -351,6 +396,7 @@ impl App {
             model_variants: HashMap::new(),
             model_variant_selection: HashMap::new(),
             explicit_model_override,
+            base_model: None,
             pending_question_flow: None,
             pending_initial_submit,
             pending_session_sync: None,
@@ -586,6 +632,11 @@ impl App {
                         KeyCode::Home => self.question_prompt.move_home(),
                         KeyCode::End => self.question_prompt.move_end(),
                         KeyCode::Delete => self.question_prompt.delete(),
+                        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::ALT) => match c {
+                            'b' | 'B' => self.question_prompt.move_word_left(),
+                            'f' | 'F' => self.question_prompt.move_word_right(),
+                            _ => {}
+                        },
                         KeyCode::Char(' ') => self.question_prompt.space(),
                         KeyCode::Enter => {
                             if let Some((_question, answer)) = self.question_prompt.confirm() {
@@ -628,8 +679,6 @@ impl App {
                             KeyCode::Char('b') => Some(CommandAction::ToggleSidebar),
                             KeyCode::Char('s') => Some(CommandAction::ViewStatus),
                             KeyCode::Char('q') => Some(CommandAction::Exit),
-                            KeyCode::Char('u') => Some(CommandAction::Undo),
-                            KeyCode::Char('r') => Some(CommandAction::Redo),
                             KeyCode::Down => Some(CommandAction::SessionChildFirst),
                             KeyCode::Up => Some(CommandAction::SessionParent),
                             KeyCode::Left => Some(CommandAction::SessionChildCycleReverse),
@@ -767,16 +816,27 @@ impl App {
                                     == InterruptOutcome::NothingToInterrupt
                                 {
                                     self.prompt.clear_interrupt_confirmation();
+                                    // The server says nothing is running, so the
+                                    // cached Running status is stale. Reconcile
+                                    // status and transcript instead of leaving a
+                                    // forever-thinking spinner (BUG-057).
+                                    self.set_session_status(&session_id, SessionStatus::Idle);
+                                    let _ = self.sync_session_from_server(&session_id);
+                                    self.sync_prompt_spinner_state();
                                     self.toast.show(
                                         ToastVariant::Info,
                                         "Nothing to interrupt",
                                         2000,
                                     );
+                                } else {
+                                    // Keep the confirmation latched so further
+                                    // Esc presses re-issue abort, but reconcile
+                                    // status once in case the abort already
+                                    // landed (for example after clearing the
+                                    // queue, BUG-057).
+                                    self.refresh_session_status_from_server(&session_id);
+                                    self.sync_prompt_spinner_state();
                                 }
-                                // Otherwise keep the confirmation latched until
-                                // the session status changes so the hint does not
-                                // flip back to "esc interrupt" while the abort is
-                                // still in flight.
                             }
                             Err(err) => {
                                 self.prompt.clear_interrupt_confirmation();
@@ -1071,7 +1131,14 @@ impl App {
                         if self.handle_dialog_mouse(mouse_event)? {
                             return Ok(());
                         }
-                        self.event_caused_change = false;
+                        let col = mouse_event.column;
+                        let row = mouse_event.row;
+                        let changed = if let Some(sv) = self.session_view.as_mut() {
+                            sv.set_hovered_message(sv.message_at_screen(col, row))
+                        } else {
+                            false
+                        };
+                        self.event_caused_change = changed;
                     }
                     MouseEventKind::Up(_) => {
                         let was_click = self.selection.is_click();
@@ -1118,6 +1185,28 @@ impl App {
                     self.server_lost = true;
                     self.state = AppState::Exiting;
                     self.event_caused_change = true;
+                }
+                CustomEvent::StateChanged(StateChange::PermissionReplied {
+                    session_id,
+                    request_id: _,
+                }) => {
+                    // External replies (Watchdog, another client) must close the
+                    // matching TUI prompt immediately, even while a turn is
+                    // streaming and full transcript syncs are coalesced. A child
+                    // (`task`) permission ask surfaces in its parent TUI, so
+                    // refresh when the replied session is the active session or
+                    // one of its descendants; unrelated sessions stay untouched.
+                    if let Route::Session { session_id: active } = self.context.current_route() {
+                        if active == *session_id
+                            || is_session_or_descendant(session_id, &active, |candidate| {
+                                self.session_parent_id(candidate)
+                            })
+                        {
+                            let _ = self.sync_pending_interactions(&active);
+                            self.sync_prompt_spinner_state();
+                            self.event_caused_change = true;
+                        }
+                    }
                 }
                 CustomEvent::StateChanged(StateChange::SessionUpdated(session_id)) => {
                     trace::record_session_updated();
@@ -1393,6 +1482,7 @@ impl App {
             return true;
         }
         if self.alert_dialog.is_open() {
+            self.pending_settings_confirmation = None;
             self.alert_dialog.close();
             return true;
         }
@@ -1615,6 +1705,41 @@ impl App {
                 Ok(true)
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                let area = self.terminal.size()?;
+                let col = mouse_event.column;
+                let row = mouse_event.row;
+
+                // Message Actions and Fork are mouse-operable: a click on a row
+                // selects and fires it, a click inside the frame is swallowed,
+                // and only a backdrop click closes the dialog.
+                if self.message_actions_dialog.is_open() {
+                    if let Some(index) = self.message_actions_dialog.row_at(area, col, row) {
+                        let enabled = self.message_actions_dialog.select_row(index);
+                        if enabled {
+                            self.confirm_selected_message_action();
+                        }
+                        self.event_caused_change = true;
+                        return Ok(true);
+                    }
+                    if self.message_actions_dialog.contains(area, col, row) {
+                        self.event_caused_change = false;
+                        return Ok(true);
+                    }
+                }
+
+                if self.fork_dialog.is_open() {
+                    if let Some(index) = self.fork_dialog.row_at(area, col, row) {
+                        self.fork_dialog.select_row(index);
+                        self.confirm_selected_fork();
+                        self.event_caused_change = true;
+                        return Ok(true);
+                    }
+                    if self.fork_dialog.contains(area, col, row) {
+                        self.event_caused_change = false;
+                        return Ok(true);
+                    }
+                }
+
                 self.event_caused_change = self.close_top_dialog();
                 Ok(true)
             }
@@ -1660,6 +1785,20 @@ impl App {
             return Ok(true);
         }
         if self.alert_dialog.is_open() {
+            if self.pending_settings_confirmation.is_some() {
+                match key.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                        self.alert_dialog.close();
+                        self.confirm_pending_settings_action();
+                    }
+                    KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                        self.pending_settings_confirmation = None;
+                        self.alert_dialog.close();
+                    }
+                    _ => {}
+                }
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc | KeyCode::Enter => {
                     self.alert_dialog.close();
@@ -1831,11 +1970,14 @@ impl App {
             return Ok(true);
         }
         if self.prompt_stash_dialog.is_open() {
+            if let Some(edit) = TextEdit::from_key(key) {
+                self.prompt_stash_dialog.apply_edit(edit);
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => self.prompt_stash_dialog.close(),
                 KeyCode::Up => self.prompt_stash_dialog.move_up(),
                 KeyCode::Down => self.prompt_stash_dialog.move_down(),
-                KeyCode::Backspace => self.prompt_stash_dialog.handle_backspace(),
                 KeyCode::Enter => {
                     if let Some(index) = self.prompt_stash_dialog.selected_index() {
                         if self.prompt.load_stash(index) {
@@ -1843,7 +1985,7 @@ impl App {
                         }
                     }
                 }
-                KeyCode::Char('d') => {
+                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     if let Some(index) = self.prompt_stash_dialog.selected_index() {
                         if self.prompt.remove_stash(index) {
                             let entries = self
@@ -1860,33 +2002,24 @@ impl App {
                         }
                     }
                 }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.prompt_stash_dialog.handle_input(c);
-                }
                 _ => {}
             }
             return Ok(true);
         }
         if self.skill_list_dialog.is_open() {
+            if let Some(edit) = TextEdit::from_key(key) {
+                self.skill_list_dialog.apply_edit(edit);
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => self.skill_list_dialog.close(),
                 KeyCode::Up => self.skill_list_dialog.move_up(),
                 KeyCode::Down => self.skill_list_dialog.move_down(),
-                KeyCode::Backspace => self.skill_list_dialog.handle_backspace(),
                 KeyCode::Enter => {
                     if let Some(skill) = self.skill_list_dialog.selected_skill() {
                         self.prompt.set_input(format!("/{} ", skill));
                         self.skill_list_dialog.close();
                     }
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.skill_list_dialog.handle_input(c);
                 }
                 _ => {}
             }
@@ -1900,26 +2033,23 @@ impl App {
                 // look hard-locked with no way out.
                 return Ok(false);
             }
+            if let Some(edit) = TextEdit::from_key(key) {
+                if matches!(edit, TextEdit::Backspace) && self.slash_popup.query().is_empty() {
+                    self.slash_popup.close();
+                } else {
+                    self.slash_popup.apply_edit(edit);
+                }
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => self.slash_popup.close(),
                 KeyCode::Up => self.slash_popup.move_up(),
                 KeyCode::Down => self.slash_popup.move_down(),
-                KeyCode::Backspace => {
-                    if !self.slash_popup.handle_backspace() {
-                        self.slash_popup.close();
-                    }
-                }
                 KeyCode::Enter => {
                     self.slash_popup.select_current();
                     if let Some(action) = self.slash_popup.take_action() {
                         self.execute_command_action(action)?;
                     }
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.slash_popup.handle_input(c);
                 }
                 _ => {}
             }
@@ -1927,11 +2057,14 @@ impl App {
         }
 
         if self.command_palette.is_open() {
+            if let Some(edit) = TextEdit::from_key(key) {
+                self.command_palette.apply_edit(edit);
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => self.command_palette.close(),
                 KeyCode::Up => self.command_palette.move_up(),
                 KeyCode::Down => self.command_palette.move_down(),
-                KeyCode::Backspace => self.command_palette.handle_backspace(),
                 KeyCode::Enter => {
                     let action = self.command_palette.selected_action();
                     self.command_palette.close();
@@ -1939,35 +2072,26 @@ impl App {
                         self.execute_command_action(action)?;
                     }
                 }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.command_palette.handle_input(c);
-                }
                 _ => {}
             }
             return Ok(true);
         }
 
         if self.model_select.is_open() {
+            if let Some(edit) = TextEdit::from_key(key) {
+                self.model_select.apply_edit(edit);
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => self.model_select.close(),
                 KeyCode::Up => self.model_select.move_up(),
                 KeyCode::Down => self.model_select.move_down(),
-                KeyCode::Backspace => self.model_select.handle_backspace(),
                 KeyCode::Enter => {
                     if let Some(model) = self.model_select.selected_model() {
                         let model_ref = format!("{}/{}", model.provider, model.id);
-                        self.persist_model_selection(model_ref, Some(model.provider.clone()));
+                        self.select_session_model(model_ref, Some(model.provider.clone()));
                     }
                     self.model_select.close();
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.model_select.handle_input(c);
                 }
                 _ => {}
             }
@@ -2052,14 +2176,16 @@ impl App {
                 return Ok(true);
             }
 
+            if let Some(edit) = TextEdit::from_key(key) {
+                if self.session_list_dialog.apply_edit(edit) {
+                    self.refresh_session_list_dialog();
+                }
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => self.session_list_dialog.close(),
                 KeyCode::Up => self.session_list_dialog.move_up(),
                 KeyCode::Down => self.session_list_dialog.move_down(),
-                KeyCode::Backspace => {
-                    self.session_list_dialog.handle_backspace();
-                    self.refresh_session_list_dialog();
-                }
                 KeyCode::Enter => {
                     let target = self.session_list_dialog.selected_session_id();
                     self.session_list_dialog.close();
@@ -2069,6 +2195,7 @@ impl App {
                         });
                         self.ensure_session_view(&session_id);
                         let _ = self.sync_session_from_server(&session_id);
+                        self.apply_session_model(&session_id);
                     }
                 }
                 KeyCode::Char('r') if self.matches_keybind("session_rename", key) => {
@@ -2093,6 +2220,7 @@ impl App {
                                             self.context.navigate(Route::Home);
                                             self.active_session_id = None;
                                             self.session_view = None;
+                                            self.restore_default_model_selection();
                                         }
                                         self.refresh_session_list_dialog();
                                     }
@@ -2101,19 +2229,20 @@ impl App {
                         }
                     }
                 }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.session_list_dialog.handle_input(c);
-                    self.refresh_session_list_dialog();
-                }
                 _ => {}
             }
             return Ok(true);
         }
 
         if self.theme_list_dialog.is_open() {
+            if let Some(edit) = TextEdit::from_key(key) {
+                if self.theme_list_dialog.apply_edit(edit) {
+                    if let Some(theme_id) = self.theme_list_dialog.selected_theme_id() {
+                        let _ = self.context.set_theme_by_name(&theme_id);
+                    }
+                }
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => {
                     let initial = self.theme_list_dialog.initial_theme_id().to_string();
@@ -2132,26 +2261,11 @@ impl App {
                         let _ = self.context.set_theme_by_name(&theme_id);
                     }
                 }
-                KeyCode::Backspace => {
-                    self.theme_list_dialog.handle_backspace();
-                    if let Some(theme_id) = self.theme_list_dialog.selected_theme_id() {
-                        let _ = self.context.set_theme_by_name(&theme_id);
-                    }
-                }
                 KeyCode::Enter => {
                     if let Some(theme_id) = self.theme_list_dialog.selected_theme_id() {
                         let _ = self.context.set_theme_by_name(&theme_id);
                     }
                     self.theme_list_dialog.close();
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.theme_list_dialog.handle_input(c);
-                    if let Some(theme_id) = self.theme_list_dialog.selected_theme_id() {
-                        let _ = self.context.set_theme_by_name(&theme_id);
-                    }
                 }
                 _ => {}
             }
@@ -2263,23 +2377,7 @@ impl App {
                 KeyCode::Esc => self.message_actions_dialog.close(),
                 KeyCode::Up => self.message_actions_dialog.move_up(),
                 KeyCode::Down => self.message_actions_dialog.move_down(),
-                KeyCode::Enter => {
-                    let action = self.message_actions_dialog.selected_action();
-                    let session_id = self
-                        .message_actions_dialog
-                        .session_id()
-                        .map(|s| s.to_string());
-                    let message_id = self
-                        .message_actions_dialog
-                        .message_id()
-                        .map(|s| s.to_string());
-                    self.message_actions_dialog.close();
-                    if let (Some(action), Some(session_id), Some(message_id)) =
-                        (action, session_id, message_id)
-                    {
-                        self.run_message_action(action, session_id, message_id);
-                    }
-                }
+                KeyCode::Enter => self.confirm_selected_message_action(),
                 _ => {}
             }
             return Ok(true);
@@ -2290,14 +2388,7 @@ impl App {
                 KeyCode::Esc => self.fork_dialog.close(),
                 KeyCode::Up => self.fork_dialog.move_up(),
                 KeyCode::Down => self.fork_dialog.move_down(),
-                KeyCode::Enter => {
-                    let session_id = self.fork_dialog.session_id().map(|s| s.to_string());
-                    let boundary = self.fork_dialog.selected_boundary();
-                    self.fork_dialog.close();
-                    if let (Some(sid), Some(boundary)) = (session_id, boundary) {
-                        self.perform_fork(&sid, boundary);
-                    }
-                }
+                KeyCode::Enter => self.confirm_selected_fork(),
                 _ => {}
             }
             return Ok(true);
@@ -2430,6 +2521,7 @@ impl App {
                 self.context.navigate(Route::Home);
                 self.active_session_id = None;
                 self.session_view = None;
+                self.restore_default_model_selection();
             }
             CommandAction::ShowHelp => {
                 self.help_dialog.open();
@@ -2477,12 +2569,6 @@ impl App {
             }
             CommandAction::Timeline => {
                 self.handle_open_timeline();
-            }
-            CommandAction::Undo => {
-                self.handle_undo();
-            }
-            CommandAction::Redo => {
-                self.handle_redo();
             }
             CommandAction::ListSessions | CommandAction::OpenSessionList => {
                 self.refresh_session_list_dialog();
@@ -2775,6 +2861,7 @@ impl App {
         });
         self.ensure_session_view(session_id);
         let _ = self.sync_session_from_server(session_id);
+        self.apply_session_model(session_id);
         self.refresh_session_family(session_id);
     }
 
@@ -3117,65 +3204,6 @@ impl App {
         }
     }
 
-    fn handle_undo(&mut self) {
-        let Some(session_id) = self.current_session_id() else {
-            self.alert_dialog.set_message("No active session for undo.");
-            self.alert_dialog.open();
-            return;
-        };
-        let session_ctx = self.context.session.read();
-        let messages = session_ctx.messages.get(&session_id);
-        let last_user_msg = messages
-            .and_then(|msgs| msgs.iter().rev().find(|m| m.role == MessageRole::User))
-            .map(|m| (m.id.clone(), m.content.clone()));
-        drop(session_ctx);
-
-        let Some((msg_id, msg_content)) = last_user_msg else {
-            self.alert_dialog.set_message("No user message to revert.");
-            self.alert_dialog.open();
-            return;
-        };
-        let Some(client) = self.context.get_api_client() else {
-            return;
-        };
-        match client.revert_session(&session_id, &msg_id) {
-            Ok(_) => {
-                self.prompt.set_input(msg_content);
-                let _ = self.sync_session_from_server(&session_id);
-                self.alert_dialog
-                    .set_message("Message reverted. Prompt restored.");
-                self.alert_dialog.open();
-            }
-            Err(err) => {
-                self.alert_dialog
-                    .set_message(&format!("Failed to revert message:\n{}", err));
-                self.alert_dialog.open();
-            }
-        }
-    }
-
-    fn handle_redo(&mut self) {
-        let Some(_session_id) = self.current_session_id() else {
-            self.alert_dialog.set_message("No active session for redo.");
-            self.alert_dialog.open();
-            return;
-        };
-        // Redo re-submits the current prompt content (which was restored by undo)
-        let input = self.prompt.get_input().trim().to_string();
-        if input.is_empty() {
-            self.alert_dialog
-                .set_message("Nothing to redo. Prompt is empty.");
-            self.alert_dialog.open();
-            return;
-        }
-        // Re-submit the prompt to effectively redo
-        if let Err(err) = self.submit_prompt() {
-            self.alert_dialog
-                .set_message(&format!("Failed to redo:\n{}", err));
-            self.alert_dialog.open();
-        }
-    }
-
     fn handle_copy_session(&mut self) {
         let Some(session_id) = self.current_session_id() else {
             self.alert_dialog.set_message("No active session to copy.");
@@ -3307,32 +3335,7 @@ impl App {
         }
         let text = message_text(&message);
         let is_user = message.role == MessageRole::User;
-        let items = vec![
-            MessageActionItem {
-                action: MessageAction::JumpTo,
-                label: "Jump to",
-                description: "view message in session",
-                enabled: true,
-            },
-            MessageActionItem {
-                action: MessageAction::Revert,
-                label: "Revert",
-                description: "undo messages and file changes",
-                enabled: true,
-            },
-            MessageActionItem {
-                action: MessageAction::Copy,
-                label: "Copy",
-                description: "message text to clipboard",
-                enabled: !text.trim().is_empty(),
-            },
-            MessageActionItem {
-                action: MessageAction::Fork,
-                label: "Fork",
-                description: "create a new session",
-                enabled: is_user,
-            },
-        ];
+        let items = message_action_items(is_user, !text.trim().is_empty());
         self.message_actions_dialog
             .open(session_id, message_id.to_string(), items);
     }
@@ -3387,41 +3390,39 @@ impl App {
                     sv.scroll_to_message(&message_id);
                 }
             }
-            MessageAction::Revert => self.handle_revert_message(&session_id, &message_id),
             MessageAction::Copy => self.handle_copy_message(&session_id, &message_id),
             MessageAction::Fork => self.open_fork_dialog(Some(&message_id)),
         }
     }
 
-    /// Revert an arbitrary selected message, restoring the prompt when it is a
-    /// user message (vanilla Message Actions -> Revert).
-    fn handle_revert_message(&mut self, session_id: &str, message_id: &str) {
-        let Some(message) = self.message_by_id(session_id, message_id) else {
-            return;
-        };
-        let Some(client) = self.context.get_api_client() else {
-            return;
-        };
-        match client.revert_session(session_id, message_id) {
-            Ok(_) => {
-                if message.role == MessageRole::User {
-                    self.prompt.set_input(message.content.clone());
-                }
-                let _ = self.sync_session_from_server(session_id);
-                let text = if message.role == MessageRole::User {
-                    "Message reverted. Prompt restored."
-                } else {
-                    "Message reverted."
-                };
-                self.toast.show(ToastVariant::Success, text, 2400);
-            }
-            Err(err) => {
-                self.toast.show(
-                    ToastVariant::Error,
-                    &format!("Failed to revert message: {}", err),
-                    3000,
-                );
-            }
+    /// Confirm the focused Message Actions row. Closes the dialog and runs the
+    /// action when the row is enabled; a disabled row simply closes (keyboard
+    /// Enter parity). Shared by the Enter key and mouse row clicks.
+    fn confirm_selected_message_action(&mut self) {
+        let action = self.message_actions_dialog.selected_action();
+        let session_id = self
+            .message_actions_dialog
+            .session_id()
+            .map(|s| s.to_string());
+        let message_id = self
+            .message_actions_dialog
+            .message_id()
+            .map(|s| s.to_string());
+        self.message_actions_dialog.close();
+        if let (Some(action), Some(session_id), Some(message_id)) = (action, session_id, message_id)
+        {
+            self.run_message_action(action, session_id, message_id);
+        }
+    }
+
+    /// Confirm the selected fork entry. Shared by the Enter key and mouse row
+    /// clicks.
+    fn confirm_selected_fork(&mut self) {
+        let session_id = self.fork_dialog.session_id().map(|s| s.to_string());
+        let boundary = self.fork_dialog.selected_boundary();
+        self.fork_dialog.close();
+        if let (Some(sid), Some(boundary)) = (session_id, boundary) {
+            self.perform_fork(&sid, boundary);
         }
     }
 
@@ -3875,20 +3876,25 @@ impl App {
         });
         self.sync_current_model_variant();
 
+        let fallback_model = setup
+            .effective_model
+            .clone()
+            .or_else(|| {
+                default_model
+                    .get("ollama")
+                    .map(|model_id| format!("ollama/{}", model_id))
+            })
+            .or_else(|| {
+                default_model
+                    .iter()
+                    .next()
+                    .map(|(provider, model_id)| format!("{}/{}", provider, model_id))
+            });
+        self.base_model = fallback_model.clone();
         let model_missing = self.context.current_model.read().is_none();
         if model_missing {
-            if let Some(model_ref) = setup.effective_model.as_ref() {
+            if let Some(model_ref) = fallback_model.as_ref() {
                 self.set_active_model_selection(model_ref.clone(), provider_from_model(model_ref));
-            } else if let Some(model_id) = default_model.get("ollama") {
-                self.set_active_model_selection(
-                    format!("ollama/{}", model_id),
-                    Some("ollama".to_string()),
-                );
-            } else if let Some((provider, model_id)) = default_model.iter().next() {
-                self.set_active_model_selection(
-                    format!("{}/{}", provider, model_id),
-                    Some(provider.clone()),
-                );
             }
         }
 
@@ -3906,13 +3912,13 @@ impl App {
 
     fn handle_settings_key(&mut self, key: KeyEvent) -> bool {
         if let Some(mode) = self.settings_view.input_mode() {
+            if let Some(edit) = TextEdit::from_key(key) {
+                self.settings_view.apply_edit(edit);
+                return true;
+            }
             match key.code {
                 KeyCode::Esc => {
                     self.settings_view.cancel_input();
-                    return true;
-                }
-                KeyCode::Backspace => {
-                    self.settings_view.handle_backspace();
                     return true;
                 }
                 KeyCode::Enter if key.modifiers.is_empty() => {
@@ -3974,13 +3980,6 @@ impl App {
                     }
                     return true;
                 }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    self.settings_view.handle_input(c);
-                    return true;
-                }
                 _ => return true,
             }
         }
@@ -4033,24 +4032,27 @@ impl App {
                 true
             }
             KeyCode::Char('d') if key.modifiers.is_empty() => {
-                if let Some(client) = self.context.get_api_client() {
-                    match client.reset_model_selection() {
-                        Ok(reset) => {
-                            self.refresh_model_dialog();
-                            let _ = self.refresh_settings_auth_state();
-                            let message = if reset {
-                                "Model selection reset to default"
-                            } else {
-                                "No saved model selection to reset"
-                            };
-                            self.toast.show(ToastVariant::Success, message, 2400);
-                        }
-                        Err(err) => self.toast.show(
-                            ToastVariant::Error,
-                            &format!("Failed to reset model selection: {}", err),
-                            3200,
-                        ),
-                    }
+                self.pending_settings_confirmation =
+                    Some(SettingsConfirmation::ResetWorkspaceDefault);
+                self.alert_dialog.set_message(
+                    "Clear the workspace default model pin from tracked opencode.jsonc?\n\nThis removes only the top-level \"model\" key; comments and other keys are preserved.",
+                );
+                self.alert_dialog.set_confirm(true);
+                self.alert_dialog.open();
+                true
+            }
+            KeyCode::Char('w') if key.modifiers.is_empty() => {
+                if let Some((model_ref, _)) = self.settings_view.selected_model_ref(&self.context) {
+                    self.pending_settings_confirmation =
+                        Some(SettingsConfirmation::SetWorkspaceDefault {
+                            model_ref: model_ref.clone(),
+                        });
+                    self.alert_dialog.set_message(&format!(
+                        "Set workspace default model to {}?\n\nThis writes the top-level \"model\" key to tracked opencode.jsonc.",
+                        model_ref
+                    ));
+                    self.alert_dialog.set_confirm(true);
+                    self.alert_dialog.open();
                 }
                 true
             }
@@ -4119,7 +4121,7 @@ impl App {
                 if let Some((model_ref, provider_id)) =
                     self.settings_view.selected_model_ref(&self.context)
                 {
-                    self.persist_model_selection(model_ref, Some(provider_id));
+                    self.select_session_model(model_ref, Some(provider_id));
                 }
                 true
             }
@@ -4300,9 +4302,8 @@ impl App {
         };
 
         let permissions = client
-            .list_permissions()?
+            .list_session_permissions(session_id)?
             .into_iter()
-            .filter(|request| request.session_id == session_id)
             .map(|request| map_api_permission_request(&request))
             .collect::<Vec<_>>();
         self.context.set_pending_permissions(permissions.len());
@@ -4935,12 +4936,9 @@ impl App {
     /// assistant turn persists `model_provider`/`model_id`, so the newest
     /// recorded model is the durable source of truth for the session.
     ///
-    /// An explicit `--model` / `OPENCODE_TUI_MODEL` always wins, so a resumed
-    /// session can still be deliberately moved to a different model.
+    /// An explicit `--model` always wins, so a resumed session can still be
+    /// deliberately moved to a different model.
     fn apply_session_model(&mut self, session_id: &str) {
-        if self.explicit_model_override {
-            return;
-        }
         let recorded = {
             let session_ctx = self.context.session.read();
             session_ctx
@@ -4948,8 +4946,12 @@ impl App {
                 .get(session_id)
                 .and_then(|messages| session_model_from_messages(messages))
         };
-        let Some(model_ref) = recorded else {
-            // A brand-new session has no recorded turn; keep the current choice.
+        let target = if self.explicit_model_override {
+            self.base_model.clone()
+        } else {
+            recorded.or_else(|| self.base_model.clone())
+        };
+        let Some(model_ref) = target else {
             return;
         };
         if self.context.current_model.read().as_deref() == Some(model_ref.as_str()) {
@@ -4962,38 +4964,74 @@ impl App {
         self.set_active_model_selection(model_ref.clone(), provider_from_model(&model_ref));
     }
 
-    /// Persist a manually selected provider/model to the project-local runtime
-    /// config so it becomes the default for new sessions and future runs, then
-    /// make it the active in-memory selection.
-    fn persist_model_selection(&mut self, model_ref: String, provider: Option<String>) {
+    fn restore_default_model_selection(&mut self) {
+        let Some(model_ref) = self.base_model.clone() else {
+            return;
+        };
+        if self.context.current_model.read().as_deref() == Some(model_ref.as_str()) {
+            return;
+        }
+        self.set_active_model_selection(model_ref.clone(), provider_from_model(&model_ref));
+    }
+
+    /// Pick a model for the current session only. The next assistant turn
+    /// records it on the session; config is never modified by the picker.
+    fn select_session_model(&mut self, model_ref: String, provider: Option<String>) {
+        self.set_active_model_selection(model_ref.clone(), provider);
+        self.refresh_model_dialog();
+        let _ = self.refresh_settings_auth_state();
+        self.toast.show(
+            ToastVariant::Info,
+            &format!("Model set for this session: {}", model_ref),
+            2200,
+        );
+    }
+
+    fn confirm_pending_settings_action(&mut self) {
+        let Some(action) = self.pending_settings_confirmation.take() else {
+            return;
+        };
         let Some(client) = self.context.get_api_client() else {
-            self.set_active_model_selection(model_ref, provider);
             self.toast
                 .show(ToastVariant::Error, "No API client available", 2200);
             return;
         };
-
-        match client.patch_config(&crate::components::provider_selection_patch(
-            model_ref.clone(),
-        )) {
-            Ok(_) => {
-                self.set_active_model_selection(model_ref.clone(), provider);
-                self.refresh_model_dialog();
-                let _ = self.refresh_settings_auth_state();
-                self.toast.show(
-                    ToastVariant::Success,
-                    &format!("Model selection saved for new sessions: {}", model_ref),
-                    2400,
-                );
+        match action {
+            SettingsConfirmation::SetWorkspaceDefault { model_ref } => {
+                match client.set_workspace_default_model(&model_ref) {
+                    Ok(_) => {
+                        self.refresh_model_dialog();
+                        let _ = self.refresh_settings_auth_state();
+                        self.toast.show(
+                            ToastVariant::Success,
+                            &format!("Workspace default set to {} (opencode.jsonc)", model_ref),
+                            2400,
+                        );
+                    }
+                    Err(err) => self.toast.show(
+                        ToastVariant::Error,
+                        &format!("Failed to set workspace default: {}", err),
+                        3200,
+                    ),
+                }
             }
-            Err(err) => {
-                self.set_active_model_selection(model_ref, provider);
-                self.toast.show(
+            SettingsConfirmation::ResetWorkspaceDefault => match client.reset_model_selection() {
+                Ok(reset) => {
+                    self.refresh_model_dialog();
+                    let _ = self.refresh_settings_auth_state();
+                    let message = if reset {
+                        "Workspace default model cleared from opencode.jsonc"
+                    } else {
+                        "No workspace default model pin to clear"
+                    };
+                    self.toast.show(ToastVariant::Success, message, 2400);
+                }
+                Err(err) => self.toast.show(
                     ToastVariant::Error,
-                    &format!("Failed to persist provider selection: {}", err),
+                    &format!("Failed to clear workspace default: {}", err),
                     3200,
-                );
-            }
+                ),
+            },
         }
     }
 
@@ -5193,7 +5231,6 @@ impl App {
         session_ctx.session_status.remove(session_id);
         session_ctx.session_diff.remove(session_id);
         session_ctx.todos.remove(session_id);
-        session_ctx.revert.remove(session_id);
         if session_ctx.current_session_id.as_deref() == Some(session_id) {
             session_ctx.current_session_id = None;
         }
@@ -5208,7 +5245,6 @@ impl App {
         let optimistic_status = session_ctx.session_status.remove(optimistic_session_id);
         let optimistic_diff = session_ctx.session_diff.remove(optimistic_session_id);
         let optimistic_todos = session_ctx.todos.remove(optimistic_session_id);
-        let optimistic_revert = session_ctx.revert.remove(optimistic_session_id);
         session_ctx.sessions.remove(optimistic_session_id);
 
         let real_session_id = session.id.clone();
@@ -5230,9 +5266,6 @@ impl App {
         }
         if let Some(todos) = optimistic_todos {
             session_ctx.todos.insert(real_session_id.clone(), todos);
-        }
-        if let Some(revert) = optimistic_revert {
-            session_ctx.revert.insert(real_session_id, revert);
         }
     }
 
@@ -5298,7 +5331,6 @@ impl App {
         let messages = client.get_messages(session_id)?;
         let get_messages_elapsed = get_messages_started.elapsed();
         trace::record_sync(get_session_elapsed, get_messages_elapsed, messages.len());
-        let revert = session.revert.as_ref().map(map_api_revert);
 
         let mut session_ctx = self.context.session.write();
         session_ctx.upsert_session(map_api_session(&session));
@@ -5309,13 +5341,6 @@ impl App {
                 .map(map_api_message)
                 .collect::<Vec<Message>>(),
         );
-        if let Some(revert_info) = revert {
-            session_ctx
-                .revert
-                .insert(session_id.to_string(), revert_info);
-        } else {
-            session_ctx.revert.remove(session_id);
-        }
         drop(session_ctx);
 
         self.sync_pending_interactions(session_id)?;
@@ -5327,6 +5352,18 @@ impl App {
     fn set_session_status(&mut self, session_id: &str, status: SessionStatus) {
         let mut session_ctx = self.context.session.write();
         session_ctx.set_status(session_id, status);
+    }
+
+    fn refresh_session_status_from_server(&mut self, session_id: &str) {
+        let Some(client) = self.context.get_api_client() else {
+            return;
+        };
+        let Ok(status_map) = client.get_session_status() else {
+            return;
+        };
+        if let Some(info) = status_map.get(session_id) {
+            self.set_session_status(session_id, map_api_run_status(info));
+        }
     }
 
     fn sync_prompt_spinner_style(&mut self) {
@@ -6098,15 +6135,6 @@ fn map_api_message(message: &MessageInfo) -> Message {
     }
 }
 
-fn map_api_revert(revert: &SessionRevertInfo) -> RevertInfo {
-    RevertInfo {
-        message_id: revert.message_id.clone(),
-        part_id: revert.part_id.clone(),
-        snapshot: revert.snapshot.clone(),
-        diff: revert.diff.clone(),
-    }
-}
-
 fn map_api_message_part(part: &crate::api::MessagePart) -> Option<ContextMessagePart> {
     if part.part_type == "compaction" {
         let summary = part.text.clone().unwrap_or_default();
@@ -6340,42 +6368,6 @@ fn session_model_from_messages(messages: &[Message]) -> Option<String> {
     })
 }
 
-fn resolve_tui_base_url() -> String {
-    if let Ok(value) = std::env::var("OPENCODE_TUI_BASE_URL") {
-        let trimmed = value.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-
-    // Prefer a live backend endpoint over a hardcoded default. This avoids
-    // accidental 404s when localhost:3000 is occupied by a non-opencode service.
-    let candidates = [
-        "http://127.0.0.1:3000",
-        "http://localhost:3000",
-        "http://127.0.0.1:4096",
-        "http://localhost:4096",
-    ];
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(300))
-        .build()
-    {
-        Ok(client) => client,
-        Err(_) => return "http://localhost:3000".to_string(),
-    };
-
-    for base in candidates {
-        let health_url = format!("{}/health", base);
-        if let Ok(response) = client.get(&health_url).send() {
-            if response.status().is_success() {
-                return base.to_string();
-            }
-        }
-    }
-
-    "http://localhost:3000".to_string()
-}
-
 fn spawn_server_event_listener(event_tx: Sender<Event>, base_url: String) {
     thread::spawn(move || {
         // A local server that has answered at least once but then stops
@@ -6495,6 +6487,22 @@ fn forward_server_event(data_lines: &[String], event_tx: &Sender<Event>) {
             };
             let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
                 StateChange::SessionUpdated(session_id.to_string()),
+            )));
+        }
+        Some("permission.replied") => {
+            let Some(session_id) = session_id else {
+                return;
+            };
+            let request_id = value
+                .get("requestID")
+                .and_then(|item| item.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+                StateChange::PermissionReplied {
+                    session_id: session_id.to_string(),
+                    request_id,
+                },
             )));
         }
         Some("message.part.delta") => {
@@ -6778,6 +6786,26 @@ fn message_text(message: &Message) -> String {
     }
 }
 
+/// Items shown in the Message Actions menu. ORT intentionally omits vanilla's
+/// "Jump to" and "Revert" (the owner uses Fork/Copy, not jump or revert);
+/// timeline/keyboard jump still exist. The menu is Copy + Fork only.
+fn message_action_items(is_user: bool, has_text: bool) -> Vec<MessageActionItem> {
+    vec![
+        MessageActionItem {
+            action: MessageAction::Copy,
+            label: "Copy",
+            description: "message text to clipboard",
+            enabled: has_text,
+        },
+        MessageActionItem {
+            action: MessageAction::Fork,
+            label: "Fork",
+            description: "create a new session",
+            enabled: is_user,
+        },
+    ]
+}
+
 fn timeline_entries_from_messages(msgs: &[Message]) -> Vec<TimelineEntry> {
     msgs.iter()
         .filter(|m| m.role == MessageRole::User)
@@ -6815,6 +6843,63 @@ fn open_initial_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_or_descendant_matches_active_parent_and_rejects_siblings() {
+        let parent = |id: &str| -> Option<String> {
+            match id {
+                "child" => Some("parent".to_string()),
+                "grandchild" => Some("child".to_string()),
+                "sibling" => Some("other".to_string()),
+                _ => None,
+            }
+        };
+        assert!(is_session_or_descendant("parent", "parent", parent));
+        assert!(is_session_or_descendant("child", "parent", parent));
+        assert!(is_session_or_descendant("grandchild", "parent", parent));
+        assert!(!is_session_or_descendant("sibling", "parent", parent));
+        assert!(!is_session_or_descendant("parent", "child", parent));
+    }
+
+    #[test]
+    fn permission_replied_event_forwards_an_immediate_reconcile_signal() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        forward_server_event(
+            &[r#"{"type":"permission.replied","requestID":"perm_1","sessionID":"ses_a","reply":"once"}"#.to_string()],
+            &tx,
+        );
+        match rx.try_recv() {
+            Ok(Event::Custom(CustomEvent::StateChanged(StateChange::PermissionReplied {
+                session_id,
+                request_id,
+            }))) => {
+                assert_eq!(session_id, "ses_a");
+                assert_eq!(request_id, "perm_1");
+            }
+            other => panic!("unexpected event: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn message_actions_offer_copy_and_fork_only() {
+        let user = message_action_items(true, true);
+        let actions: Vec<MessageAction> = user.iter().map(|item| item.action).collect();
+        assert_eq!(actions, vec![MessageAction::Copy, MessageAction::Fork]);
+        assert!(
+            !actions.contains(&MessageAction::JumpTo),
+            "Jump to must not be shown in Message Actions"
+        );
+        assert!(user[1].enabled, "Fork is enabled for a user message");
+
+        let user_without_text = message_action_items(true, false);
+        assert!(!user_without_text[0].enabled, "Copy disabled without text");
+
+        let assistant = message_action_items(false, true);
+        assert!(
+            !assistant[1].enabled,
+            "Fork is disabled for a non-user message"
+        );
+    }
 
     #[test]
     fn input_command_action_only_matches_bare_update_commands() {

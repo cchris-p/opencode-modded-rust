@@ -119,6 +119,8 @@ pub struct ServerState {
     pub providers: RwLock<ProviderRegistry>,
     pub auth_manager: Arc<AuthManager>,
     pub event_bus: broadcast::Sender<String>,
+    /// Model passed explicitly at launch via `serve --model`.
+    pub launch_model: Option<String>,
     /// Lazily populated from `lsp` config per workspace root. Empty until a
     /// workspace is configured, so an unconfigured product starts no LSP server.
     pub lsp_registry: Arc<opencode_lsp::LspClientRegistry>,
@@ -154,6 +156,7 @@ impl ServerState {
             providers: RwLock::new(ProviderRegistry::new()),
             auth_manager: Arc::new(AuthManager::new()),
             event_bus: tx,
+            launch_model: None,
             lsp_registry: Arc::new(opencode_lsp::LspClientRegistry::new()),
             session_repo: None,
             message_repo: None,
@@ -604,7 +607,16 @@ fn spawn_models_dev_refresh(state: Arc<ServerState>) {
 }
 
 pub async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
-    let state = Arc::new(ServerState::new_with_storage_for_url(format!("http://{}", addr)).await?);
+    run_server_with_model(addr, None).await
+}
+
+pub async fn run_server_with_model(
+    addr: SocketAddr,
+    launch_model: Option<String>,
+) -> anyhow::Result<()> {
+    let mut state = ServerState::new_with_storage_for_url(format!("http://{}", addr)).await?;
+    state.launch_model = launch_model;
+    let state = Arc::new(state);
     spawn_models_dev_refresh(state.clone());
     let cwd = std::env::current_dir().unwrap_or_default();
     routes::configure_lsp_for_directory(&state.lsp_registry, &cwd).await;

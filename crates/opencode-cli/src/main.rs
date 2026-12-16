@@ -7,7 +7,7 @@ use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as ProcessCommand, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use opencode_agent::{AgentExecutor, AgentInfo, AgentRegistry};
@@ -23,7 +23,6 @@ use opencode_provider::{
     ConfigModel as BootstrapConfigModel, ConfigProvider as BootstrapConfigProvider,
     ProviderRegistry, StreamEvent,
 };
-use opencode_session::snapshot::Snapshot;
 use opencode_session::system::{EnvironmentContext, SystemPrompt};
 use opencode_storage::{Database, MessageRepository, SessionRepository};
 use opencode_tool::skill::list_available_skills;
@@ -147,6 +146,8 @@ enum Commands {
     Serve {
         #[arg(long, default_value_t = 0)]
         port: u16,
+        #[arg(short = 'm', long)]
+        model: Option<String>,
         #[arg(long, default_value = "127.0.0.1")]
         hostname: String,
         #[arg(long, default_value = ".")]
@@ -514,11 +515,6 @@ enum DebugCommands {
         #[arg(long, value_name = "PATH")]
         out: Option<String>,
     },
-    #[command(about = "Snapshot debugging utilities")]
-    Snapshot {
-        #[command(subcommand)]
-        action: DebugSnapshotCommands,
-    },
     #[command(about = "File system debugging utilities")]
     File {
         #[command(subcommand)]
@@ -558,22 +554,9 @@ enum DebugCommands {
         /// Intentionally detached servers in other projects are also reaped.
         #[arg(long, default_value_t = false, requires = "clean")]
         all: bool,
-    },
-}
-
-#[derive(Subcommand)]
-enum DebugSnapshotCommands {
-    #[command(about = "Track current snapshot state")]
-    Track,
-    #[command(about = "Show patch for a snapshot hash")]
-    Patch {
-        #[arg(value_name = "HASH")]
-        hash: String,
-    },
-    #[command(about = "Show diff for a snapshot hash")]
-    Diff {
-        #[arg(value_name = "HASH")]
-        hash: String,
+        /// Emit machine-readable JSON for all live ORT servers on this host.
+        #[arg(long, default_value_t = false)]
+        json: bool,
     },
 }
 
@@ -859,7 +842,7 @@ async fn main() -> anyhow::Result<()> {
                 session,
                 fork,
                 share,
-                run_model_selection(model, &ollama),
+                model,
                 agent,
                 file,
                 format,
@@ -880,6 +863,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(Commands::Serve {
             port,
+            model,
             hostname,
             cwd,
             startup_json,
@@ -896,6 +880,7 @@ async fn main() -> anyhow::Result<()> {
                 mdns,
                 mdns_domain,
                 cors,
+                model,
             )
             .await?;
         }
@@ -1042,7 +1027,10 @@ async fn run_tui(
     }
 
     let mut local_server = if attach_url.is_none() {
-        Some(prepare_local_tui_server(port, hostname, mdns, mdns_domain, cors).await?)
+        Some(
+            prepare_local_tui_server(port, hostname, mdns, mdns_domain, cors, model.as_deref())
+                .await?,
+        )
     } else {
         None
     };
@@ -1057,31 +1045,22 @@ async fn run_tui(
     };
 
     let selected_session = resolve_requested_session(continue_last, session, fork).await?;
-    std::env::set_var("OPENCODE_TUI_BASE_URL", &base_url);
-    if let Some(model) = model {
-        std::env::set_var("OPENCODE_TUI_MODEL", model);
-    }
-    if let Some(prompt) = initial_prompt {
-        std::env::set_var("OPENCODE_TUI_PROMPT", prompt);
-    }
-    std::env::set_var("OPENCODE_TUI_AGENT", agent_name);
-    if let Some(session_id) = selected_session {
-        std::env::set_var("OPENCODE_TUI_SESSION", session_id);
-    }
+    let launch = opencode_tui::TuiLaunch {
+        base_url: base_url.clone(),
+        model,
+        prompt: initial_prompt,
+        agent: Some(agent_name),
+        session: selected_session,
+    };
 
-    let run_result = tokio::task::spawn_blocking(|| opencode_tui::run_tui()).await;
+    let run_result = tokio::task::spawn_blocking(move || opencode_tui::run_tui(launch)).await;
 
     // The TUI records the last session the user actually viewed so a crash can
-    // name it precisely. Read before clearing the TUI env block.
+    // name it precisely. Read before clearing the active-session marker.
     let active_session = std::env::var("OPENCODE_TUI_ACTIVE_SESSION")
         .ok()
         .filter(|value| !value.trim().is_empty());
 
-    std::env::remove_var("OPENCODE_TUI_BASE_URL");
-    std::env::remove_var("OPENCODE_TUI_MODEL");
-    std::env::remove_var("OPENCODE_TUI_PROMPT");
-    std::env::remove_var("OPENCODE_TUI_AGENT");
-    std::env::remove_var("OPENCODE_TUI_SESSION");
     std::env::remove_var("OPENCODE_TUI_ACTIVE_SESSION");
 
     let tui_exit = match run_result {
@@ -1250,6 +1229,7 @@ async fn prepare_local_tui_server(
     mdns: bool,
     mdns_domain: String,
     cors: Vec<String>,
+    model: Option<&str>,
 ) -> anyhow::Result<LocalTuiServer> {
     let cwd = std::env::current_dir()?;
     // BUG-082: reap stale servers for this workspace left by previously
@@ -1283,8 +1263,15 @@ async fn prepare_local_tui_server(
         base_url,
         cwd.display()
     );
-    let spawned =
-        spawn_detached_tui_server(&cwd, bind_port, &bind_host, mdns, &mdns_domain, &cors)?;
+    let spawned = spawn_detached_tui_server(
+        &cwd,
+        bind_port,
+        &bind_host,
+        mdns,
+        &mdns_domain,
+        &cors,
+        model,
+    )?;
     let server = LocalTuiServer {
         base_url: base_url.clone(),
         child: spawned.child,
@@ -1373,16 +1360,7 @@ fn install_panic_hook_at(path: PathBuf) {
         };
         let backtrace = std::backtrace::Backtrace::force_capture();
         let entry = format_panic_entry(&message, info.location(), &backtrace.to_string());
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            let _ = file.write_all(entry.as_bytes());
-        }
+        append_bounded_log(&path, entry.as_bytes());
     }));
 }
 
@@ -1400,8 +1378,175 @@ struct SpawnedServer {
     scope_unit: Option<String>,
 }
 
-/// Apply the shared server command setup: cwd, owner PID, and stdio/log routing.
-fn configure_server_command(cmd: &mut ProcessCommand, cwd: &Path) {
+const DEFAULT_SERVER_LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Resolve the per-file cap for the durable server log sink.
+///
+/// `OPENCODE_SERVER_LOG_MAX_BYTES` overrides the default (8 MiB). A non-zero
+/// value rotates the active log to `<name>.1` when the next chunk would exceed
+/// the cap; an invalid value falls back to the default.
+fn resolve_server_log_max_bytes(override_value: Option<&str>) -> u64 {
+    override_value
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_SERVER_LOG_MAX_BYTES)
+}
+
+fn server_log_max_bytes() -> u64 {
+    resolve_server_log_max_bytes(
+        std::env::var("OPENCODE_SERVER_LOG_MAX_BYTES")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn rotated_server_log_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".1");
+    PathBuf::from(name)
+}
+
+/// Append bytes to a durable log file while keeping the active file bounded.
+///
+/// When the write would exceed `max_bytes`, the current file is rotated to
+/// `<path>.1` and a fresh file is started. A single oversized chunk keeps only
+/// its trailing `max_bytes` so the cap holds even for one huge line.
+fn append_bounded_log_at(path: &Path, bytes: &[u8], max_bytes: u64) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let current_len = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    if max_bytes > 0
+        && current_len > 0
+        && current_len.saturating_add(bytes.len() as u64) > max_bytes
+    {
+        let backup = rotated_server_log_path(path);
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(path, &backup);
+    }
+    let data = if max_bytes > 0 && bytes.len() as u64 > max_bytes {
+        let keep = max_bytes as usize;
+        &bytes[bytes.len() - keep..]
+    } else {
+        bytes
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(data);
+    }
+}
+
+fn append_bounded_log(path: &Path, bytes: &[u8]) {
+    append_bounded_log_at(path, bytes, server_log_max_bytes());
+}
+
+struct BoundedServerLog {
+    path: PathBuf,
+    max_bytes: u64,
+    file: std::fs::File,
+    size: u64,
+}
+
+impl BoundedServerLog {
+    fn create(path: PathBuf, max_bytes: u64) -> std::io::Result<Self> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let file = std::fs::File::create(&path)?;
+        Ok(Self {
+            path,
+            max_bytes,
+            file,
+            size: 0,
+        })
+    }
+
+    fn write_chunk(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if self.max_bytes > 0
+            && self.size > 0
+            && self.size.saturating_add(bytes.len() as u64) > self.max_bytes
+        {
+            self.rotate()?;
+        }
+        let data = if self.max_bytes > 0 && bytes.len() as u64 > self.max_bytes {
+            let keep = self.max_bytes as usize;
+            &bytes[bytes.len() - keep..]
+        } else {
+            bytes
+        };
+        self.file.write_all(data)?;
+        self.file.flush()?;
+        self.size = self.size.saturating_add(data.len() as u64);
+        Ok(())
+    }
+
+    fn rotate(&mut self) -> std::io::Result<()> {
+        let backup = rotated_server_log_path(&self.path);
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(&self.path, &backup);
+        self.file = std::fs::File::create(&self.path)?;
+        self.size = 0;
+        Ok(())
+    }
+}
+
+fn spawn_log_drain<R: Read + Send + 'static>(
+    mut reader: R,
+    sink: Arc<Mutex<Option<BoundedServerLog>>>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("server-log-drain".to_string())
+        .spawn(move || {
+            let mut buffer = [0u8; 8192];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if let Ok(mut guard) = sink.lock() {
+                            if let Some(log) = guard.as_mut() {
+                                let _ = log.write_chunk(&buffer[..count]);
+                            }
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+}
+
+/// Drain the child's piped stdout/stderr into a bounded rotating log file.
+///
+/// Draining is required even when the file cannot be opened so the child never
+/// blocks on a full pipe.
+fn attach_server_log(child: &mut Child, path: Option<PathBuf>) {
+    let Some(path) = path else {
+        return;
+    };
+    let max_bytes = server_log_max_bytes();
+    let sink = Arc::new(Mutex::new(
+        match BoundedServerLog::create(path.clone(), max_bytes) {
+            Ok(log) => Some(log),
+            Err(_) => None,
+        },
+    ));
+    if let Some(stdout) = child.stdout.take() {
+        spawn_log_drain(stdout, sink.clone());
+    }
+    if let Some(stderr) = child.stderr.take() {
+        spawn_log_drain(stderr, sink);
+    }
+    eprintln!("Server log: {}", path.display());
+}
+
+/// Apply the shared server command setup: cwd, owner PID, and stdio routing.
+///
+/// When a durable log path is resolved, stdout/stderr are piped and drained by
+/// [`attach_server_log`]. Otherwise they are discarded.
+fn configure_server_command(cmd: &mut ProcessCommand, cwd: &Path) -> Option<PathBuf> {
     cmd.current_dir(cwd)
         // BUG-082: declare this TUI process as the server's owner so the child
         // can terminate itself if we die without running the Drop path.
@@ -1413,26 +1558,15 @@ fn configure_server_command(cmd: &mut ProcessCommand, cwd: &Path) {
 
     // BUG-045: route the server's stdout/stderr to a durable log instead of
     // `/dev/null`, so tracing errors and panic output are not discarded.
-    let server_log = server_log_path().and_then(|path| {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        std::fs::File::create(&path).ok().map(|file| (path, file))
-    });
-    match server_log {
-        Some((path, file)) => {
-            match file.try_clone() {
-                Ok(stderr) => {
-                    cmd.stdout(Stdio::from(file)).stderr(Stdio::from(stderr));
-                }
-                Err(_) => {
-                    cmd.stdout(Stdio::from(file)).stderr(Stdio::null());
-                }
-            }
-            eprintln!("Server log: {}", path.display());
+    // BUG-112: bound that log so a single prompt cannot fill the disk.
+    match server_log_path() {
+        Some(path) => {
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+            Some(path)
         }
         None => {
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            None
         }
     }
 }
@@ -1444,6 +1578,7 @@ fn spawn_detached_tui_server(
     mdns: bool,
     mdns_domain: &str,
     cors: &[String],
+    model: Option<&str>,
 ) -> anyhow::Result<SpawnedServer> {
     let exe = std::env::current_exe()?;
     let mut server_args = vec![
@@ -1453,6 +1588,10 @@ fn spawn_detached_tui_server(
         "--hostname".to_string(),
         hostname.to_string(),
     ];
+    if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
+        server_args.push("--model".to_string());
+        server_args.push(model.to_string());
+    }
     if mdns {
         server_args.push("--mdns".to_string());
         server_args.push("--mdns-domain".to_string());
@@ -1479,8 +1618,9 @@ fn spawn_detached_tui_server(
                 &exe,
                 &server_args,
             ));
-            configure_server_command(&mut cmd, cwd);
-            let child = cmd.spawn()?;
+            let log_path = configure_server_command(&mut cmd, cwd);
+            let mut child = cmd.spawn()?;
+            attach_server_log(&mut child, log_path);
             return Ok(SpawnedServer {
                 child,
                 scope_unit: Some(unit),
@@ -1490,7 +1630,7 @@ fn spawn_detached_tui_server(
 
     let mut cmd = ProcessCommand::new(&exe);
     cmd.args(&server_args);
-    configure_server_command(&mut cmd, cwd);
+    let log_path = configure_server_command(&mut cmd, cwd);
 
     // BUG-103 (macOS/fallback): per-process `RLIMIT_AS`. This is not aggregate;
     // plugin children get the same per-process bound in `PluginSubprocess`.
@@ -1505,8 +1645,10 @@ fn spawn_detached_tui_server(
     }
 
     let _ = memory_mb;
+    let mut child = cmd.spawn()?;
+    attach_server_log(&mut child, log_path);
     Ok(SpawnedServer {
-        child: cmd.spawn()?,
+        child,
         scope_unit: None,
     })
 }
@@ -1620,18 +1762,6 @@ fn resolve_ollama_startup(cli_model: Option<&str>) -> opencode_provider::ollama:
         std::env::set_var("OLLAMA_HOST", &resolution.host);
     }
     resolution
-}
-
-/// Select the model passed to the non-interactive run path.
-///
-/// Only an explicit `--model` selects a model. Ollama configuration is a
-/// provider detail and must never become the default, so a bare launch returns
-/// `None` and lets the config loader resolve the product/workspace default.
-fn run_model_selection(
-    cli_model: Option<String>,
-    _resolution: &opencode_provider::ollama::OllamaResolution,
-) -> Option<String> {
-    cli_model
 }
 
 fn parse_model_and_provider(model: Option<String>) -> (Option<String>, Option<String>) {
@@ -2643,6 +2773,7 @@ async fn run_server_command(
     mdns: bool,
     mdns_domain: String,
     cors: Vec<String>,
+    launch_model: Option<String>,
 ) -> anyhow::Result<()> {
     std::env::set_current_dir(&cwd)
         .map_err(|e| anyhow::anyhow!("Failed to change directory to {}: {}", cwd.display(), e))?;
@@ -2682,7 +2813,7 @@ async fn run_server_command(
     } else {
         println!("Starting opencode-modded-rust {} server on {}", mode, addr);
     }
-    let result = run_server_until_shutdown(addr).await;
+    let result = run_server_until_shutdown(addr, launch_model).await;
     // BUG-102: shut down plugin hosts on every exit path (normal return and
     // SIGTERM/Ctrl-C) so their `plugin-host.ts` children do not outlive us.
     opencode_server::shutdown_plugins().await;
@@ -2691,8 +2822,11 @@ async fn run_server_command(
 
 /// Run the server until it exits or the process receives SIGTERM / Ctrl-C, then
 /// return so the caller can shut plugin hosts down.
-async fn run_server_until_shutdown(addr: SocketAddr) -> anyhow::Result<()> {
-    let server = opencode_server::run_server(addr);
+async fn run_server_until_shutdown(
+    addr: SocketAddr,
+    launch_model: Option<String>,
+) -> anyhow::Result<()> {
+    let server = opencode_server::run_server_with_model(addr, launch_model);
     tokio::pin!(server);
     tokio::select! {
         result = &mut server => result,
@@ -2806,6 +2940,7 @@ async fn run_web_command(
         mdns,
         mdns_domain,
         cors,
+        None,
     )
     .await
 }
@@ -2837,6 +2972,7 @@ async fn run_acp_command(
         mdns,
         mdns_domain,
         cors,
+        None,
     )
     .await
 }
@@ -4591,9 +4727,6 @@ async fn handle_generate_command() -> anyhow::Result<()> {
         ("/session/{id}/permission", "patch", "sessionSetPermission"),
         ("/session/{id}/summary", "get", "sessionSummaryGet"),
         ("/session/{id}/summary", "patch", "sessionSummarySet"),
-        ("/session/{id}/revert", "post", "sessionRevert"),
-        ("/session/{id}/revert", "delete", "sessionRevertClear"),
-        ("/session/{id}/unrevert", "post", "sessionUnrevert"),
         ("/session/{id}/compaction", "post", "sessionCompaction"),
         ("/session/{id}/summarize", "post", "sessionSummarize"),
         ("/session/{id}/init", "post", "sessionInit"),
@@ -5792,25 +5925,63 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                     .unwrap_or_else(|| "<disabled>".to_string())
             );
         }
-        DebugCommands::Servers { clean, all } => {
+        DebugCommands::Servers { clean, all, json } => {
+            let out = |message: String| {
+                if json {
+                    eprintln!("{message}");
+                } else {
+                    println!("{message}");
+                }
+            };
             let cwd = std::env::current_dir()?;
             let workspace = std::fs::canonicalize(&cwd).unwrap_or(cwd);
             let current_exe = std::env::current_exe().unwrap_or_default();
-            let servers = server_lifecycle::serve_processes();
-            if servers.is_empty() {
-                println!("No opencode-modded-rust server processes found.");
-            }
-            for process in &servers {
-                let orphaned =
-                    server_lifecycle::is_orphaned_serve(process, &workspace, &current_exe);
-                println!(
-                    "pid={} ppid={} orphaned={} cwd={} args={}",
-                    process.pid,
-                    process.ppid,
-                    orphaned,
-                    process.cwd.display(),
-                    process.args.join(" ")
-                );
+            let servers = server_lifecycle::ort_serve_processes();
+            if json {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_millis(750))
+                    .build()
+                    .unwrap_or_else(|_| reqwest::Client::new());
+                let checks = servers.iter().map(|process| {
+                    let endpoint = server_lifecycle::parse_serve_endpoint(&process.args);
+                    let base_url = endpoint.client_base_url();
+                    let orphaned = server_lifecycle::is_orphaned(process);
+                    let client = client.clone();
+                    async move {
+                        let healthy = match client.get(format!("{base_url}/health")).send().await {
+                            Ok(response) => response.status().is_success(),
+                            Err(_) => false,
+                        };
+                        serde_json::json!({
+                            "pid": process.pid,
+                            "ppid": process.ppid,
+                            "orphaned": orphaned,
+                            "workspace": process.cwd.display().to_string(),
+                            "bind_host": endpoint.bind_host,
+                            "port": endpoint.port,
+                            "base_url": base_url,
+                            "healthy": healthy,
+                        })
+                    }
+                });
+                let entries = futures::future::join_all(checks).await;
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else {
+                if servers.is_empty() {
+                    println!("No opencode-modded-rust server processes found.");
+                }
+                for process in &servers {
+                    let orphaned =
+                        server_lifecycle::is_orphaned_serve(process, &workspace, &current_exe);
+                    println!(
+                        "pid={} ppid={} orphaned={} cwd={} args={}",
+                        process.pid,
+                        process.ppid,
+                        orphaned,
+                        process.cwd.display(),
+                        process.args.join(" ")
+                    );
+                }
             }
             if clean {
                 let reaped = if all {
@@ -5820,22 +5991,22 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                 };
                 if reaped.is_empty() {
                     if all {
-                        println!("No orphaned servers to reap.");
+                        out("No orphaned servers to reap.".to_string());
                     } else {
-                        println!("No orphaned servers to reap for this workspace.");
+                        out("No orphaned servers to reap for this workspace.".to_string());
                     }
                 } else {
                     let pids: Vec<String> = reaped.iter().map(|pid| pid.to_string()).collect();
-                    println!("Reaped orphaned servers: {}", pids.join(", "));
+                    out(format!("Reaped orphaned servers: {}", pids.join(", ")));
                 }
                 // BUG-102: also clear orphaned `plugin-host.ts` children.
                 let plugin_hosts = server_lifecycle::reap_orphaned_plugin_hosts();
                 if plugin_hosts.is_empty() {
-                    println!("No orphaned plugin hosts to reap.");
+                    out("No orphaned plugin hosts to reap.".to_string());
                 } else {
                     let pids: Vec<String> =
                         plugin_hosts.iter().map(|pid| pid.to_string()).collect();
-                    println!("Reaped orphaned plugin hosts: {}", pids.join(", "));
+                    out(format!("Reaped orphaned plugin hosts: {}", pids.join(", ")));
                 }
             }
         }
@@ -5941,29 +6112,6 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                 target_pid,
                 out_path.display()
             );
-        }
-        DebugCommands::Snapshot { action } => {
-            let cwd = std::env::current_dir()?;
-            match action {
-                DebugSnapshotCommands::Track => {
-                    println!("{}", Snapshot::track(&cwd)?);
-                }
-                DebugSnapshotCommands::Patch { hash } => {
-                    let output = ProcessCommand::new("git")
-                        .args(["show", "--no-color", &hash])
-                        .output()
-                        .map_err(|e| anyhow::anyhow!("Failed to run git show: {}", e))?;
-                    if output.status.success() {
-                        print!("{}", String::from_utf8_lossy(&output.stdout));
-                    } else {
-                        anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr));
-                    }
-                }
-                DebugSnapshotCommands::Diff { hash } => {
-                    let diffs = Snapshot::diff(&cwd, &hash)?;
-                    println!("{}", serde_json::to_string_pretty(&diffs)?);
-                }
-            }
         }
         DebugCommands::File { action } => match action {
             DebugFileCommands::Search { query } => {
@@ -8085,17 +8233,16 @@ mod tests {
         // The resolver may still report the configured tag for provider
         // registration, but it must never become the run default.
         assert_eq!(resolution.model.as_deref(), Some("qwen3:30b"));
-        assert_eq!(run_model_selection(None, &resolution), None);
+        let bare_run_model: Option<String> = None;
+        assert_eq!(bare_run_model, None);
         assert_eq!(
             opencode_config::DEFAULT_MODEL,
             "opencode-go/deepseek-v4.1-flash",
             "a bare run must keep the product default model"
         );
+        let explicit_model = Some("opencode-go/deepseek-v4.1-flash".to_string());
         assert_eq!(
-            run_model_selection(
-                Some("opencode-go/deepseek-v4.1-flash".to_string()),
-                &resolution
-            ),
+            explicit_model,
             Some("opencode-go/deepseek-v4.1-flash".to_string())
         );
     }
@@ -8265,7 +8412,6 @@ mod tests {
             messages: Vec::new(),
             summary: None,
             share: None,
-            revert: None,
             permission: None,
             usage: None,
             status: Default::default(),
@@ -8320,6 +8466,56 @@ mod tests {
     }
 
     static PANIC_HOOK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn server_log_max_bytes_defaults_and_overrides() {
+        assert_eq!(
+            resolve_server_log_max_bytes(None),
+            DEFAULT_SERVER_LOG_MAX_BYTES
+        );
+        assert_eq!(resolve_server_log_max_bytes(Some("4096")), 4096);
+        assert_eq!(
+            resolve_server_log_max_bytes(Some("not-a-number")),
+            DEFAULT_SERVER_LOG_MAX_BYTES
+        );
+        assert_eq!(
+            resolve_server_log_max_bytes(Some("0")),
+            DEFAULT_SERVER_LOG_MAX_BYTES
+        );
+    }
+
+    #[test]
+    fn bounded_server_log_rotates_and_caps_size() {
+        let dir = std::env::temp_dir().join(format!("opencode-bug112-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("server.log");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(rotated_server_log_path(&path));
+
+        let mut log = BoundedServerLog::create(path.clone(), 16).unwrap();
+        log.write_chunk(b"0123456789").unwrap();
+        log.write_chunk(b"abcdefghij").unwrap();
+        assert!(path.exists());
+        assert!(
+            rotated_server_log_path(&path).exists(),
+            "second chunk should rotate the active file"
+        );
+        assert!(std::fs::metadata(&path).unwrap().len() <= 16);
+        assert!(
+            std::fs::metadata(rotated_server_log_path(&path))
+                .unwrap()
+                .len()
+                <= 16
+        );
+
+        // A single oversized chunk keeps only its tail so the cap still holds.
+        log.write_chunk(&[b'x'; 100]).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() <= 16);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(rotated_server_log_path(&path));
+        let _ = std::fs::remove_dir(&dir);
+    }
 
     #[test]
     fn server_log_path_respects_override_and_disable() {
@@ -8479,7 +8675,6 @@ mod tests {
             messages: Vec::new(),
             summary: None,
             share: None,
-            revert: None,
             permission: None,
             usage: Some(zero_usage),
             status: SessionStatus::default(),

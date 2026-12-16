@@ -38,6 +38,13 @@ struct ThinkingToggleHit {
     reasoning_id: String,
 }
 
+/// Click target for a concealed code block nested inside a reasoning body.
+struct ThinkingCodeToggleHit {
+    start_line: usize,
+    end_line: usize,
+    code_id: String,
+}
+
 struct ToolToggleHit {
     line_index: usize,
     tool_id: String,
@@ -59,12 +66,15 @@ struct RenderedBody {
     lines: Vec<Line<'static>>,
     copy_rows: Vec<CopyRow>,
     thinking_hits: Vec<ThinkingToggleHit>,
+    thinking_code_hits: Vec<ThinkingCodeToggleHit>,
     tool_hits: Vec<ToolToggleHit>,
 }
 
 /// Everything a single message needs to be laid out, borrowed for one frame.
 struct MessageRenderCtx<'a> {
     messages: &'a [Message],
+    focused_message: Option<&'a str>,
+    hovered_message: Option<&'a str>,
     last_assistant_idx: Option<usize>,
     pending_assistant_idx: Option<usize>,
     theme: &'a crate::theme::Theme,
@@ -80,6 +90,7 @@ struct MessageRenderCtx<'a> {
     show_terminal_output: bool,
     semantic_hl: bool,
     collapsed_reasoning: &'a HashSet<String>,
+    expanded_reasoning_code: &'a HashSet<String>,
     expanded_tool_calls: &'a HashSet<String>,
     keybind: &'a crate::context::KeybindRegistry,
     include_background_subagents: bool,
@@ -98,7 +109,9 @@ pub struct SessionView {
     measured_line_count: usize,
     messages_viewport_height: usize,
     collapsed_reasoning: HashSet<String>,
+    expanded_reasoning_code: HashSet<String>,
     thinking_toggle_hits: Vec<ThinkingToggleHit>,
+    thinking_code_toggle_hits: Vec<ThinkingCodeToggleHit>,
     expanded_tool_calls: HashSet<String>,
     tool_toggle_hits: Vec<ToolToggleHit>,
     last_messages_area: Option<Rect>,
@@ -110,12 +123,18 @@ pub struct SessionView {
     /// only when the pointer did not become a drag selection.
     pending_message_click: Option<String>,
     /// Most recently clicked or jumped-to message, used by the keyboard action
-    /// path (`/actions`) when it needs a focused message.
+    /// path (`/actions`) when it needs a focused message and for selected-message
+    /// styling.
     focused_message: Option<String>,
+    /// Message currently under the mouse pointer (for hover styling).
+    hovered_message: Option<String>,
+    /// Absolute transcript line at which the current `line_to_message` Vec
+    /// begins. `line_to_message` is window-relative, so a click that resolves an
+    /// absolute line must subtract this before indexing.
+    window_start_line: usize,
     line_to_message: Vec<Option<String>>,
     copy_rows: HashMap<usize, CopyRow>,
     layout_cache: HashMap<String, CachedMessageLayout>,
-    revert_layout: Option<(u64, usize)>,
     sidebar_state: SidebarState,
     sidebar_close_button_area: Option<Rect>,
     sidebar_open_button_area: Option<Rect>,
@@ -131,17 +150,20 @@ impl SessionView {
             measured_line_count: 0,
             messages_viewport_height: 0,
             collapsed_reasoning: HashSet::new(),
+            expanded_reasoning_code: HashSet::new(),
             thinking_toggle_hits: Vec::new(),
+            thinking_code_toggle_hits: Vec::new(),
             expanded_tool_calls: HashSet::new(),
             tool_toggle_hits: Vec::new(),
             last_messages_area: None,
             follow_suspended: false,
             pending_message_click: None,
             focused_message: None,
+            hovered_message: None,
+            window_start_line: 0,
             line_to_message: Vec::new(),
             copy_rows: HashMap::new(),
             layout_cache: HashMap::new(),
-            revert_layout: None,
             sidebar_state: SidebarState::default(),
             sidebar_close_button_area: None,
             sidebar_open_button_area: None,
@@ -718,8 +740,6 @@ impl SessionView {
             .messages
             .get(&self.session_id)
             .unwrap_or(&empty_messages);
-        let revert_info = session_ctx.revert.get(&self.session_id).cloned();
-
         let last_assistant_idx = messages
             .iter()
             .rposition(|m| matches!(m.role, MessageRole::Assistant));
@@ -737,9 +757,12 @@ impl SessionView {
         awaiting_input.hash(&mut globals_hasher);
         last_assistant_idx.hash(&mut globals_hasher);
         pending_assistant_idx.hash(&mut globals_hasher);
-        revert_info.is_some().hash(&mut globals_hasher);
-        toggle_state_hash(&self.collapsed_reasoning, &self.expanded_tool_calls)
-            .hash(&mut globals_hasher);
+        toggle_state_hash(
+            &self.collapsed_reasoning,
+            &self.expanded_tool_calls,
+            &self.expanded_reasoning_code,
+        )
+        .hash(&mut globals_hasher);
         keybind
             .leader_chord("session_child_first")
             .hash(&mut globals_hasher);
@@ -747,6 +770,8 @@ impl SessionView {
 
         let ctx = MessageRenderCtx {
             messages,
+            focused_message: self.focused_message.as_deref(),
+            hovered_message: self.hovered_message.as_deref(),
             last_assistant_idx,
             pending_assistant_idx,
             theme: &theme,
@@ -762,6 +787,7 @@ impl SessionView {
             show_terminal_output,
             semantic_hl,
             collapsed_reasoning: &self.collapsed_reasoning,
+            expanded_reasoning_code: &self.expanded_reasoning_code,
             expanded_tool_calls: &self.expanded_tool_calls,
             keybind: &keybind,
             include_background_subagents,
@@ -775,30 +801,6 @@ impl SessionView {
         // assistant turn, including its thinking block) and rely on the
         // explicit `queued` marker for the QUEUED badge.
         let order = render_order(messages);
-
-        // Revert card: rendered only when its inputs change, otherwise reused.
-        if revert_info.is_none() {
-            self.revert_layout = None;
-        }
-        let mut revert_height = 0usize;
-        if let Some(revert) = revert_info.as_ref() {
-            let sig = hash_revert(revert, content_width);
-            revert_height = match self.revert_layout {
-                Some((cached_sig, cached_height)) if cached_sig == sig => cached_height,
-                _ => {
-                    let card = super::revert_card::render_revert_card(revert, &theme);
-                    let painted = paint_block_lines(
-                        card,
-                        theme.background_panel,
-                        theme.warning,
-                        content_width,
-                    );
-                    let height = painted.len();
-                    self.revert_layout = Some((sig, height));
-                    height
-                }
-            };
-        }
 
         // Pass 1: ensure every message has a valid cached height. Only messages
         // whose rendering inputs changed are laid out here; the rest reuse the
@@ -826,12 +828,6 @@ impl SessionView {
         // Virtual whole-session line total so scroll, follow and scrollbar keep
         // whole-session semantics even though only a window is laid out.
         let mut total_lines = 0usize;
-        if revert_info.is_some() {
-            total_lines += revert_height;
-            if !messages.is_empty() {
-                total_lines += 1;
-            }
-        }
         for (pos, &idx) in order.iter().enumerate() {
             total_lines += ordered_spacing(messages, &order, pos) + heights[idx];
         }
@@ -862,38 +858,11 @@ impl SessionView {
         let mut copy_rows: Vec<CopyRow> = Vec::new();
         let mut line_to_message: Vec<Option<String>> = Vec::new();
         let mut thinking_hits: Vec<ThinkingToggleHit> = Vec::new();
+        let mut thinking_code_hits: Vec<ThinkingCodeToggleHit> = Vec::new();
         let mut tool_hits: Vec<ToolToggleHit> = Vec::new();
         let mut window_start_line = 0usize;
         let mut started = false;
         let mut cursor = 0usize;
-
-        if let Some(revert) = revert_info.as_ref() {
-            if cursor < window_end && cursor + revert_height > window_start {
-                if !started {
-                    window_start_line = cursor;
-                    started = true;
-                }
-                let card = super::revert_card::render_revert_card(revert, &theme);
-                let painted =
-                    paint_block_lines(card, theme.background_panel, theme.warning, content_width);
-                append_non_message_lines(&mut lines, &mut line_to_message, painted);
-                line_is_queued.resize(lines.len(), false);
-                copy_rows.resize(lines.len(), CopyRow::Normal);
-            }
-            cursor += revert_height;
-            if !messages.is_empty() {
-                if cursor < window_end && cursor + 1 > window_start {
-                    if !started {
-                        window_start_line = cursor;
-                        started = true;
-                    }
-                    push_spacing_lines(&mut lines, &mut line_to_message, 1);
-                    line_is_queued.resize(lines.len(), false);
-                    copy_rows.resize(lines.len(), CopyRow::Normal);
-                }
-                cursor += 1;
-            }
-        }
 
         for (pos, &idx) in order.iter().enumerate() {
             let msg = &messages[idx];
@@ -925,6 +894,13 @@ impl SessionView {
                         reasoning_id: hit.reasoning_id.clone(),
                     });
                 }
+                for hit in &body.thinking_code_hits {
+                    thinking_code_hits.push(ThinkingCodeToggleHit {
+                        start_line: base + hit.start_line,
+                        end_line: base + hit.end_line,
+                        code_id: hit.code_id.clone(),
+                    });
+                }
                 for hit in &body.tool_hits {
                     tool_hits.push(ToolToggleHit {
                         line_index: base + hit.line_index,
@@ -950,13 +926,27 @@ impl SessionView {
             cursor = body_end;
         }
 
+        // A selected message paints an orange bar at its left frame. Derive the
+        // per-line flag from the same message mapping the click/hover paths use,
+        // so the bar always marks the message Message Actions will act on.
+        let selected_id = self.focused_message.as_deref();
+        let line_is_selected: Vec<bool> = line_to_message
+            .iter()
+            .map(|id| match (id.as_deref(), selected_id) {
+                (Some(message), Some(selected)) => message == selected,
+                _ => false,
+            })
+            .collect();
+
         self.line_to_message = line_to_message;
         self.thinking_toggle_hits = thinking_hits;
+        self.thinking_code_toggle_hits = thinking_code_hits;
         self.tool_toggle_hits = tool_hits;
         self.copy_rows.clear();
         if !started {
             window_start_line = self.scroll_offset;
         }
+        self.window_start_line = window_start_line;
         for (idx, row) in copy_rows.into_iter().enumerate() {
             self.copy_rows.insert(window_start_line + idx, row);
         }
@@ -966,9 +956,9 @@ impl SessionView {
             .saturating_sub(window_start_line)
             .min(u16::MAX as usize) as u16;
         // Paint the transcript's left frame as part of each line instead of a
-        // block border. A queued line's frame cell is the orange strip itself,
-        // so it starts at the same column as the prompt input box border.
-        let window_lines = paint_left_frame(lines, &line_is_queued, &theme);
+        // block border. A queued/selected line's frame cell is the orange strip
+        // itself, so it starts at the same column as the prompt input box border.
+        let window_lines = paint_left_frame(lines, &line_is_queued, &line_is_selected, &theme);
         // Keep the frame continuous through any empty rows below the content
         // window, matching the previous block-border behavior.
         frame.render_widget(
@@ -1026,6 +1016,19 @@ impl SessionView {
             return true;
         }
 
+        if let Some(code_id) = self
+            .thinking_code_toggle_hits
+            .iter()
+            .find(|hit| hit.start_line <= line_index && line_index <= hit.end_line)
+            .map(|hit| hit.code_id.clone())
+        {
+            if !self.expanded_reasoning_code.insert(code_id.clone()) {
+                self.expanded_reasoning_code.remove(&code_id);
+            }
+            self.pending_message_click = None;
+            return true;
+        }
+
         let reasoning_hit = self
             .thinking_toggle_hits
             .iter()
@@ -1044,9 +1047,13 @@ impl SessionView {
         // A plain transcript click lands on a message: remember it so the app
         // can open Message Actions on mouse-up when this was not a drag
         // selection. Non-message rows (spacing, footer chrome) clear the target.
-        let message_id = self
-            .line_to_message
-            .get(line_index)
+        //
+        // `line_index` is absolute, but `line_to_message` is built relative to
+        // the render window, so translate into window coordinates first (the
+        // same way `copy_rows` and the tool/thinking hit maps are indexed).
+        let message_id = line_index
+            .checked_sub(self.window_start_line)
+            .and_then(|relative| self.line_to_message.get(relative))
             .and_then(|id| id.clone());
         self.focused_message = message_id.clone();
         self.pending_message_click = message_id;
@@ -1066,6 +1073,36 @@ impl SessionView {
     /// Message most recently clicked or jumped to, for the keyboard action path.
     pub fn focused_message(&self) -> Option<&str> {
         self.focused_message.as_deref()
+    }
+
+    /// Message currently under the mouse pointer (hover styling).
+    pub fn hovered_message(&self) -> Option<&str> {
+        self.hovered_message.as_deref()
+    }
+
+    /// Resolve a screen point to the message under it, using the same absolute
+    /// -> window mapping as clicks. `None` outside the transcript or on a
+    /// non-message row (spacing/footer cron).
+    pub fn message_at_screen(&self, col: u16, row: u16) -> Option<String> {
+        if !self.is_point_in_messages(col, row) {
+            return None;
+        }
+        let area = self.last_messages_area?;
+        let line_index = self.scroll_offset + usize::from(row.saturating_sub(area.y));
+        line_index
+            .checked_sub(self.window_start_line)
+            .and_then(|relative| self.line_to_message.get(relative))
+            .and_then(|id| id.clone())
+    }
+
+    /// Update the hovered message. Returns true when it changed and the view
+    /// must repaint.
+    pub fn set_hovered_message(&mut self, message_id: Option<String>) -> bool {
+        if self.hovered_message == message_id {
+            return false;
+        }
+        self.hovered_message = message_id;
+        true
     }
 
     pub fn handle_sidebar_click(&mut self, col: u16, row: u16) -> bool {
@@ -1214,10 +1251,6 @@ impl SessionView {
             .position(|&idx| messages[idx].id == message_id)?;
 
         let mut total = 0usize;
-        if session_ctx.revert.contains_key(&self.session_id) {
-            total += self.revert_layout.map(|(_, height)| height).unwrap_or(0);
-            total += 1;
-        }
         for prev_pos in 0..pos {
             let idx = order[prev_pos];
             let msg = &messages[idx];
@@ -1432,6 +1465,13 @@ fn message_sig(ctx: &MessageRenderCtx, msg: &Message, idx: usize, globals_hash: 
     is_queued.hash(&mut h);
     msg.acknowledged.hash(&mut h);
 
+    // Selected/hover styling changes the painted body, so the affected message
+    // must re-layout. Hashing it per message (rather than only in `globals`)
+    // limits the invalidation to the message whose hover/selection changed.
+    let id = msg.id.as_str();
+    (ctx.focused_message == Some(id)).hash(&mut h);
+    (ctx.hovered_message == Some(id)).hash(&mut h);
+
     let is_active = matches!(msg.role, MessageRole::Assistant)
         && ctx.last_assistant_idx == Some(idx)
         && msg.finish.is_none()
@@ -1446,7 +1486,11 @@ fn message_sig(ctx: &MessageRenderCtx, msg: &Message, idx: usize, globals_hash: 
 }
 
 /// Order-independent hash of the collapse/expand toggle sets.
-fn toggle_state_hash(collapsed: &HashSet<String>, expanded: &HashSet<String>) -> u64 {
+fn toggle_state_hash(
+    collapsed: &HashSet<String>,
+    expanded: &HashSet<String>,
+    expanded_code: &HashSet<String>,
+) -> u64 {
     let mut acc: u64 =
         (collapsed.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (expanded.len() as u64);
     for id in collapsed {
@@ -1459,17 +1503,12 @@ fn toggle_state_hash(collapsed: &HashSet<String>, expanded: &HashSet<String>) ->
         id.hash(&mut h);
         acc ^= h.finish();
     }
+    for id in expanded_code {
+        let mut h = DefaultHasher::new();
+        id.hash(&mut h);
+        acc ^= h.finish().wrapping_mul(31);
+    }
     acc
-}
-
-fn hash_revert(revert: &crate::context::RevertInfo, content_width: usize) -> u64 {
-    let mut h = DefaultHasher::new();
-    revert.message_id.hash(&mut h);
-    revert.part_id.hash(&mut h);
-    revert.snapshot.hash(&mut h);
-    revert.diff.hash(&mut h);
-    content_width.hash(&mut h);
-    h.finish()
 }
 
 /// A tool-call step is finalized with `finish_reason` set before its tools run,
@@ -1495,14 +1534,23 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
     match msg.role {
         MessageRole::User => {
             let is_queued = is_queue_message(msg, idx, ctx.pending_assistant_idx);
+            let is_selected = ctx.focused_message == Some(msg.id.as_str());
+            let is_hovered = !is_selected && ctx.hovered_message == Some(msg.id.as_str());
             let (message_bg, message_border) = if is_queued {
                 (
                     message_palette::queued_message_bg(ctx.theme),
                     message_palette::queued_border_color(ctx.theme),
                 )
             } else {
+                let bg = if is_selected {
+                    message_palette::selected_message_bg(ctx.theme)
+                } else if is_hovered {
+                    message_palette::user_message_hover_bg(ctx.theme)
+                } else {
+                    ctx.user_bg
+                };
                 (
-                    ctx.user_bg,
+                    bg,
                     user_border_color_for_agent(msg.agent.as_deref(), ctx.theme),
                 )
             };
@@ -1524,7 +1572,11 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
             );
         }
         MessageRole::Assistant => {
-            let message_bg = ctx.assistant_bg;
+            let message_bg = if ctx.focused_message == Some(msg.id.as_str()) {
+                message_palette::selected_message_bg(ctx.theme)
+            } else {
+                ctx.assistant_bg
+            };
             let message_border = ctx.assistant_border;
             let message_thinking_bg = ctx.thinking_bg;
             let message_thinking_border = ctx.thinking_border;
@@ -1632,9 +1684,21 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                                 }
                                 let reasoning_id = format!("{}:{part_idx}", msg.id);
                                 let collapsed = ctx.collapsed_reasoning.contains(&reasoning_id);
+                                let code_id_prefix = format!("{}:{part_idx}:code:", msg.id);
+                                let expanded_code_blocks: HashSet<usize> = ctx
+                                    .expanded_reasoning_code
+                                    .iter()
+                                    .filter_map(|id| {
+                                        id.strip_prefix(&code_id_prefix)
+                                            .and_then(|suffix| suffix.parse::<usize>().ok())
+                                    })
+                                    .collect();
                                 let start_line = lines.len();
                                 let rendered = super::session_text::render_reasoning_part(
-                                    text, ctx.theme, collapsed,
+                                    text,
+                                    ctx.theme,
+                                    collapsed,
+                                    &expanded_code_blocks,
                                 );
                                 if !rendered.lines.is_empty() {
                                     let collapsible = rendered.collapsible;
@@ -1660,6 +1724,33 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                                             })
                                             .unwrap_or(0)
                                     };
+                                    // Map reasoning-body line indices to painted rows before
+                                    // the lines are consumed. `paint_block_lines` prepends one
+                                    // padding row and wraps every logical line.
+                                    let mut painted_offsets =
+                                        Vec::with_capacity(rendered.lines.len());
+                                    let mut painted_cursor = 0usize;
+                                    for line in &rendered.lines {
+                                        painted_offsets.push(painted_cursor);
+                                        painted_cursor +=
+                                            painted_line_height(line, ctx.content_width);
+                                    }
+                                    let code_hit_rows: Vec<ThinkingCodeToggleHit> = rendered
+                                        .code_hits
+                                        .iter()
+                                        .map(|hit| ThinkingCodeToggleHit {
+                                            start_line: start_line
+                                                + 1
+                                                + painted_offsets[hit.start_line],
+                                            end_line: start_line
+                                                + 1
+                                                + painted_offsets[hit.end_line],
+                                            code_id: format!(
+                                                "{}:{}:code:{}",
+                                                msg.id, part_idx, hit.block_index
+                                            ),
+                                        })
+                                        .collect();
                                     let painted = paint_block_lines(
                                         rendered.lines,
                                         message_thinking_bg,
@@ -1672,6 +1763,7 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                                         &msg.id,
                                         painted,
                                     );
+                                    out.thinking_code_hits.extend(code_hit_rows);
                                     if collapsible {
                                         let header_start = start_line + 1;
                                         let header_end =
@@ -2104,20 +2196,6 @@ fn append_message_lines(
     lines.extend(new_lines);
 }
 
-fn append_non_message_lines(
-    lines: &mut Vec<Line<'static>>,
-    line_to_message: &mut Vec<Option<String>>,
-    new_lines: Vec<Line<'static>>,
-) {
-    if new_lines.is_empty() {
-        return;
-    }
-    for _ in 0..new_lines.len() {
-        line_to_message.push(None);
-    }
-    lines.extend(new_lines);
-}
-
 struct ToolRunSummary {
     count: usize,
     state: super::session_tool::ToolState,
@@ -2263,14 +2341,17 @@ fn append_rendered_tool_call(
 fn paint_left_frame(
     lines: Vec<Line<'static>>,
     line_is_queued: &[bool],
+    line_is_selected: &[bool],
     theme: &crate::theme::Theme,
 ) -> Vec<Line<'static>> {
     let queued_color = message_palette::queued_border_color(theme);
+    let selected_color = message_palette::selected_message_border(theme);
     lines
         .into_iter()
         .enumerate()
         .map(|(idx, mut line)| {
             let is_queued = line_is_queued.get(idx).copied().unwrap_or(false);
+            let is_selected = line_is_selected.get(idx).copied().unwrap_or(false);
             let background = line
                 .style
                 .bg
@@ -2287,6 +2368,8 @@ fn paint_left_frame(
             }
             let (glyph, color) = if is_queued {
                 ("┃", queued_color)
+            } else if is_selected {
+                ("┃", selected_color)
             } else {
                 ("│", theme.border)
             };
@@ -3970,6 +4053,87 @@ mod tests {
         );
     }
 
+    #[test]
+    fn clicking_a_concealed_reasoning_code_block_expands_it_in_place() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        *context.show_thinking.write() = true;
+        let session_id = "test-session".to_string();
+        context.session.write().set_messages(
+            &session_id,
+            vec![reasoning_message(
+                "m1",
+                "before\n```rust\nfn main() {}\n```\nafter",
+            )],
+        );
+
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id.clone());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+
+        fn draw(terminal: &mut Terminal<TestBackend>, session: &mut SessionView, prompt: &Prompt) {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), prompt);
+                })
+                .expect("draw");
+        }
+
+        draw(&mut terminal, &mut session, &prompt);
+        draw(&mut terminal, &mut session, &prompt);
+
+        assert_eq!(
+            row_containing(&terminal, "▶ [rust - 1 lines]").len(),
+            1,
+            "collapsed inner code block should show its summary"
+        );
+        assert!(
+            row_containing(&terminal, "fn main").is_empty(),
+            "code must stay hidden until expanded"
+        );
+
+        let summary_row =
+            u16::try_from(row_containing(&terminal, "▶ [rust - 1 lines]")[0]).expect("fits u16");
+        let area = session.last_messages_area.expect("messages area");
+        assert!(
+            session.handle_click(area.x + 1, summary_row),
+            "clicking the concealed code summary must register as a toggle"
+        );
+
+        draw(&mut terminal, &mut session, &prompt);
+        assert!(
+            !row_containing(&terminal, "fn main").is_empty(),
+            "expanded inner code block must render its source"
+        );
+        assert!(
+            row_containing(&terminal, "▶ [rust - 1 lines]").is_empty(),
+            "summary is replaced by the expanded block"
+        );
+        assert_eq!(
+            row_containing(&terminal, "[click to collapse]").len(),
+            1,
+            "the enclosing thinking block must remain expanded"
+        );
+
+        let label_row = u16::try_from(row_containing(&terminal, "▾")[0]).expect("fits u16");
+        assert!(
+            session.handle_click(area.x + 1, label_row),
+            "clicking the expanded label must collapse the inner block"
+        );
+        draw(&mut terminal, &mut session, &prompt);
+        assert_eq!(
+            row_containing(&terminal, "▶ [rust - 1 lines]").len(),
+            1,
+            "inner block collapses back to its summary"
+        );
+        assert!(
+            row_containing(&terminal, "fn main").is_empty(),
+            "collapsed inner block hides its source again"
+        );
+    }
+
     fn rendered_code_rows(text: &str, width: usize) -> Vec<CopyRow> {
         let theme = crate::theme::Theme::dark();
         let rendered = crate::components::session_text::render_text_part_with_code(
@@ -4195,6 +4359,221 @@ mod tests {
         assert_eq!(session.take_pending_message_click().as_deref(), Some("m1"));
         assert_eq!(session.focused_message(), Some("m1"));
         assert_eq!(session.take_pending_message_click(), None);
+    }
+
+    #[test]
+    fn scrolled_click_maps_to_the_correct_message() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        let session_id = "scrolled-click-session".to_string();
+        let messages: Vec<Message> = (0..200)
+            .map(|i| {
+                let role = if i % 2 == 0 {
+                    MessageRole::User
+                } else {
+                    MessageRole::Assistant
+                };
+                message(&format!("m{i}"), role, &format!("unique-body-{i:04}"), true)
+            })
+            .collect();
+        context.session.write().set_messages(&session_id, messages);
+
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id.clone());
+        let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
+        for _ in 0..2 {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), &prompt);
+                })
+                .expect("draw");
+        }
+        session.scroll_to_bottom();
+        terminal
+            .draw(|frame| {
+                session.render(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+
+        let area = session.messages_area().expect("messages area");
+        assert!(
+            session.scroll_offset() > 0,
+            "the session must be scrolled so the window offset is non-zero"
+        );
+
+        // Find a message that is actually visible in the scrolled window and
+        // click the row its text occupies. The resolved target must be that
+        // message (regression: BUG-106 indexed the window-relative map with an
+        // absolute line and returned None or the wrong message).
+        let mut target = None;
+        for i in (0..200).rev() {
+            let token = format!("unique-body-{i:04}");
+            if let Some(&row) = row_containing(&terminal, &token).first() {
+                target = Some((row as u16, format!("m{i}")));
+                break;
+            }
+        }
+        let (row, expected) = target.expect("a visible message row in the scrolled window");
+        assert!(row >= area.y && row < area.y + area.height);
+        assert!(
+            !session.handle_click(area.x + 1, row),
+            "a plain message click is not a toggle"
+        );
+        assert_eq!(
+            session.take_pending_message_click(),
+            Some(expected.clone()),
+            "a click on a scrolled message must target that exact message"
+        );
+        // Hover resolves the same message at the same point (shared mapping).
+        assert_eq!(
+            session.message_at_screen(area.x + 1, row).as_deref(),
+            Some(expected.as_str())
+        );
+
+        // The first and last visible rows must map consistently too (they may
+        // be spacing rows with no message, which is fine as long as both sides
+        // agree on the absolute -> window translation).
+        for row in [area.y, area.y + area.height - 1] {
+            let line = session.scroll_offset() + usize::from(row - area.y);
+            let expected = session
+                .line_to_message
+                .get(line.saturating_sub(session.window_start_line))
+                .cloned()
+                .flatten();
+            assert!(!session.handle_click(area.x + 1, row));
+            assert_eq!(session.take_pending_message_click(), expected);
+        }
+    }
+
+    #[test]
+    fn message_sig_changes_when_hover_or_selection_targets_the_message() {
+        use crate::context::KeybindRegistry;
+
+        let theme = crate::theme::Theme::dark();
+        let msgs = vec![
+            message("m1", MessageRole::User, "hello", true),
+            message("m2", MessageRole::Assistant, "reply", true),
+        ];
+        let collapsed = HashSet::new();
+        let expanded = HashSet::new();
+        let expanded_code = HashSet::new();
+        let keybind = KeybindRegistry::new();
+
+        let make_ctx =
+            |focused: Option<&'static str>, hovered: Option<&'static str>| MessageRenderCtx {
+                messages: &msgs,
+                focused_message: focused,
+                hovered_message: hovered,
+                last_assistant_idx: Some(1),
+                pending_assistant_idx: None,
+                theme: &theme,
+                user_bg: message_palette::user_message_bg(&theme),
+                assistant_bg: message_palette::assistant_message_bg(&theme),
+                thinking_bg: message_palette::thinking_message_bg(&theme),
+                assistant_border: message_palette::assistant_border_color(&theme),
+                thinking_border: message_palette::thinking_border_color(&theme),
+                show_thinking: false,
+                show_timestamps: false,
+                show_tool_calls: false,
+                show_tool_details: false,
+                show_terminal_output: false,
+                semantic_hl: false,
+                collapsed_reasoning: &collapsed,
+                expanded_reasoning_code: &expanded_code,
+                expanded_tool_calls: &expanded,
+                keybind: &keybind,
+                include_background_subagents: false,
+                content_width: 80,
+                activity_frame: 0,
+                animations_enabled: true,
+                session_active: false,
+                awaiting_input: false,
+            };
+
+        let base = message_sig(&make_ctx(None, None), &msgs[0], 0, 0);
+        let hovered = message_sig(&make_ctx(None, Some("m1")), &msgs[0], 0, 0);
+        let selected = message_sig(&make_ctx(Some("m1"), None), &msgs[0], 0, 0);
+        assert_ne!(base, hovered, "hover must bust this message's cache");
+        assert_ne!(base, selected, "selection must bust this message's cache");
+
+        // Another message's hover/selection must not invalidate this one.
+        let other = message_sig(&make_ctx(Some("m2"), Some("m2")), &msgs[0], 0, 0);
+        assert_eq!(base, other);
+        assert_eq!(
+            base,
+            message_sig(&make_ctx(None, None), &msgs[0], 0, 0),
+            "identical emphasis state must hash identically"
+        );
+    }
+
+    #[test]
+    fn user_message_render_paints_grey_hover_and_selected_orange_bar() {
+        use crate::components::message_palette as palette;
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        let session_id = "style-session".to_string();
+        context.session.write().set_messages(
+            &session_id,
+            vec![message("m1", MessageRole::User, "hello world", true)],
+        );
+        let theme = context.theme.read().clone();
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id.clone());
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).expect("terminal");
+        fn draw(terminal: &mut Terminal<TestBackend>, session: &mut SessionView, prompt: &Prompt) {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), prompt);
+                })
+                .expect("draw");
+        }
+        draw(&mut terminal, &mut session, &prompt);
+        draw(&mut terminal, &mut session, &prompt);
+
+        let area = session.messages_area().expect("messages area");
+        let sample_x = area.x + 4;
+
+        let row = row_containing(&terminal, "hello world")[0] as u16;
+        assert_eq!(
+            terminal.backend().buffer().get(sample_x, row).bg,
+            palette::user_message_bg(&theme),
+            "default user message must use the grey user background"
+        );
+
+        assert!(session.set_hovered_message(Some("m1".to_string())));
+        draw(&mut terminal, &mut session, &prompt);
+        let row = row_containing(&terminal, "hello world")[0] as u16;
+        assert_eq!(
+            terminal.backend().buffer().get(sample_x, row).bg,
+            palette::user_message_hover_bg(&theme),
+            "hover must lighten the user message background"
+        );
+
+        assert!(session.set_hovered_message(None));
+        session.scroll_to_message("m1");
+        draw(&mut terminal, &mut session, &prompt);
+        let row = row_containing(&terminal, "hello world")[0] as u16;
+        let buffer = terminal.backend().buffer();
+        assert_eq!(
+            buffer.get(sample_x, row).bg,
+            palette::selected_message_bg(&theme),
+            "selected message must use the selected background"
+        );
+        let frame = buffer.get(area.x, row);
+        assert_eq!(
+            frame.symbol(),
+            "┃",
+            "selected message shows the orange bar glyph"
+        );
+        assert_eq!(
+            frame.fg,
+            palette::selected_message_border(&theme),
+            "selected message bar must be the accent orange"
+        );
     }
 
     #[test]

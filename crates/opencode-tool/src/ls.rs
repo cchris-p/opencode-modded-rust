@@ -173,6 +173,9 @@ impl Tool for LsTool {
                 e
             ))
         })? {
+            if ctx.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
             let name = entry.file_name().to_string_lossy().replace('\\', "/");
             if name.is_empty() {
                 continue;

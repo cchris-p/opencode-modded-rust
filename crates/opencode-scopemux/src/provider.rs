@@ -6,6 +6,7 @@
 //! decisions.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use opencode_retrieval::{RetrievalError, RetrievalProvider};
 use opencode_types::RetrievalRequest;
@@ -21,18 +22,31 @@ use crate::{language_for_path, workspace_supported};
 #[derive(Clone)]
 pub struct ScopemuxProvider {
     exact_facts: Option<Arc<dyn opencode_retrieval::ExactFactProvider>>,
+    build_timeout: Duration,
 }
 
 impl ScopemuxProvider {
     pub fn new() -> Self {
-        Self { exact_facts: None }
+        Self {
+            exact_facts: None,
+            build_timeout: crate::supervisor::build_timeout_from_env(),
+        }
     }
 
     /// Attach an optional exact-fact source (for example LSP-backed facts).
     pub fn with_exact_facts(
         exact_facts: Option<Arc<dyn opencode_retrieval::ExactFactProvider>>,
     ) -> Self {
-        Self { exact_facts }
+        Self {
+            exact_facts,
+            build_timeout: crate::supervisor::build_timeout_from_env(),
+        }
+    }
+
+    /// Override the bounded wait for the initial map build.
+    pub fn with_build_timeout(mut self, build_timeout: Duration) -> Self {
+        self.build_timeout = build_timeout;
+        self
     }
 }
 
@@ -89,11 +103,21 @@ impl RetrievalProvider for ScopemuxProvider {
             .collect();
 
         // SCOPE-019: use the persistent per-workspace map instead of creating a
-        // context per retrieval. The handle is released before the enrichment
-        // await, so the provider never blocks on the worker across an await.
-        let map = crate::shared_registry()
-            .acquire(&request.workspace_root)
-            .map_err(|error| RetrievalError::Unavailable(error.to_string()))?;
+        // context per retrieval. BUG-111: never wait unbounded on a Tokio
+        // worker; acquire off-runtime through spawn_blocking with a bounded
+        // readiness timeout so an unready map degrades to generic retrieval
+        // while the worker keeps building in the background.
+        let registry = crate::shared_registry();
+        let workspace_root = request.workspace_root.clone();
+        let build_timeout = self.build_timeout;
+        let map = tokio::task::spawn_blocking(move || {
+            registry.acquire_with_timeout(&workspace_root, Some(build_timeout))
+        })
+        .await
+        .map_err(|error| {
+            RetrievalError::Unavailable(format!("scopemux map build task failed: {error}"))
+        })?
+        .map_err(|error| RetrievalError::Unavailable(error.to_string()))?;
         let freshness = map.freshness().state;
 
         // SCOPE-003: materialize the task's projected plan nodes into the map so
@@ -586,6 +610,89 @@ mod tests {
         assert!(
             !response.candidates.is_empty(),
             "expected at least one candidate for an absolute file seed"
+        );
+    }
+
+    fn write_large_workspace(dir: &std::path::Path) {
+        let mut source = String::new();
+        for index in 0..1_000 {
+            source.push_str(&format!(
+                "int generated_{index}(void) {{ return {index}; }}\n"
+            ));
+        }
+        std::fs::write(dir.join("large.c"), source).unwrap();
+    }
+
+    #[cfg(feature = "native")]
+    #[tokio::test]
+    async fn native_slow_map_build_times_out_with_freshness_and_continues_background() {
+        use opencode_retrieval::RetrievalProvider;
+
+        let _guard = native_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        write_large_workspace(dir.path());
+        let root = dir.path().to_string_lossy().to_string();
+        let mut req = request(&root, vec!["large.c"]);
+        req.objective = "generated_999".to_string();
+
+        let provider = ScopemuxProvider::new().with_build_timeout(Duration::ZERO);
+        let error = provider
+            .retrieve(&req)
+            .await
+            .expect_err("an unready map must not block the turn indefinitely");
+        let message = error.to_string();
+        assert!(
+            message.contains("timed out") && message.contains("freshness=unknown"),
+            "timeout should carry the bounded reason and unknown freshness: {message}"
+        );
+
+        // The worker keeps building off-path; a later retrieval can use the map.
+        let map = crate::shared_registry()
+            .acquire_with_timeout(&root, Some(Duration::from_secs(30)))
+            .expect("background build should become ready for a later turn");
+        assert_eq!(map.freshness().state, opencode_types::MapFreshness::Fresh);
+        let response = ScopemuxProvider::new()
+            .retrieve(&req)
+            .await
+            .expect("a ready map should serve the later retrieval");
+        assert_eq!(response.provider, "scopemux");
+        assert!(!response.candidates.is_empty());
+    }
+
+    #[cfg(feature = "native")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn native_retrieval_wait_runs_off_the_tokio_runtime_thread() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use opencode_retrieval::RetrievalProvider;
+
+        let _guard = native_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        write_large_workspace(dir.path());
+        let root = dir.path().to_string_lossy().to_string();
+        let req = request(&root, vec!["large.c"]);
+
+        let retrieve_done = Arc::new(AtomicBool::new(false));
+        let done_flag = retrieve_done.clone();
+        let provider = ScopemuxProvider::new();
+        let request_for_task = req.clone();
+        let retrieval = tokio::spawn(async move {
+            let result = provider.retrieve(&request_for_task).await;
+            done_flag.store(true, Ordering::SeqCst);
+            result
+        });
+        let observer_flag = retrieve_done.clone();
+        let observed_done = tokio::spawn(async move { observer_flag.load(Ordering::SeqCst) })
+            .await
+            .unwrap();
+        let result = retrieval.await.unwrap();
+        assert!(
+            result.is_ok(),
+            "the background build should finish in time: {result:?}"
+        );
+        assert!(
+            !observed_done,
+            "map retrieval blocked the Tokio runtime thread while waiting for the build"
         );
     }
 

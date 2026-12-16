@@ -57,18 +57,6 @@ pub struct SessionShare {
     pub url: String,
 }
 
-/// Revert information for undo functionality
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionRevert {
-    pub message_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub part_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub diff: Option<String>,
-}
-
 /// Permission ruleset
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PermissionRuleset {
@@ -301,8 +289,6 @@ pub struct Session {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub share: Option<SessionShare>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub revert: Option<SessionRevert>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub permission: Option<PermissionRuleset>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<SessionUsage>,
@@ -385,7 +371,6 @@ impl Session {
             messages: Vec::new(),
             summary: None,
             share: None,
-            revert: None,
             permission: None,
             usage: None,
             status: SessionStatus::Active,
@@ -414,7 +399,6 @@ impl Session {
             messages: Vec::new(),
             summary: None,
             share: None,
-            revert: None,
             permission: parent.permission.clone(),
             usage: None,
             status: SessionStatus::Active,
@@ -730,18 +714,6 @@ impl Session {
         self.touch();
     }
 
-    /// Set the revert information
-    pub fn set_revert(&mut self, revert: SessionRevert) {
-        self.revert = Some(revert);
-        self.touch();
-    }
-
-    /// Clear the revert information
-    pub fn clear_revert(&mut self) {
-        self.revert = None;
-        self.touch();
-    }
-
     /// Set the summary
     pub fn set_summary(&mut self, summary: SessionSummary) {
         self.summary = Some(summary);
@@ -932,7 +904,6 @@ impl Session {
             summary_additions: self.summary.as_ref().map(|s| s.additions),
             summary_deletions: self.summary.as_ref().map(|s| s.deletions),
             summary_files: self.summary.as_ref().map(|s| s.files),
-            revert: self.revert.clone(),
             permission: self.permission.clone(),
         }
     }
@@ -984,7 +955,6 @@ impl Session {
             messages: Vec::new(),
             summary,
             share,
-            revert: row.revert,
             permission: row.permission,
             usage: None,
             status,
@@ -1015,7 +985,6 @@ pub struct SessionRow {
     pub summary_additions: Option<u64>,
     pub summary_deletions: Option<u64>,
     pub summary_files: Option<u64>,
-    pub revert: Option<SessionRevert>,
     pub permission: Option<PermissionRuleset>,
 }
 
@@ -1276,34 +1245,6 @@ impl SessionManager {
         let updated = {
             let session = self.sessions.get_mut(session_id)?;
             session.set_permission(permission);
-            session.clone()
-        };
-        self.events.push(SessionEvent::Updated {
-            info: updated.clone(),
-        });
-        self.publish_session_event(&SESSION_UPDATED_EVENT, &updated);
-        Some(updated)
-    }
-
-    /// Set revert info and publish session.updated.
-    pub fn set_revert(&mut self, session_id: &str, revert: SessionRevert) -> Option<Session> {
-        let updated = {
-            let session = self.sessions.get_mut(session_id)?;
-            session.set_revert(revert);
-            session.clone()
-        };
-        self.events.push(SessionEvent::Updated {
-            info: updated.clone(),
-        });
-        self.publish_session_event(&SESSION_UPDATED_EVENT, &updated);
-        Some(updated)
-    }
-
-    /// Clear revert info and publish session.updated.
-    pub fn clear_revert(&mut self, session_id: &str) -> Option<Session> {
-        let updated = {
-            let session = self.sessions.get_mut(session_id)?;
-            session.clear_revert();
             session.clone()
         };
         self.events.push(SessionEvent::Updated {
@@ -1678,7 +1619,6 @@ mod tests {
             summary_additions: None,
             summary_deletions: None,
             summary_files: None,
-            revert: None,
             permission: None,
         });
 

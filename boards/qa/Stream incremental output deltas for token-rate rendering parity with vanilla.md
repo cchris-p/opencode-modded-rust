@@ -7,6 +7,7 @@ area: "BUG"
 spec: "invariants/coding-session-behavior.md"
 status: "qa"
 created: "2026-12-06"
+updated: "2026-12-13"
 ---
 
 # Stream incremental output deltas for token-rate rendering parity with vanilla
@@ -144,3 +145,11 @@ freeze by coalescing the TUI's refetch cadence rather than by streaming deltas:
   `invariants/qa/README.md` (90-day shipped-unverified auto-close), if no defect
   is reported by **2027-03-06**, move to `done` (Fixed) with the ship/deploy
   evidence.
+
+## QA — 2026-12-13 (owner)
+
+- Owner: streaming is **"better but still chunky"** — improved, but output still
+  does not feel fully continuous/token-rate versus vanilla.
+- This is a live defect observation inside the 90-day shipped-unverified window,
+  so the **2027-03-06 auto-close does not apply**. Card stays in `qa` for a
+  token-rate follow-up (rendering cadence / delta delivery), not closed.

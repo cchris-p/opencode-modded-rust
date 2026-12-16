@@ -38,16 +38,30 @@ It is distinct from:
   - `interrupt` - server-side abort path (the runtime/`SessionPrompt` layer).
   - `tui-interrupt` - the real TUI `Esc Esc` -> `POST /session/{id}/abort` path,
     driven in a tmux pty against the same mock.
+  - `interrupt-queue` / `tui-interrupt-queue` - abort with a queued follow-up
+    prompt clears the queue and reaches idle without starting the queued turn
+    (BUG-057 complete-stop regression).
   - `question-pause` / `permission-pause` - a pending `question` tool call or
     permission ask must issue **no further provider step** and no assistant
     growth until it is answered, then resume (BUG-056 / BUG-084).
   - `tui-question-pause` / `tui-permission-pause` - the real TUI shows the
     prompt, the run stays parked, and it resumes after the answer.
+  - `child-permission-pause` - a permission ask inside a `task` subagent parks
+    the child run and surfaces on the parent session's scoped permission route
+    (BUG-111).
+  - `tui-child-permission-pause` - the real TUI shows the child subagent's
+    permission prompt on the parent session and stays parked until answered.
   - `tui-settings-back` - `Settings > Provider` opened from a session and exited
     with `Esc` returns to that session (its transcript is still on screen), not
     a blank Home. Regression net for BUG-085.
   - `tui-thinking-hidden` - reasoning is hidden on a fresh isolated launch and
     `/thinking` persists the visibility override. Regression net for FEAT-089.
+  - `tui-mouse` - the real TUI mouse path on a long, scrolled session: a left
+    click on a visible earlier message opens Message Actions, clicking Fork
+    opens the fork dialog, and clicking an entry creates and switches to a new
+    `(fork #N)` session while the source is retained. Regression net for
+    BUG-106 (wrong-line click mapping), BUG-107 (dialogs not mouse-operable),
+    and FEAT-095.
 
 ## Usage
 
@@ -57,15 +71,27 @@ cargo build -p opencode-cli
 
 scripts/qa/ort-qa.sh --list
 scripts/qa/ort-qa.sh interrupt
+scripts/qa/ort-qa.sh interrupt-queue
 scripts/qa/ort-qa.sh tui-interrupt
+scripts/qa/ort-qa.sh tui-interrupt-queue
 scripts/qa/ort-qa.sh question-pause
 scripts/qa/ort-qa.sh permission-pause
 scripts/qa/ort-qa.sh tui-question-pause
 scripts/qa/ort-qa.sh tui-permission-pause
+scripts/qa/ort-qa.sh child-permission-pause
+scripts/qa/ort-qa.sh tui-child-permission-pause
 scripts/qa/ort-qa.sh tui-settings-back
 scripts/qa/ort-qa.sh tui-thinking-hidden
+scripts/qa/ort-qa.sh tui-mouse
 scripts/qa/ort-qa.sh all
 ```
+
+`tui-mouse` seeds a multi-turn session, scrolls the attached TUI to the bottom
+with `/bottom`, and injects raw SGR left-click events (`ESC [ < 0 ; COL ; ROW M`
+/ `m`) into the tmux pane. It asserts the click resolves the exact message, that
+the Message Actions and Fork Session dialogs are operable by mouse, and that the
+fork creates and switches to a new `(fork #N)` session while the source
+remains. Set `QA_MOUSE_SEED_TURNS` to change the seeded turn count (default 24).
 
 `interrupt` runs two scenarios: continuous reasoning streaming (abort mid-stream)
 and a quiet thinking phase (abort while no output is arriving). `tui-interrupt`
