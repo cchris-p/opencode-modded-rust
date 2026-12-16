@@ -36,10 +36,11 @@ use crate::worktree::{self, WorktreeInfo as WorktreeInfoStruct};
 use crate::{ApiError, Result, ServerState};
 use opencode_agent::{AgentMode, AgentRegistry};
 use opencode_config::{
-    load_config, load_config_with_source, reset_project_model_selection, update_config,
-    Config as AppConfig, McpServerConfig as LoadedMcpServerConfig,
-    PermissionAction as ConfigPermissionAction, PermissionConfig as ConfigPermissionConfig,
-    PermissionRule as ConfigPermissionRule, MODEL_SOURCE_PROJECT_CONFIG,
+    load_config, load_config_with_source, reset_project_model_selection,
+    set_project_model_selection, update_config, Config as AppConfig,
+    McpServerConfig as LoadedMcpServerConfig, PermissionAction as ConfigPermissionAction,
+    PermissionConfig as ConfigPermissionConfig, PermissionRule as ConfigPermissionRule,
+    MODEL_SOURCE_PROJECT_CONFIG,
 };
 use opencode_plugin::subprocess::{PluginAuthBridge, PluginLoader, PluginSubprocessError};
 use opencode_provider::{
@@ -6209,7 +6210,10 @@ fn config_routes() -> Router<Arc<ServerState>> {
     Router::new()
         .route("/", get(get_config).patch(patch_config))
         .route("/providers", get(get_config_providers))
-        .route("/model", delete(reset_model_selection))
+        .route(
+            "/model",
+            patch(set_model_selection).delete(reset_model_selection),
+        )
 }
 
 static CONFIG_STATE: Lazy<RwLock<AppConfig>> = Lazy::new(|| RwLock::new(AppConfig::default()));
@@ -6241,8 +6245,40 @@ async fn patch_config(
     Ok(Json(updated))
 }
 
-/// Clears the persisted manual model selection from the project-local runtime
-/// config so the product default becomes effective again on the next load.
+#[derive(Debug, Deserialize)]
+struct SetModelRequest {
+    model: String,
+}
+
+/// Writes the explicit workspace default model to the tracked `opencode.jsonc`.
+async fn set_model_selection(
+    State(state): State<Arc<ServerState>>,
+    Json(request): Json<SetModelRequest>,
+) -> Result<Json<serde_json::Value>> {
+    let cwd = current_project_dir()?;
+    let path = set_project_model_selection(&cwd, &request.model)
+        .map_err(|error| ApiError::InternalError(error.to_string()))?;
+    let updated = load_config(&cwd).map_err(|error| ApiError::InternalError(error.to_string()))?;
+    *CONFIG_STATE.write().await = updated.clone();
+    state
+        .refresh_providers()
+        .await
+        .map_err(|error| ApiError::InternalError(error.to_string()))?;
+    state.broadcast(
+        &serde_json::json!({
+            "type": "config.updated",
+        })
+        .to_string(),
+    );
+    Ok(Json(serde_json::json!({
+        "updated": true,
+        "model": request.model,
+        "path": path.to_string_lossy(),
+    })))
+}
+
+/// Clears the tracked workspace default model pin from `opencode.jsonc` so the
+/// product default (or the next config source) becomes effective again.
 async fn reset_model_selection(
     State(state): State<Arc<ServerState>>,
 ) -> Result<Json<serde_json::Value>> {

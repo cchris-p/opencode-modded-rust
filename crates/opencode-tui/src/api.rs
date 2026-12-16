@@ -695,8 +695,34 @@ impl ApiClient {
         Ok(response.json::<AppConfig>()?)
     }
 
-    /// Clears the persisted manual model selection so the product default is
-    /// effective again. Returns `true` when a local runtime config was found.
+    /// Writes the explicit workspace default model to tracked `opencode.jsonc`.
+    pub fn set_workspace_default_model(&self, model_ref: &str) -> anyhow::Result<String> {
+        let url = format!("{}/config/model", self.base_url);
+        let response = self
+            .client
+            .patch(&url)
+            .json(&serde_json::json!({ "model": model_ref }))
+            .send()?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().unwrap_or_default();
+            anyhow::bail!(
+                "Failed to set workspace default model: {} - {}",
+                status,
+                text
+            );
+        }
+
+        Ok(response
+            .json::<serde_json::Value>()?
+            .get("path")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    /// Clears the tracked workspace default model pin from `opencode.jsonc`.
     pub fn reset_model_selection(&self) -> anyhow::Result<bool> {
         let url = format!("{}/config/model", self.base_url);
         let response = self.client.delete(&url).send()?;

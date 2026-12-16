@@ -133,6 +133,12 @@ fn clamped_question_index(current: usize, delta: isize, step_count: usize) -> us
     (current as isize + delta).clamp(0, step_count as isize) as usize
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SettingsConfirmation {
+    SetWorkspaceDefault { model_ref: String },
+    ResetWorkspaceDefault,
+}
+
 pub struct App {
     context: Arc<AppContext>,
     state: AppState,
@@ -150,6 +156,7 @@ pub struct App {
     model_select: ModelSelectDialog,
     agent_select: AgentSelectDialog,
     alert_dialog: AlertDialog,
+    pending_settings_confirmation: Option<SettingsConfirmation>,
     help_dialog: HelpDialog,
     session_list_dialog: SessionListDialog,
     session_rename_dialog: SessionRenameDialog,
@@ -201,6 +208,9 @@ pub struct App {
     /// explicit choice always wins over the model a resumed session recorded,
     /// so `--model` keeps working as an override.
     explicit_model_override: bool,
+    /// Workspace default model (product/launch/config), used for new sessions
+    /// and for existing sessions without a recorded model.
+    base_model: Option<String>,
     pending_question_flow: Option<PendingQuestionFlow>,
     pending_initial_submit: bool,
     pending_session_sync: Option<String>,
@@ -348,6 +358,7 @@ impl App {
             model_select: ModelSelectDialog::new(),
             agent_select: AgentSelectDialog::new(),
             alert_dialog: AlertDialog::info(""),
+            pending_settings_confirmation: None,
             help_dialog: HelpDialog::new(),
             session_list_dialog: SessionListDialog::new(),
             session_rename_dialog: SessionRenameDialog::new(),
@@ -385,6 +396,7 @@ impl App {
             model_variants: HashMap::new(),
             model_variant_selection: HashMap::new(),
             explicit_model_override,
+            base_model: None,
             pending_question_flow: None,
             pending_initial_submit,
             pending_session_sync: None,
@@ -1459,6 +1471,7 @@ impl App {
             return true;
         }
         if self.alert_dialog.is_open() {
+            self.pending_settings_confirmation = None;
             self.alert_dialog.close();
             return true;
         }
@@ -1761,6 +1774,20 @@ impl App {
             return Ok(true);
         }
         if self.alert_dialog.is_open() {
+            if self.pending_settings_confirmation.is_some() {
+                match key.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                        self.alert_dialog.close();
+                        self.confirm_pending_settings_action();
+                    }
+                    KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                        self.pending_settings_confirmation = None;
+                        self.alert_dialog.close();
+                    }
+                    _ => {}
+                }
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc | KeyCode::Enter => {
                     self.alert_dialog.close();
@@ -2051,7 +2078,7 @@ impl App {
                 KeyCode::Enter => {
                     if let Some(model) = self.model_select.selected_model() {
                         let model_ref = format!("{}/{}", model.provider, model.id);
-                        self.persist_model_selection(model_ref, Some(model.provider.clone()));
+                        self.select_session_model(model_ref, Some(model.provider.clone()));
                     }
                     self.model_select.close();
                 }
@@ -2157,6 +2184,7 @@ impl App {
                         });
                         self.ensure_session_view(&session_id);
                         let _ = self.sync_session_from_server(&session_id);
+                        self.apply_session_model(&session_id);
                     }
                 }
                 KeyCode::Char('r') if self.matches_keybind("session_rename", key) => {
@@ -2181,6 +2209,7 @@ impl App {
                                             self.context.navigate(Route::Home);
                                             self.active_session_id = None;
                                             self.session_view = None;
+                                            self.restore_default_model_selection();
                                         }
                                         self.refresh_session_list_dialog();
                                     }
@@ -2481,6 +2510,7 @@ impl App {
                 self.context.navigate(Route::Home);
                 self.active_session_id = None;
                 self.session_view = None;
+                self.restore_default_model_selection();
             }
             CommandAction::ShowHelp => {
                 self.help_dialog.open();
@@ -2820,6 +2850,7 @@ impl App {
         });
         self.ensure_session_view(session_id);
         let _ = self.sync_session_from_server(session_id);
+        self.apply_session_model(session_id);
         self.refresh_session_family(session_id);
     }
 
@@ -3834,20 +3865,25 @@ impl App {
         });
         self.sync_current_model_variant();
 
+        let fallback_model = setup
+            .effective_model
+            .clone()
+            .or_else(|| {
+                default_model
+                    .get("ollama")
+                    .map(|model_id| format!("ollama/{}", model_id))
+            })
+            .or_else(|| {
+                default_model
+                    .iter()
+                    .next()
+                    .map(|(provider, model_id)| format!("{}/{}", provider, model_id))
+            });
+        self.base_model = fallback_model.clone();
         let model_missing = self.context.current_model.read().is_none();
         if model_missing {
-            if let Some(model_ref) = setup.effective_model.as_ref() {
+            if let Some(model_ref) = fallback_model.as_ref() {
                 self.set_active_model_selection(model_ref.clone(), provider_from_model(model_ref));
-            } else if let Some(model_id) = default_model.get("ollama") {
-                self.set_active_model_selection(
-                    format!("ollama/{}", model_id),
-                    Some("ollama".to_string()),
-                );
-            } else if let Some((provider, model_id)) = default_model.iter().next() {
-                self.set_active_model_selection(
-                    format!("{}/{}", provider, model_id),
-                    Some(provider.clone()),
-                );
             }
         }
 
@@ -3985,24 +4021,27 @@ impl App {
                 true
             }
             KeyCode::Char('d') if key.modifiers.is_empty() => {
-                if let Some(client) = self.context.get_api_client() {
-                    match client.reset_model_selection() {
-                        Ok(reset) => {
-                            self.refresh_model_dialog();
-                            let _ = self.refresh_settings_auth_state();
-                            let message = if reset {
-                                "Model selection reset to default"
-                            } else {
-                                "No saved model selection to reset"
-                            };
-                            self.toast.show(ToastVariant::Success, message, 2400);
-                        }
-                        Err(err) => self.toast.show(
-                            ToastVariant::Error,
-                            &format!("Failed to reset model selection: {}", err),
-                            3200,
-                        ),
-                    }
+                self.pending_settings_confirmation =
+                    Some(SettingsConfirmation::ResetWorkspaceDefault);
+                self.alert_dialog.set_message(
+                    "Clear the workspace default model pin from tracked opencode.jsonc?\n\nThis removes only the top-level \"model\" key; comments and other keys are preserved.",
+                );
+                self.alert_dialog.set_confirm(true);
+                self.alert_dialog.open();
+                true
+            }
+            KeyCode::Char('w') if key.modifiers.is_empty() => {
+                if let Some((model_ref, _)) = self.settings_view.selected_model_ref(&self.context) {
+                    self.pending_settings_confirmation =
+                        Some(SettingsConfirmation::SetWorkspaceDefault {
+                            model_ref: model_ref.clone(),
+                        });
+                    self.alert_dialog.set_message(&format!(
+                        "Set workspace default model to {}?\n\nThis writes the top-level \"model\" key to tracked opencode.jsonc.",
+                        model_ref
+                    ));
+                    self.alert_dialog.set_confirm(true);
+                    self.alert_dialog.open();
                 }
                 true
             }
@@ -4071,7 +4110,7 @@ impl App {
                 if let Some((model_ref, provider_id)) =
                     self.settings_view.selected_model_ref(&self.context)
                 {
-                    self.persist_model_selection(model_ref, Some(provider_id));
+                    self.select_session_model(model_ref, Some(provider_id));
                 }
                 true
             }
@@ -4889,9 +4928,6 @@ impl App {
     /// An explicit `--model` always wins, so a resumed session can still be
     /// deliberately moved to a different model.
     fn apply_session_model(&mut self, session_id: &str) {
-        if self.explicit_model_override {
-            return;
-        }
         let recorded = {
             let session_ctx = self.context.session.read();
             session_ctx
@@ -4899,8 +4935,12 @@ impl App {
                 .get(session_id)
                 .and_then(|messages| session_model_from_messages(messages))
         };
-        let Some(model_ref) = recorded else {
-            // A brand-new session has no recorded turn; keep the current choice.
+        let target = if self.explicit_model_override {
+            self.base_model.clone()
+        } else {
+            recorded.or_else(|| self.base_model.clone())
+        };
+        let Some(model_ref) = target else {
             return;
         };
         if self.context.current_model.read().as_deref() == Some(model_ref.as_str()) {
@@ -4913,38 +4953,74 @@ impl App {
         self.set_active_model_selection(model_ref.clone(), provider_from_model(&model_ref));
     }
 
-    /// Persist a manually selected provider/model to the project-local runtime
-    /// config so it becomes the default for new sessions and future runs, then
-    /// make it the active in-memory selection.
-    fn persist_model_selection(&mut self, model_ref: String, provider: Option<String>) {
+    fn restore_default_model_selection(&mut self) {
+        let Some(model_ref) = self.base_model.clone() else {
+            return;
+        };
+        if self.context.current_model.read().as_deref() == Some(model_ref.as_str()) {
+            return;
+        }
+        self.set_active_model_selection(model_ref.clone(), provider_from_model(&model_ref));
+    }
+
+    /// Pick a model for the current session only. The next assistant turn
+    /// records it on the session; config is never modified by the picker.
+    fn select_session_model(&mut self, model_ref: String, provider: Option<String>) {
+        self.set_active_model_selection(model_ref.clone(), provider);
+        self.refresh_model_dialog();
+        let _ = self.refresh_settings_auth_state();
+        self.toast.show(
+            ToastVariant::Info,
+            &format!("Model set for this session: {}", model_ref),
+            2200,
+        );
+    }
+
+    fn confirm_pending_settings_action(&mut self) {
+        let Some(action) = self.pending_settings_confirmation.take() else {
+            return;
+        };
         let Some(client) = self.context.get_api_client() else {
-            self.set_active_model_selection(model_ref, provider);
             self.toast
                 .show(ToastVariant::Error, "No API client available", 2200);
             return;
         };
-
-        match client.patch_config(&crate::components::provider_selection_patch(
-            model_ref.clone(),
-        )) {
-            Ok(_) => {
-                self.set_active_model_selection(model_ref.clone(), provider);
-                self.refresh_model_dialog();
-                let _ = self.refresh_settings_auth_state();
-                self.toast.show(
-                    ToastVariant::Success,
-                    &format!("Model selection saved for new sessions: {}", model_ref),
-                    2400,
-                );
+        match action {
+            SettingsConfirmation::SetWorkspaceDefault { model_ref } => {
+                match client.set_workspace_default_model(&model_ref) {
+                    Ok(_) => {
+                        self.refresh_model_dialog();
+                        let _ = self.refresh_settings_auth_state();
+                        self.toast.show(
+                            ToastVariant::Success,
+                            &format!("Workspace default set to {} (opencode.jsonc)", model_ref),
+                            2400,
+                        );
+                    }
+                    Err(err) => self.toast.show(
+                        ToastVariant::Error,
+                        &format!("Failed to set workspace default: {}", err),
+                        3200,
+                    ),
+                }
             }
-            Err(err) => {
-                self.set_active_model_selection(model_ref, provider);
-                self.toast.show(
+            SettingsConfirmation::ResetWorkspaceDefault => match client.reset_model_selection() {
+                Ok(reset) => {
+                    self.refresh_model_dialog();
+                    let _ = self.refresh_settings_auth_state();
+                    let message = if reset {
+                        "Workspace default model cleared from opencode.jsonc"
+                    } else {
+                        "No workspace default model pin to clear"
+                    };
+                    self.toast.show(ToastVariant::Success, message, 2400);
+                }
+                Err(err) => self.toast.show(
                     ToastVariant::Error,
-                    &format!("Failed to persist provider selection: {}", err),
+                    &format!("Failed to clear workspace default: {}", err),
                     3200,
-                );
-            }
+                ),
+            },
         }
     }
 
