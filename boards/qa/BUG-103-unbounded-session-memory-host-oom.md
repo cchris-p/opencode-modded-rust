@@ -181,3 +181,25 @@ confirming the resume hint prints on a bound breach. The scope/teardown mechanis
 verified and the resume surface is the unchanged FEAT-090 path. Shipped in v0.1.18;
 eligible under the 90-day shipped-unverified auto-close policy if no defect surfaces.
 Card left in `qa`.
+
+## Work note — 2026-12-16 (mb1: bound not wired; second host OOM)
+
+- While investigating a stuck mb1 cap ("ghost" session) on the installed stable
+  binary `0.1.19` (main `355c2d6`), a suspended (`T` state) ORT backend
+  (pid 1675361) was observed holding **10.5 GB RSS** (`Rss` 10,379,580 kB, ~192 MB
+  swap) for ~7.6 h before it was reaped.
+- A **second global OOM** hit mb1 after the bound code shipped:
+  `2026-12-15 09:05:43 Out of memory: Killed process 1689962 (opencode-modded)
+  total-vm:23999892kB, anon-rss:20267048kB` (~20.3 GB). The original 2026-12-11
+  OOM was ~30.3 GB (pid 798307).
+- The per-session bound is not active on mb1: `~/standards/opencode-config`
+  never exports `OPENCODE_SESSION_MEMORY_MAX_MB`, `opencode/host-limits.json`
+  has no memory key, and serve processes run directly under their TUI with no
+  `ort-session-<port>.scope` (`/proc/<pid>/cgroup` had no `ort-session-` scope;
+  `systemctl --user list-units 'ort-session*'` empty).
+- This is the launcher wiring deferred to standards, now tracked as standards
+  `OPS-007` (filed 2026-12-16, P1).
+- Suspended-session cap deadlock and reaping are handled in standards commit
+  `0b5830c` (`opencode-reap-suspended-ort`).
+- Card remains in `qa`: the live bound verification gate is still open and now
+  depends on `OPS-007` wiring the bound on mb1.

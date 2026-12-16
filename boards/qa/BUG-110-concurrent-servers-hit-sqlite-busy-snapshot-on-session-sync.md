@@ -141,3 +141,27 @@ lock longer than the 30 s busy timeout still surfaces the error.
 **Gates:** live two-server sustained run, then promote to `done`.
 **Do not:** mark `done` from unit tests alone, or touch `main`.
 **References:** `BUG-052`, `BUG-093`, `BUG-025`.
+
+## Work note — 2026-12-16 (mb1 live evidence; fix not in stable v0.1.19)
+
+- mb1 runs the stable `0.1.19` binary from `main` (`355c2d6`). The fix
+  `ad20ddc` (`BEGIN IMMEDIATE` + busy retry) is on `development` only and not in
+  the installed release, so mb1 still exhibits the defect.
+- In `~/.local/share/opencode-ort/traces/server.log`, from
+  `2026-12-15T20:49:21Z` onward the server logged
+  `failed to sync sessions to storage: Query error: error returned from database:
+  (code: 517) database is locked` continuously (~1/s; **26 errors in 10 s**
+  measured at 04:35Z on 2026-12-16 with three servers sharing the DB).
+- The ORT WAL had grown to **1.23 GB** (`opencode.db-wal`). A suspended (`T`
+  state) serve process (pid 1675361) held SQLite read marks on
+  `opencode.db-shm` (inode 7209659) while frozen. SIGKILLing the stopped process
+  group dropped the WAL to **64 MB** within seconds and reduced the error rate
+  to ~8 per 10 s.
+- Suspended-session cap deadlock/reaping is fixed in standards commit `0b5830c`
+  (`opencode-reap-suspended-ort`); the remaining per-session memory bound wiring
+  is standards `OPS-007`.
+- Even after the suspended process was reaped, the two remaining live servers
+  still logged sporadic 517 errors, so the sustained two-server zero-error gate
+  remains open. Next: verify on a development/preview build (carrying `ad20ddc`)
+  with two sustained servers, then release the fix to `main`/stable and promote
+  this card to `done`.
