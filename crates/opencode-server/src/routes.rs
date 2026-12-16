@@ -1385,6 +1385,7 @@ mod provider_resolution_tests {
 mod session_queue_tests {
     use super::*;
     use opencode_provider::{ChatRequest, ChatResponse, ModelInfo, ProviderError, StreamResult};
+    use std::sync::atomic::AtomicUsize;
 
     /// Provider that is never expected to stream in these queue tests.
     struct NullProvider;
@@ -1486,6 +1487,117 @@ mod session_queue_tests {
             Err(ProviderError::InvalidRequest(
                 "stream disabled in test".to_string(),
             ))
+        }
+    }
+
+    /// First model step blocks on a gate and then emits a `read` tool call; the
+    /// next step returns final text. Requests are captured so the regression
+    /// test can prove a steered queued prompt reaches the model exactly once.
+    struct SteerRegressionProvider {
+        model: ModelInfo,
+        file_path: String,
+        calls: AtomicUsize,
+        first_call_gate: Arc<tokio::sync::Semaphore>,
+        requests: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+    }
+
+    impl SteerRegressionProvider {
+        fn new(
+            file_path: String,
+            first_call_gate: Arc<tokio::sync::Semaphore>,
+            requests: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+        ) -> Self {
+            Self {
+                model: ModelInfo {
+                    id: "steer-model".to_string(),
+                    name: "Steer Model".to_string(),
+                    provider: "test".to_string(),
+                    context_window: 8192,
+                    max_output_tokens: 1024,
+                    supports_vision: false,
+                    supports_tools: true,
+                    cost_per_million_input: 0.0,
+                    cost_per_million_output: 0.0,
+                },
+                file_path,
+                calls: AtomicUsize::new(0),
+                first_call_gate,
+                requests,
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl opencode_provider::Provider for SteerRegressionProvider {
+        fn id(&self) -> &str {
+            "test"
+        }
+
+        fn name(&self) -> &str {
+            "Test"
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![self.model.clone()]
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            (self.model.id == id).then_some(&self.model)
+        }
+
+        async fn chat(
+            &self,
+            _request: ChatRequest,
+        ) -> std::result::Result<ChatResponse, ProviderError> {
+            Err(ProviderError::InvalidRequest("unused".to_string()))
+        }
+
+        async fn chat_stream(
+            &self,
+            request: ChatRequest,
+        ) -> std::result::Result<StreamResult, ProviderError> {
+            if request.system.as_deref() == Some(opencode_core::SESSION_TITLE_PROMPT) {
+                return Ok(Box::pin(futures::stream::empty()));
+            }
+            let texts: Vec<String> = request
+                .messages
+                .iter()
+                .map(|message| match &message.content {
+                    opencode_provider::Content::Text(text) => text.clone(),
+                    _ => String::new(),
+                })
+                .collect();
+            self.requests.lock().unwrap().push(texts);
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                let permit = self
+                    .first_call_gate
+                    .acquire()
+                    .await
+                    .expect("gate is never closed");
+                permit.forget();
+                let events = vec![
+                    Ok(opencode_provider::StreamEvent::ToolCallStart {
+                        id: "call_read".to_string(),
+                        name: "read".to_string(),
+                    }),
+                    Ok(opencode_provider::StreamEvent::ToolCallEnd {
+                        id: "call_read".to_string(),
+                        name: "read".to_string(),
+                        input: serde_json::json!({ "file_path": self.file_path }),
+                    }),
+                    Ok(opencode_provider::StreamEvent::Finish),
+                ];
+                Ok(Box::pin(futures::stream::iter(events)))
+            } else {
+                let events = vec![
+                    Ok(opencode_provider::StreamEvent::TextDelta(
+                        "done".to_string(),
+                    )),
+                    Ok(opencode_provider::StreamEvent::Finish),
+                ];
+                Ok(Box::pin(futures::stream::iter(events)))
+            }
         }
     }
 
@@ -1809,6 +1921,16 @@ mod session_queue_tests {
         .await
         .expect("compatible prompt should steer");
         assert_eq!(steer.message_id, accepted.message_id);
+        assert_eq!(steer.materialized.id, accepted.message_id);
+        assert_eq!(
+            steer.materialized.get_text(),
+            "waiting",
+            "steering must carry the canonical materialized prompt text"
+        );
+        assert!(
+            !steer.materialized.metadata.contains_key("queued_pending"),
+            "the canonical steer message must not advertise queued"
+        );
         assert_eq!(
             SESSION_QUEUES
                 .lock()
@@ -1829,6 +1951,149 @@ mod session_queue_tests {
             message.metadata.get("queued_pending").is_none(),
             "steered prompt must stop advertising queued"
         );
+        assert_eq!(
+            steer.materialized.parts[0].id, message.parts[0].id,
+            "steering must preserve the accept-time materialized part id"
+        );
+    }
+
+    #[tokio::test]
+    async fn steered_queued_prompt_is_materialized_once_and_sent_once() {
+        let dir = std::env::temp_dir().join(format!("bug113-steer-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp workspace");
+        let file = dir.join("note.txt");
+        std::fs::write(&file, "steer fixture").expect("fixture file");
+
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let requests = Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
+        let provider = Arc::new(SteerRegressionProvider::new(
+            file.to_string_lossy().into_owned(),
+            gate.clone(),
+            requests.clone(),
+        ));
+        let state = Arc::new(ServerState::new());
+        state
+            .providers
+            .write()
+            .unwrap()
+            .register_arc(provider.clone());
+        let directory = dir.to_string_lossy().into_owned();
+        let session_id = state.sessions.lock().await.create("default", &directory).id;
+
+        let request = |message: &str| SessionPromptRequest {
+            message: Some(message.to_string()),
+            model: Some("test/steer-model".to_string()),
+            variant: None,
+            agent: Some("build".to_string()),
+            command: None,
+            arguments: None,
+            parts: None,
+        };
+
+        let first = session_prompt(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(request("first prompt")),
+        )
+        .await
+        .expect("first prompt accepted");
+        assert_eq!(first.0["status"], "started");
+
+        let mut first_call_started = false;
+        for _ in 0..500 {
+            if provider.calls.load(Ordering::SeqCst) >= 1 {
+                first_call_started = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(first_call_started, "first model step should start");
+
+        let queued = session_prompt(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(request("queued prompt")),
+        )
+        .await
+        .expect("queued prompt accepted");
+        assert_eq!(queued.0["status"], "queued");
+        let queued_message_id = queued.0["message_id"].as_str().unwrap().to_string();
+
+        gate.add_permits(1);
+        let mut drained = false;
+        for _ in 0..1000 {
+            let status_idle = SESSION_RUN_STATUS.read().await.get(&session_id).is_none();
+            let queue_empty = SESSION_QUEUES
+                .lock()
+                .await
+                .get(&session_id)
+                .map(|queue| queue.pending.is_empty() && !queue.active)
+                .unwrap_or(true);
+            if status_idle && queue_empty {
+                drained = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(drained, "steered turn should drain to idle");
+
+        {
+            let sessions = state.sessions.lock().await;
+            let session = sessions.get(&session_id).unwrap();
+            let queued_messages: Vec<_> = session
+                .messages
+                .iter()
+                .filter(|message| message.id == queued_message_id)
+                .collect();
+            assert_eq!(
+                queued_messages.len(),
+                1,
+                "the steered prompt must remain one user message"
+            );
+            let message = queued_messages[0];
+            assert_eq!(
+                message.role,
+                opencode_session::MessageRole::User,
+                "steered message must stay a user message"
+            );
+            assert_eq!(
+                message.get_text(),
+                "queued prompt",
+                "the steered prompt text must appear exactly once"
+            );
+            let text_parts = message
+                .parts
+                .iter()
+                .filter(|part| matches!(part.part_type, opencode_session::PartType::Text { .. }))
+                .count();
+            assert_eq!(
+                text_parts, 1,
+                "steering must not duplicate the accept-time text part"
+            );
+            assert!(
+                !message.metadata.contains_key("queued_pending"),
+                "steered message must not keep the queued marker"
+            );
+            assert_eq!(
+                user_message_ids(session).len(),
+                2,
+                "only the active and queued prompt user messages may exist"
+            );
+        }
+
+        let requests = requests.lock().unwrap();
+        assert!(requests.len() >= 2, "expected a steered provider request");
+        let queued_occurrences: usize = requests[1]
+            .iter()
+            .map(|text| text.matches("queued prompt").count())
+            .sum();
+        assert_eq!(
+            queued_occurrences, 1,
+            "the steered prompt must reach the model exactly once: {:?}",
+            requests[1]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -3669,16 +3934,29 @@ async fn take_queued_prompt_for_steering(
         parts.push(explicit);
     }
 
-    let (message_id, depth) = {
+    let (message_id, depth, materialized) = {
         let mut queues = SESSION_QUEUES.lock().await;
         let queue = queues.get_mut(&session_id)?;
         if queue.pending.front().map(|front| &front.message_id) != Some(&candidate.message_id) {
             return None;
         }
+        // BUG-113: hand the runner the canonical accept-time materialized user
+        // message (exact id and part ids) while clearing its queued marker, so
+        // steering reuses it instead of materializing a duplicate text part.
+        let materialized = {
+            let mut sessions = state.sessions.lock().await;
+            let session = sessions.get_mut(&session_id)?;
+            let message = session.get_message_mut(&candidate.message_id)?;
+            let was_marked = message.metadata.remove("queued_pending").is_some();
+            let materialized = message.clone();
+            if was_marked {
+                session.touch();
+            }
+            materialized
+        };
         let popped = queue.pending.pop_front()?;
         let depth = queue.pending.len();
-        clear_queued_pending_marker_locked(&state, &session_id, &popped.message_id).await;
-        (popped.message_id, depth)
+        (popped.message_id, depth, materialized)
     };
 
     let status = if depth == 0 {
@@ -3699,6 +3977,7 @@ async fn take_queued_prompt_for_steering(
 
     Some(opencode_session::SteerInput {
         message_id,
+        materialized,
         parts,
         model: Some(opencode_session::prompt::ModelRef {
             provider_id: candidate.provider_id,
