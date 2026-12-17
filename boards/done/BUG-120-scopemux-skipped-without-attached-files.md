@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/workspace-intelligence.md"
-status: "qa"
+status: "done"
 created: "2026-12-17"
 updated: "2026-12-17"
 ---
@@ -162,4 +162,44 @@ If implementing text-only retrieval:
   - generic direction (`opencode-go/deepseek-v4.1-flash`): `provider=generic candidates=0 fallback_reason="no_matches"` — PASS;
   - forced fallback (`OPENCODE_SCOPEMUX_BUILD_TIMEOUT_MS=0`): `provider=generic fallback_reason="provider_unavailable"` — PASS;
   - text-only answerability prompt on `sample.rs` produced a ScopeMux-backed answer referencing `Worker`, `helper`, `run`, `bump` from workspace context.
-- Merged-development `ort-qa.sh all` and post-merge ScopeMux QA: pending PR merge.
+- Merged-development `ort-qa.sh all` and post-merge ScopeMux QA: see QA Report below.
+
+## QA Report — 2026-12-17 (merged `development`)
+
+- Artifact: `target/debug/opencode-modded-rust` built from merged `development`
+  at `74102b5` (`opencode-modded-rust 0.1.21`, sha256
+  `451a0db89fe84c95fed949c9c1e17f10535fe913a50670f5b5e99804bfe251ae`).
+- `QA_BIN=target/debug/opencode-modded-rust scripts/qa/ort-qa.sh all`:
+  **ALL CHECKS PASSED** (16 checks; log `/tmp/ort-qa-all-bug120.log`).
+- Live ScopeMux QA on merged `development`:
+  - file-seeded positive (`sample.rs`): session `ses_ce49019dee2b41658989b0ee3d9ca52c`
+    — `provider=scopemux candidates=20 fallback_reason="none"` PASS;
+  - text-only default prompt: session `ses_faf8f0464b884cd38c8d3159a164b76a`
+    — `provider=scopemux candidates=20 fallback_reason="none"` PASS;
+  - text-only identifier prompt (`Worker.count` / `helper`): session
+    `ses_13f38f7014a74a4dbc902aab0234cdfe` — `provider=scopemux candidates=16
+    fallback_reason="none"` PASS;
+  - exact BUG-120 text-only prompt on a synthetic `c-alpha-bank` fixture
+    (`DATA_FILE`, `struct Account`, menu): session
+    `ses_7c9930910d0f4efcaf5b6ade36016b8e` — `provider=scopemux candidates=8
+    fallback_reason="none"` PASS;
+  - generic direction (`opencode-go/deepseek-v4.1-flash`): session
+    `ses_31608c0305d34eed85395e6164c26eb9` — `provider=generic candidates=0
+    fallback_reason="no_matches"` PASS;
+  - forced fallback (`OPENCODE_SCOPEMUX_BUILD_TIMEOUT_MS=0`): session
+    `ses_6b8fb71ffa57403f844526c81a971edb` — `provider=generic candidates=0
+    fallback_reason="provider_unavailable"` PASS;
+  - answerability prompt on `sample.rs`: session
+    `ses_dfb6fce8bf0f47bba9e3f51d7e4ed852` — answer identified `Worker`,
+    `new`, `bump`, `helper`, and `run` from workspace context and the server log
+    recorded `provider=scopemux candidates=20`.
+- CI on PR #296: `fmt`, `check`, `clippy`, `test`, and `native (ubuntu-22.04)`
+  passed; `Native artifacts build (macos-15)` cancelled by runner availability
+  (ubuntu build passed; not a code failure).
+- Acceptance met; promotion `qa -> done` recorded 2026-12-17.
+
+## Merge Closeout (2026-12-17)
+
+- PR #296 (`bug/BUG-120-text-only-scopemux-retrieval`) merged into `development`
+  at merge commit `74102b5`.
+- Local and remote PR branch deleted; checkout returned to synced `development`.
