@@ -17,7 +17,8 @@ It is distinct from:
   live DeepSeek smoke script. Those are provider/model-specific and do not drive
   the integrated abort/TUI paths.
 - `.opencode/skills/scopemux-self-qa/` - scoped to the ScopeMux retrieval
-  provider (local Qwen via Ollama), not general ORT behavior.
+  provider (Sail Research `Qwen/Qwen3.6-35B-A3B`, flex tier via background
+  Responses), not general ORT behavior.
 
 ## Design
 

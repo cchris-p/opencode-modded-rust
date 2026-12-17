@@ -40,6 +40,11 @@ done
 
 command -v jq >/dev/null || { echo "scopemux-qa-check: jq is required" >&2; exit 1; }
 
+# Populate the server's runtime config state from the workspace config so the
+# prompt route honors the QA model/profile (it otherwise falls back to the
+# provider default until `/config` has been read).
+curl -sf "$URL/config" >/dev/null 2>&1 || true
+
 start_lines=0
 [ -f "$LOG" ] && start_lines="$(wc -l < "$LOG" | tr -d ' ')"
 
@@ -76,7 +81,7 @@ echo "expected:   $EXPECT"
 echo "observed:   ${observed:-<none>}"
 echo "candidates: ${observed_candidates:-<none>}"
 
-if [ "$observed" = "$EXPECT" ] && [ "${observed_candidates:-0}" -gt 0 ]; then
+if [ "$observed" = "$EXPECT" ] && { [ "$EXPECT" != "scopemux" ] || [ "${observed_candidates:-0}" -gt 0 ]; }; then
   echo "PASS"
   exit 0
 fi

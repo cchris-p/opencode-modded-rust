@@ -148,9 +148,10 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
     (PASS).
   - QA harness fixes made to run the check (unset leaked `OPENCODE_CONFIG_DIR`/
     `OPENCODE_CONFIG_FILE`/`OPENCODE_CONFIG` in `scripts/scopemux-qa-server.sh`;
-    require `candidates > 0` only for scopemux in
-    `scripts/scopemux-qa-check.sh`) remain in the shared working tree pending
-    separate resolution; not included in the closeout PR.
+    read `/config` and require `candidates > 0` only for scopemux in
+    `scripts/scopemux-qa-check.sh`) resolved in PR #293 (`5089f75`).
+  - `ort-sail` launcher/docs/profile committed in standards `development` as
+    `6d82b53` (STD-234 addendum).
   - Both QA servers stopped; no orphans; local daily-driver sessions untouched.
 - **Still owner-only:** live daily-driver usage window with the ScopeMux profile
   active, recorded window/sessions/help, no wedges/orphans, acceptable

@@ -98,6 +98,11 @@ opencode-modded-rust run -m sail/zai-org/GLM-5.3 "Reply with exactly: OK"
 form after the provider prefix. Sail is not the product default and does not
 change `opencode-go/deepseek-v4.1-flash`.
 
+ScopeMux retrieval QA uses `sail/Qwen/Qwen3.6-35B-A3B`: the QA server helper
+pins that model and the `qwen-sail-experiment` profile in
+`scripts/scopemux-qa-server.sh` (see `.opencode/skills/scopemux-self-qa/`).
+Standards also provides the `ort-sail` launcher alias for the same model.
+
 For a repeatable live check, run the env-gated smoke test. It starts an isolated
 server and DB, runs one text turn and one tool-bearing turn on a Sail model,
 skips cleanly when the key is absent, and never prints the key:
