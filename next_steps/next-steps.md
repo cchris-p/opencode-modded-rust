@@ -106,10 +106,11 @@ QA backlog remains the main agent-facing surface; full 2026-12-15 triage is in
     launcher aliases and needs rewriting to STD-234 before pushing. Resolve on
     Jasper with `git pull --rebase` (preserve WSL work; upstream already has
     the same OIZG/Jasper preset values) then push.
-  - **Blocker `j8rsxy` — dirty checkout:** modified `docs/seedbed.md`,
+  - **Blocker `j8rsxy` — dirty checkout (clearable):** modified `docs/seedbed.md`,
     untracked Creator-documentation cards (`@cormachdn`, `@jjchee_`,
-    `@tycoonzy`) and `.opencode/plans/`. Owner/agent on that host must commit
-    or stash before sync.
+    `@tycoonzy`) and `.opencode/plans/`. The modified/untracked files are
+    byte-identical to upstream commits `19991c4` and `b23fcdd`; only
+    `.opencode/plans/` needs local exclusion or relocation before fast-forwarding.
 - Session archive hook ran successfully: deployed archive package, indexed 5
   snapshots (217 session records), wrote hourly/daily perf rollups, kept 221
   raw snapshots.
@@ -143,6 +144,45 @@ QA backlog remains the main agent-facing surface; full 2026-12-15 triage is in
   **INFRA-019 fix** (`580100f`).
 - **Revert declined + fully removed**, all tests + `ort-qa.sh all` PASS
   (`4eb4b43`, `0fe96c7`, `062f02a`).
+
+## Next Agent Instructions
+
+**Current state:** ORT `development` clean/pushed at `480d6ad`; standards
+`development` clean at `19991c4` (includes `b23fcdd`); fleet sync last result
+was 4 pass / 5 skip / 2 blockers with `j8rsxy` now clearable (dirty files match
+upstream) and `jasper` still diverged.
+
+**Start here:**
+1. Read this file and `invariants/launcher-aliases.md` (`STD-234`).
+2. On `j8rsxy`: handle `.opencode/plans/` (local exclude/relocate), then
+   `git -C ~/standards reset --hard origin/development` (the dirty files are
+   identical upstream) and sync.
+3. On `jasper`: `cd ~/standards && git fetch origin && git rebase origin/development`.
+   Preserve its 9 local WSL/docs commits; skip/drop redundant preset commit
+   `97f1ea7` (upstream has those values); rewrite `6c335d1` docs to canonical
+   `ort`/`orti`/`ortii` (`invariants/launcher-aliases.md`) before pushing.
+
+**Verify:**
+- `git -C ~/apps/opencode-modded-rust status -sb` → clean, up to date.
+- `git -C ~/standards status -sb` → clean, up to date.
+- `cd ~/standards && ./standards-sync --status-all` and `--apply-all` → 0 blocker
+  (skips expected for disabled/pending/unreachable machines).
+- For merged QA cards: run QA on `development`; promote to `done` only with
+  recorded evidence.
+
+**Known issues / gates:** owner gate `SCOPE-020` → `DECISION-019`; merged-build
+QA pending for `FEAT-101`, `FEAT-102` (`STD-238` CaveHouse deploy/read),
+`BUG-103`, `BUG-116`/`BUG-112`, `BUG-117`. Never re-add removed launcher
+aliases, flags, env overrides, or old profile docs.
+
+**Do not:** push `main`, discard Jasper WSL work, delete untracked files on
+shared checkouts without owner direction, or claim fleet sync complete until
+both blockers clear.
+
+**References:** `next_steps/next-steps.md`, `STD-234`/`STD-237`,
+`invariants/launcher-aliases.md`, `work-logs/2026-12-15-qa-lane-audit.md`,
+`handoffs/H-032-scopemux-map-build-stall-handoff.md`,
+`handoffs/archive/H-031-model-default-per-session-selection-handoff.md`.
 
 ## Offer
 
