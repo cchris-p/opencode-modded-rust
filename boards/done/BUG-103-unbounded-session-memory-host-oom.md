@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "qa"
+status: "done"
 created: "2026-12-12"
-updated: "2026-12-16"
+updated: "2026-12-17"
 ---
 
 # One ORT session can consume ~30 GB and OOM the whole host
@@ -260,3 +260,50 @@ Card left in `qa`.
   `opencode-host-limits` to display it. Local shell verification passed.
 - Remaining gate is live mb1 scope/breach verification after fleet standards sync;
   product-side lazy startup/paging evidence is separate and recorded above.
+
+### Live bound-breach QA — 2026-12-17 (mb1)
+
+- **Build / wiring:** stable `opencode-modded-rust 0.1.21` (rev `cd98299`) on
+  `matrillobase1`; standards checkout `3dd044c` includes `OPS-007` (`219a726`);
+  `opencode/host-limits.json` declares `matrillobase1.session_memory_max_mb=8192`;
+  a fresh `bash -lc 'source ~/standards/opencode-config'` exports
+  `OPENCODE_SESSION_MEMORY_MAX_MB=8192`, and `opencode-host-limits` prints
+  `matrillobase1: sessions=3/4 memory_max=8192MB ...`.
+- **Dedicated test launch:** TUI launched in tmux from `/home/matrillo/ort-mem-qa`
+  with `XDG_RUNTIME_DIR=/run/user/1000` and
+  `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus`; `ort` selected port
+  `3189`. Pre-existing sessions on ports `3187`/`3188` were not touched.
+- **Scope pre-check:** `systemctl --user show ort-session-3189.scope` reported
+  `MemoryMax=8589934592`, `MemorySwapMax=0`, `LoadState=loaded`,
+  `ControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice/ort-session-3189.scope`;
+  server pid `3946710` and its 6 `plugin-host.ts` children all resolved to that
+  cgroup; baseline `MemoryCurrent=170844160`.
+- **Session:** `ses_ae2dfe8ac078427caa3005bfdaa3916b` created and completed one
+  turn in the TUI (2 messages persisted before the breach).
+- **Breach:** created a 9 GiB sparse file in the session workspace and requested
+  it through the server's file-content path (server-process allocation inside the
+  scope):
+  - `truncate -s 9G ~/ort-mem-qa/breach.bin`
+  - `curl -sS --max-time 90 "http://127.0.0.1:3189/file/content?path=breach.bin"`
+    -> `curl: (52) Empty reply from server` after ~13 s.
+- **Kernel / cgroup evidence** (`journalctl -k --since "2026-12-17 07:03:45" -o
+  short-iso`, 07:04:06 UTC):
+  - `oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=user.slice,mems_allowed=0,oom_memcg=/user.slice/user-1000.slice/user@1000.service/app.slice/ort-session-3189.scope,task_memcg=/user.slice/user-1000.slice/user@1000.service/app.slice/ort-session-3189.scope,task=opencode-modded,pid=3946710,uid=1000`
+  - `Memory cgroup out of memory: Killed process 3946710 (opencode-modded) total-vm:11413904kB, anon-rss:8279992kB, file-rss:25940kB, shmem-rss:0kB, UID:1000 pgtables:16560kB oom_score_adj:0`
+  - No `CONSTRAINT_NONE` / global-OOM line; only the scope's OOM lines for the day.
+- **Containment / services survived:** `redis-server` pid `5433` remained up;
+  untouched ORT servers `2446791` (3187) and `3721398` (3188) remained up; host
+  `free -m` after breach showed 32089 MiB total / 28834 MiB available; the scope
+  unit exited (`LoadState=not-found`).
+- **Resume path:** TUI survived (outside scope) and printed:
+  `The local ORT server stopped unexpectedly.`
+  `Your session is stored on disk; reopen it with:`
+  `Resume this session:`
+  `  ort --session ses_ae2dfe8ac078427caa3005bfdaa3916b`
+  `session inspect ses_ae2dfe8ac078427caa3005bfdaa3916b` confirmed the session
+  remained active with 2 persisted messages (user "Reply with the single word
+  ok.", assistant "ok") after the server died.
+- **Plugin hosts:** no `plugin-host.ts` from the killed server remained; only the
+  6+6 children of the untouched 3187/3188 servers survived.
+- **Cleanup:** removed `breach.bin` and the test tmux session; no `serve --port
+  3189` process remains.

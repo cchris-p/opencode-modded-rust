@@ -7,7 +7,7 @@ area: "SCOPE"
 spec: "wiki/workspace-intelligence.md"
 status: "todo"
 created: "2026-12-06"
-updated: "2026-12-16"
+updated: "2026-12-17"
 attention: "Owner-only gate: live ScopeMux usage + explicit owner QA sign-off; also blocks all DECISION-* implementation until passed"
 ---
 
@@ -129,3 +129,30 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
 - Filed `BUG-120` for the no-attachment retrieval gap. This card remains
   owner-gated; live-usefulness pass needs either text-only retrieval or an
   explicit owner decision that ScopeMux is file-seeded only.
+
+## Work note — 2026-12-17 (agent self-QA prep; owner gate still open)
+
+- Full evidence: `work-logs/2026-12-17-scope-020-self-qa.md`.
+- **`ort-qa.sh all` on shipped artifact:** PASS (16 PASS lines) against stable
+  `v0.1.21` (`~/.local/share/ort/bin/current/opencode-modded-rust`, sha256
+  `9b17eecd...`); all interrupt, queue, pause, TUI-settings, thinking, and mouse
+  checks passed.
+- **ScopeMux self-QA:** PASS on the working-tree build
+  (`target/debug/opencode-modded-rust`, v0.1.21 + Sail flex/background support
+  since merged as `8a57579` / PR #290 / `BUG-119`, sha256 `a43d4770...`):
+  - positive: `provider=scopemux profile="qwen-sail-experiment" candidates=20
+    budget=400 fallback_reason="none"` with `sail/Qwen/Qwen3.6-35B-A3B` on
+    `@sample.rs` (session `ses_79014337ab314a2da9b1cae7ec5558cb`, PASS);
+  - generic: non-matching `opencode-go/deepseek-v4.1-flash` observed
+    `provider=generic profile="none" candidates=0 fallback_reason="no_matches"`
+    (PASS).
+  - QA harness fixes made to run the check (unset leaked `OPENCODE_CONFIG_DIR`/
+    `OPENCODE_CONFIG_FILE`/`OPENCODE_CONFIG` in `scripts/scopemux-qa-server.sh`;
+    require `candidates > 0` only for scopemux in
+    `scripts/scopemux-qa-check.sh`) remain in the shared working tree pending
+    separate resolution; not included in the closeout PR.
+  - Both QA servers stopped; no orphans; local daily-driver sessions untouched.
+- **Still owner-only:** live daily-driver usage window with the ScopeMux profile
+  active, recorded window/sessions/help, no wedges/orphans, acceptable
+  quality/latency/cost, and explicit owner sign-off. Do not move this card to
+  `done` until that is recorded.
