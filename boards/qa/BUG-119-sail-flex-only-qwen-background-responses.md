@@ -171,6 +171,9 @@ Target: `bug/BUG-119-sail-flex-only-qwen`, built binary
     `retrieval provider selected provider=scopemux profile="qwen-sail-experiment" representation=Search candidates=3 budget=400 fallback_reason="none"`.
   - QA server on port 4198 stopped after checks; no orphaned serve process
     remains.
+- Landed: PR #290 merged into `development` as `6c06af7` on 2026-12-17; CI
+  `fmt`, `check`, `clippy`, `test`, and `native (ubuntu-22.04)` all passed.
+  Card remains in `qa` pending owner acceptance.
 
 Known limitations: flex background jobs are polled and replayed after
 completion (no incremental token streaming; short replies complete in ~2.4s and
