@@ -86,10 +86,33 @@ QA backlog remains the main agent-facing surface; full 2026-12-15 triage is in
 4. **Agent-QA quick wins** — `INFRA-013` (stable/preview dry-run evidence),
    `INFRA-014` (rollback simulation), `BUG-110` (two-server sustained run),
    `DECISION-002` (code-location check).
-5. **Fleet standards sync** — run `standards-sync --apply-all` from this host
-   and verify every registered machine converges; then on this host:
+5. **Clear the two fleet-sync blockers and rerun** — see Fleet Standards Sync
+   below (`jasper` divergence and `j8rsxy` dirty worktree), then
+   `standards-sync --apply-all` again; on this host
    `source ~/standards/opencode-config` (and `orti --stop && orti --start` if
    using the local Jasper model, to pick up `ctx 65536`).
+
+## Fleet Standards Sync (2026-12-17 01:27 UTC)
+
+- Local `standards-sync` fast-forwarded this checkout `9c8a8bb..18b7141`.
+- `standards-sync --apply-all`: **4 pass, 5 skip, 2 blocker**.
+  - Pass: `webapps`, `matrillobase1`, `matrillosub1`, `xp-farmer`.
+  - Skip: `webappssub1`/`webappssub2` (disabled), `moldavite` (pending),
+    `matrillosub2`/`panda-express` (unreachable).
+  - **Blocker `jasper` — diverged `development`:** 9 local commits ahead (WSL
+    lifecycle docs/utilities, OpenAI/key-render docs, preset/docs cards) and 19
+    behind; overlapping files `AGENTS.md`, `docs/ai-provider-keys.md`,
+    `utilities/llama-cpp-presets.json`. Commit `6c335d1` also mentions removed
+    launcher aliases and needs rewriting to STD-234 before pushing. Resolve on
+    Jasper with `git pull --rebase` (preserve WSL work; upstream already has
+    the same OIZG/Jasper preset values) then push.
+  - **Blocker `j8rsxy` — dirty checkout:** modified `docs/seedbed.md`,
+    untracked Creator-documentation cards (`@cormachdn`, `@jjchee_`,
+    `@tycoonzy`) and `.opencode/plans/`. Owner/agent on that host must commit
+    or stash before sync.
+- Session archive hook ran successfully: deployed archive package, indexed 5
+  snapshots (217 session records), wrote hourly/daily perf rollups, kept 221
+  raw snapshots.
 
 ## Best Next Step
 
