@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "docs/release-deployment.md"
-status: "todo"
+status: "qa"
 created: "2026-12-17"
 updated: "2026-12-17"
 ---
@@ -64,10 +64,14 @@ current install.
   - `crates/opencode-util/src/update.rs` `install` treats `ort-install` exit 0 as
     success unconditionally (including a no-op when already at the published rev)
     and reports `Installed ...`.
-- Root cause: to be confirmed; the dialog-state and version-display pointers above
-  cover both the post-install lingering dialog and the same-version offer.
-- Fix reference: none yet.
-- Verification: pending.
+- Root cause: confirmed. The post-install dialog kept `available` set after
+  `set_status`, leaving `can_install()` true; `UpdateChecked` only cleared it on
+  a narrow follow-up path; `open_update_dialog` reused startup-captured
+  installed info; stable publishing used a `v`-prefixed version while the
+  running version had no prefix; `ort-install` no-op success was reported as a
+  fresh install.
+- Fix reference: branch `bug/BUG-122-update-dialog-stale` (PR pending merge).
+- Verification: pending merged-development QA; see Dev Notes below.
 
 ## Suggested fix / acceptance
 
@@ -93,3 +97,41 @@ Open — carded 2026-12-17 from owner report. Duplicate search performed across
 todo/qa/doing/hold/refinement: related done cards are `FEAT-080` (detect and
 suggest updates) and `FEAT-081` (`/update` input command); no existing card covers
 the stale post-update dialog/same-version offer.
+
+## Dev Notes (2026-12-17)
+
+- `crates/opencode-util/src/update.rs`:
+  - Added `display_version` (strips a leading `v`/`V` on numeric versions).
+  - `decide` and `cached_outcome` now suppress downgrades and, on stable, a
+    different revision carrying the same semantic version (no same-version
+    offer from a development build against a release tag). Preview still
+    compares revisions.
+  - `install` detects a no-op `ort-install` stdout path (`.../bin/current/...`)
+    and reports `Already up to date` instead of `Installed ...`; fresh install
+    messages normalize version labels.
+  - Tests: `display_version_strips_v_prefix_only_for_versions`,
+    `decide_suppresses_same_semantic_version_on_stable`,
+    `cached_outcome_suppresses_same_semantic_version_on_stable`,
+    `install_stdout_noop_detection`, `install_reports_noop_as_already_up_to_date`.
+- `crates/opencode-tui/src/components/dialogs/update.rs`:
+  - Added `UpdateDialog::set_installed` (clears `available`, `checking`, and
+    `installing`; keeps the dialog open with the installed/restart status).
+  - Dialog render normalizes current/available version display.
+  - Tests: `successful_install_clears_available_and_install_action`,
+    `failed_install_keeps_available_for_retry`,
+    `reopening_after_install_has_no_available_update`.
+- `crates/opencode-tui/src/app/app.rs`:
+  - On a successful `UpdateInstallFinished`, `apply_update_install_report` now
+    clears the dialog's installable update via `set_installed`; failure keeps
+    `available` for retry.
+  - `open_update_dialog` refreshes `installed_info` from the current artifact
+    before opening.
+  - `UpdateChecked` applied-revision handling uses `set_installed`; notice and
+    toast labels use normalized `display_version`.
+- `README.md`: documented the stable same-version suppression, normalized
+  labels, no-op-install message, and post-install dialog state.
+- Verification:
+  - `cargo fmt --all --check` — clean.
+  - `TMPDIR=<realpath TMPDIR> SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-util` — **28 passed** (the default macOS symlinked `TMPDIR` triggers the pre-existing `installed_rev_requires_artifact_bin_layout` path-canonicalization failure; passes with canonical `TMPDIR`).
+  - `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-tui` — **342 passed**.
+  - `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo clippy -p opencode-util -p opencode-tui --all-targets` — clean for touched files; pre-existing warnings remain elsewhere.
