@@ -1,5 +1,5 @@
 ---
-id: "BUG-111"
+id: "BUG-116"
 title: "ScopeMux initial map build blocks the prompt turn with no timeout or generic fallback (session appears stalled)"
 priority: "P1"
 type: "bug"
@@ -7,9 +7,15 @@ area: "BUG"
 spec: "invariants/workspace-intelligence.md"
 status: "qa"
 created: "2026-12-15"
+updated: "2026-12-16"
 ---
 
 # ScopeMux initial map build blocks the prompt turn (session appears stalled)
+
+> **ID correction (2026-12-16):** this ScopeMux map-build card was originally
+> filed/merged as `BUG-111` (H-032, PR #283). It is now `BUG-116` because
+> `BUG-111` belongs to the earlier child-task permission card (PR #276).
+> Git/PR history may still show the old id.
 
 ## Intake
 
@@ -143,7 +149,7 @@ Open — filed from owner report 2026-12-14; reproduced 2026-12-14.
   `opencode_session::retrieval::retrieve` awaits the provider before the prompt
   proceeds; `EXCLUDED_DIRS` in `crates/opencode-types/src/workspace.rs` does not
   contain `vendor`.
-- Next implementer: follow `H-032` PR 2 (`BUG-111`) after PR 1 (`BUG-112`):
+- Next implementer: follow `H-032` PR 2 (`BUG-116`) after PR 1 (`BUG-112`):
   `spawn_blocking` + bounded wait (`OPENCODE_SCOPEMUX_BUILD_TIMEOUT_MS`, default
   5 s), keep the worker building in the background, return unavailable/timeout
   so retrieval falls back to generic, report freshness, add `vendor` to

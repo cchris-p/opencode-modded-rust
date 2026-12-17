@@ -7,7 +7,7 @@ area: "FEAT"
 spec: ""
 status: "todo"
 created: "2026-12-06"
-updated: "2026-12-06"
+updated: "2026-12-16"
 ---
 
 # Beautified code and file-write snippets with language, file path, and a lighter grey background
@@ -128,5 +128,5 @@ Owner request (2026-12-06):
   copy of the snippets introduced here.
 - `FEAT-054` TUI color scheme consistency - the theme token for snippet
   backgrounds must follow the active preset.
-- `BUG-090` Show the running ORT version instead of the hardcoded date - both
+- `BUG-117` Show the running ORT version instead of the hardcoded date - both
   touch default/header identity and theme presentation.

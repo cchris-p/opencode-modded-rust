@@ -7,6 +7,7 @@ area: "BUG"
 spec: "invariants/providers.md"
 status: "qa"
 created: "2026-12-15"
+updated: "2026-12-16"
 ---
 
 # Scopemux-core native artifact floods stderr with debug logging during map build
@@ -14,7 +15,7 @@ created: "2026-12-15"
 ## Intake
 
 - Source: owner report (2026-12-14) that a ScopeMux-enabled ORT session stalls on
-  a C file; found while reproducing `BUG-111`.
+  a C file; found while reproducing `BUG-116`.
 - Severity: P2 — no correctness failure by itself, but it multiplies map-build
   time, writes multi-GB logs, and can fill the filesystem. It is a major
   contributor to the perceived stall.
@@ -22,7 +23,7 @@ created: "2026-12-15"
 
 ## Reproduction
 
-Same as `BUG-111`: a file-part prompt with a `scopemux` profile against a
+Same as `BUG-116`: a file-part prompt with a `scopemux` profile against a
 workspace containing a vendored tree, capturing server stderr. In the repro the
 server wrote to `/tmp/ort-repro.log`.
 
@@ -86,7 +87,7 @@ server wrote to `/tmp/ort-repro.log`.
 
 ## Links
 
-- `BUG-111` blocking map build (same repro; this is the log/volume side)
+- `BUG-116` blocking map build (same repro; this is the log/volume side)
 - `INFRA-002` automate-scopemux-core fetch and pin bumps
 - `FUTURE-PROOFING-016` package the native provider as an artifact
 - `invariants/providers.md`
@@ -176,5 +177,5 @@ Open — filed 2026-12-14 from the owner stall investigation; reproduced 2026-12
   (`/tmp/h032-qa-fallback-fresh.log`) 4,804 bytes, `spam_count=0`.
 - `cargo fmt --all --check`, `cargo check --workspace`, and PR CI required
   checks passed; `cargo test -p opencode-types` 14 passed. Native crate tests
-  had 2 pre-existing macOS failures reproduced on base development (see BUG-111).
+  had 2 pre-existing macOS failures reproduced on base development (see BUG-116).
 - No `main` deployment; card remains in `qa` pending verification on `development`.

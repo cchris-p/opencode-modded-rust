@@ -5,11 +5,16 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/option-selection.md"
-status: "todo"
+status: "archived"
 created: "2026-09-25"
+updated: "2026-12-16"
 ---
 
 # Clean up question prompt and review screen layout (wrapping, width, no inner scroll)
+
+> **ID note:** archived historical duplicate/folded follow-up. `BUG-042` is
+> owned by `boards/done/provider-settings-appear-twice-in-slash-menu.md`; see
+> `boards/done/question-prompt-and-review-screen-layout.md` for the fold record.
 
 ## Summary
 
