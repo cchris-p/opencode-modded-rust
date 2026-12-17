@@ -45,17 +45,37 @@ pub fn build_request_with_budget(
     seed_files: Vec<String>,
     token_budget: usize,
 ) -> RetrievalRequest {
+    build_request_with_prompt(session, seed_files, token_budget, None)
+}
+
+/// Build a retrieval request with an explicit budget and optional prompt text.
+///
+/// Text-only prompts have no seed files, so the request objective comes from
+/// the prompt text (or an empty task objective). An existing non-empty task
+/// objective remains authoritative.
+pub fn build_request_with_prompt(
+    session: &Session,
+    seed_files: Vec<String>,
+    token_budget: usize,
+    prompt_text: Option<&str>,
+) -> RetrievalRequest {
+    let prompt = prompt_text.map(str::trim).filter(|text| !text.is_empty());
     match &session.task {
         Some(task) => {
             let mut request = RetrievalRequest::from_task(task);
             request.seed_files = seed_files;
             request.token_budget = Some(token_budget);
+            if request.objective.trim().is_empty() {
+                if let Some(prompt) = prompt {
+                    request.objective = prompt.to_string();
+                }
+            }
             request
         }
         None => {
             let stage = stage_retrieval(&TaskStage::Selected);
             RetrievalRequest {
-                objective: String::new(),
+                objective: prompt.unwrap_or_default().to_string(),
                 stage: TaskStage::Selected,
                 workspace_root: session.directory.clone(),
                 seed_files,
@@ -155,17 +175,34 @@ pub fn retrieval_context_reminder(
             confidence_label(candidate.confidence),
             candidate.path
         );
+        let candidate_path = candidate
+            .path
+            .strip_prefix("file://")
+            .unwrap_or(&candidate.path);
         if let Some(symbol) = &candidate.symbol {
-            line.push_str(&format!(" :: {symbol}"));
+            let symbol_path = symbol.strip_prefix("file://").unwrap_or(symbol);
+            if !symbol.is_empty() && symbol_path != candidate_path {
+                line.push_str(&format!(" :: {symbol}"));
+            }
         }
-        line.push_str(&format!(" - {}", candidate.provenance));
+        let provenance = candidate
+            .provenance
+            .strip_prefix("file://")
+            .unwrap_or(&candidate.provenance);
+        let provenance_content = provenance
+            .strip_prefix("scopemux:")
+            .map(str::trim)
+            .unwrap_or(provenance);
+        if !provenance.trim().is_empty() && provenance_content != candidate_path {
+            line.push_str(&format!(" - {provenance}"));
+        }
         if let Some(snippet) = &candidate.snippet {
             let snippet: String = snippet
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
                 .chars()
-                .take(160)
+                .take(400)
                 .collect();
             if !snippet.is_empty() {
                 line.push_str(&format!(": {snippet}"));
@@ -222,12 +259,44 @@ fn profile_rejects_request(
     if profile.languages.is_empty() {
         return false;
     }
-    !request
+    let referenced: Vec<&String> = request
         .seed_files
         .iter()
         .chain(request.changed_files.iter())
+        .collect();
+    if referenced.is_empty() {
+        // A text-only request has no referenced language yet; the returned
+        // candidates are bounded to the profile languages after retrieval.
+        return false;
+    }
+    !referenced
+        .into_iter()
         .filter_map(|path| SourceLanguage::from_path(path))
         .any(|language| profile.allows_language(language))
+}
+
+fn apply_profile_language_bound(
+    mut response: RetrievalResponse,
+    profile: &opencode_types::WorkspaceIntelligenceProfile,
+) -> RetrievalResponse {
+    if profile.languages.is_empty() {
+        return response;
+    }
+    let before = response.candidates.len();
+    response.candidates.retain(|candidate| {
+        let path = candidate
+            .path
+            .strip_prefix("file://")
+            .unwrap_or(&candidate.path);
+        SourceLanguage::from_path(path).is_some_and(|language| profile.allows_language(language))
+    });
+    if before > 0 && response.candidates.is_empty() {
+        response.fallback_reason = Some(RetrievalFallbackReason::UnsupportedLanguage);
+        response
+            .provider_notes
+            .push("workspace-intelligence profile excludes the matched languages".to_string());
+    }
+    response
 }
 
 /// Ask the provider selected by the capability-profile policy for candidates.
@@ -243,13 +312,31 @@ pub async fn retrieve(
     policy: &WorkspaceIntelligencePolicy,
     exact_facts: Option<Arc<dyn ExactFactProvider>>,
 ) -> Option<RetrievalResponse> {
+    retrieve_for_prompt(session, seed_files, model, policy, exact_facts, None).await
+}
+
+/// [`retrieve`] with optional prompt text used to derive the request objective
+/// for text-only prompts.
+pub async fn retrieve_for_prompt(
+    session: &Session,
+    seed_files: Vec<String>,
+    model: Option<&ModelRef>,
+    policy: &WorkspaceIntelligencePolicy,
+    exact_facts: Option<Arc<dyn ExactFactProvider>>,
+    prompt_text: Option<&str>,
+) -> Option<RetrievalResponse> {
     let provider_id = model.map(|m| m.provider_id.as_str());
     let model_id = model.map(|m| m.model_id.as_str());
     let active_profile = policy.resolve(provider_id, model_id);
     let token_budget = active_profile
         .map(|profile| profile.token_budget)
         .unwrap_or(RETRIEVAL_TOKEN_BUDGET);
-    let request = build_request_with_budget(session, seed_files, token_budget);
+    let text_only = seed_files.is_empty()
+        && session
+            .task
+            .as_ref()
+            .is_none_or(|task| task.artifacts.is_empty());
+    let request = build_request_with_prompt(session, seed_files, token_budget, prompt_text);
 
     // A profile that only allows other languages falls back before parsing.
     if active_profile.is_some_and(|profile| profile_rejects_request(profile, &request)) {
@@ -280,6 +367,11 @@ pub async fn retrieve(
             response
                 .provider_notes
                 .push("scopemux map lagging; results may be behind".to_string());
+        }
+        if text_only {
+            if let Some(profile) = active_profile {
+                response = apply_profile_language_bound(response, profile);
+            }
         }
         apply_inclusion_threshold(response)
     })
@@ -581,6 +673,73 @@ mod tests {
     }
 
     #[test]
+    fn retrieval_context_reminder_injects_bounded_source_snippets() {
+        let mut header = candidate(
+            RetrievalConfidence::High,
+            "/home/matrillo/apps/c-cpp-projects/c-alpha-bank/include/account.h",
+        );
+        header.snippet = Some(
+            "#pragma once #define DATA_FILE \"data/accounts.dat\" typedef struct { int accountNumber; char name[MAX_NAME]; double balance; } Account;"
+                .to_string(),
+        );
+        let mut main = candidate(
+            RetrievalConfidence::High,
+            "/home/matrillo/apps/c-cpp-projects/c-alpha-bank/src/main.c",
+        );
+        main.snippet = Some(
+            "int main() { printf(\"1. Create Account\\n\"); printf(\"2. View Accounts\\n\"); printf(\"3. Deposit\\n\"); printf(\"0. Exit\\n\"); }"
+                .to_string(),
+        );
+        let mut tiny_header = candidate(
+            RetrievalConfidence::High,
+            "/home/matrillo/apps/c-cpp-projects/c-alpha-bank/include/database.h",
+        );
+        tiny_header.symbol = Some(tiny_header.path.clone());
+        tiny_header.snippet = Some("// include/database.h".to_string());
+        let mut tiny_utils = candidate(
+            RetrievalConfidence::High,
+            "/home/matrillo/apps/c-cpp-projects/c-alpha-bank/include/utils.h",
+        );
+        tiny_utils.symbol = Some(tiny_utils.path.clone());
+        tiny_utils.snippet = Some("// include/utils.h".to_string());
+        let mut account_c = candidate(
+            RetrievalConfidence::High,
+            "/home/matrillo/apps/c-cpp-projects/c-alpha-bank/src/account.c",
+        );
+        account_c.symbol = Some(account_c.path.clone());
+        account_c.snippet = Some(
+            "// src/account.c #include \"account.h\" void createAccount() { Account acc; FILE* fp = fopen(DATA_FILE, \"ab\"); if (!fp) { printf(\"Error opening file.\\n\"); return; } printf(\"Enter account number: \"); scanf(\"%d\", &acc.accountNumber); }"
+                .to_string(),
+        );
+        let response = RetrievalResponse {
+            candidates: vec![header, tiny_header, tiny_utils, account_c, main],
+            provider: "scopemux".to_string(),
+            representation: RetrievalRepresentation::Search,
+            plan_signals: Vec::new(),
+            provider_notes: Vec::new(),
+            fallback_reason: None,
+            freshness: None,
+        };
+
+        let reminder =
+            retrieval_context_reminder(&response, 400).expect("snippets should be injected");
+        assert!(reminder.contains("data/accounts.dat"));
+        assert!(reminder.contains("Create Account"));
+        assert!(reminder.contains("0. Exit"));
+        assert!(reminder.contains("accountNumber"));
+        assert!(
+            !reminder.contains(
+                "/home/matrillo/apps/c-cpp-projects/c-alpha-bank/include/database.h - scopemux: /home/matrillo/apps/c-cpp-projects/c-alpha-bank/include/database.h"
+            ),
+            "path-only provenance should not duplicate the candidate path"
+        );
+        assert!(
+            crate::compaction::CompactionEngine::estimate_tokens(&reminder) <= 400,
+            "reminder must stay within the runtime token budget"
+        );
+    }
+
+    #[test]
     fn generic_provider_is_not_injected_into_the_prompt() {
         let response = RetrievalResponse {
             candidates: vec![candidate(RetrievalConfidence::High, "a.rs")],
@@ -696,6 +855,98 @@ mod tests {
                     .to_string(),
             ))
         }
+    }
+
+    #[test]
+    fn text_only_request_derives_objective_from_prompt_text() {
+        let session = Session::new("proj", "/tmp/ws");
+        let request = build_request_with_prompt(
+            &session,
+            Vec::new(),
+            400,
+            Some("what is DATA_FILE defined as?"),
+        );
+        assert_eq!(request.objective, "what is DATA_FILE defined as?");
+        assert!(request.seed_files.is_empty());
+        assert_eq!(request.token_budget, Some(400));
+    }
+
+    #[test]
+    fn task_request_keeps_objective_and_falls_back_when_empty() {
+        let mut session = session_with_task("/tmp/ws");
+        let request = build_request_with_prompt(&session, Vec::new(), 400, Some("prompt text"));
+        assert_eq!(request.objective, "objective");
+
+        session.task.as_mut().unwrap().objective = String::new();
+        let request = build_request_with_prompt(&session, Vec::new(), 400, Some("prompt text"));
+        assert_eq!(request.objective, "prompt text");
+    }
+
+    #[test]
+    fn profile_language_bound_filters_text_only_candidates() {
+        let mut profile = opencode_scopemux::qwen_experiment_profile();
+        profile.languages = vec![SourceLanguage::Rust];
+        let response = RetrievalResponse {
+            candidates: vec![
+                candidate(RetrievalConfidence::High, "/ws/lib.rs"),
+                candidate(RetrievalConfidence::High, "/ws/account.h"),
+            ],
+            provider: "scopemux".to_string(),
+            representation: RetrievalRepresentation::Search,
+            plan_signals: Vec::new(),
+            provider_notes: Vec::new(),
+            fallback_reason: None,
+            freshness: None,
+        };
+        let bounded = apply_profile_language_bound(response, &profile);
+        assert_eq!(bounded.candidates.len(), 1);
+        assert!(bounded.candidates[0].path.ends_with("lib.rs"));
+
+        let mut excluded = RetrievalResponse {
+            candidates: vec![candidate(RetrievalConfidence::High, "/ws/account.h")],
+            provider: "scopemux".to_string(),
+            representation: RetrievalRepresentation::Search,
+            plan_signals: Vec::new(),
+            provider_notes: Vec::new(),
+            fallback_reason: None,
+            freshness: None,
+        };
+        excluded = apply_profile_language_bound(excluded, &profile);
+        assert!(excluded.candidates.is_empty());
+        assert_eq!(
+            excluded.fallback_reason,
+            Some(RetrievalFallbackReason::UnsupportedLanguage)
+        );
+    }
+
+    #[tokio::test]
+    async fn text_only_retrieve_uses_generic_fallback_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn main() {}").unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        let session = Session::new("proj", root);
+        let model = ModelRef {
+            provider_id: "deepseek".to_string(),
+            model_id: "deepseek-flash".to_string(),
+        };
+
+        let response = retrieve_for_prompt(
+            &session,
+            Vec::new(),
+            Some(&model),
+            &WorkspaceIntelligencePolicy::qwen_experiment(),
+            None,
+            Some("where is main defined"),
+        )
+        .await
+        .expect("generic provider should complete the turn");
+
+        assert_eq!(response.provider, "generic");
+        assert!(response.candidates.is_empty());
+        assert_eq!(
+            response.fallback_reason,
+            Some(RetrievalFallbackReason::NoMatches)
+        );
     }
 
     #[tokio::test]

@@ -366,6 +366,26 @@ first validated matching profile wins. Invalid profiles are rejected and fall ba
 generic. The active profile, budget, and rungs are recorded on the session
 (`workspace_intelligence_profile`) and in the `retrieval provider selected` log line.
 
+### Prompt activation boundary
+
+- A matching profile whose `provider` is `scopemux` activates retrieval for both
+  attached-file prompts and **text-only** workspace questions. With no seed files, the
+  runtime derives the request objective from the prompt text (or the task objective when
+  one exists) and still honors the profile's token budget, rung/language bounds,
+  freshness check, and generic fallback.
+- The native search matches one literal term per query, so the provider splits a prompt
+  objective into a small deterministic set of code-like terms (for example `DATA_FILE`,
+  `Account`, a path token) with literal fallbacks. Results are deduplicated, ranked, and
+  capped to one candidate per file for search, and candidates that are not already
+  attached receive a bounded source snippet so the injected context is usable without a
+  tool call. Already attached files are not re-read or re-injected as duplicate content.
+- A profile whose `provider` is `generic`, or no matching profile, keeps the generic
+  repository-local provider. Generic retrieval has no workspace map, so text-only
+  prompts neither call ScopeMux nor claim map candidates; explicit seed files still use
+  the existing generic path. If a selected map provider is unavailable, errors, is stale
+  or unknown, or cannot parse the workspace, the turn records an explicit fallback
+  reason and continues generically.
+
 ## System-1 runtime governance
 
 A static profile is the bound; a System-1 decision can choose within it. The decision

@@ -461,7 +461,16 @@ impl SessionPrompt {
             .map(|profile| profile.token_budget)
             .unwrap_or(crate::retrieval::RETRIEVAL_TOKEN_BUDGET);
 
-        let retrieval_response = if seed_files.is_empty() {
+        let prompt_query = text.trim();
+        let text_only_scope_active = active_profile.is_some_and(|profile| {
+            profile.provider == opencode_types::WorkspaceIntelligenceProvider::Scopemux
+                && (!prompt_query.is_empty()
+                    || session
+                        .task
+                        .as_ref()
+                        .is_some_and(|task| !task.objective.trim().is_empty()))
+        });
+        let retrieval_response = if seed_files.is_empty() && !text_only_scope_active {
             None
         } else {
             // SCOPE-014: exact-fact enrichment is retired from default activation.
@@ -483,12 +492,13 @@ impl SessionPrompt {
                 } else {
                     None
                 };
-            crate::retrieval::retrieve(
+            crate::retrieval::retrieve_for_prompt(
                 session,
                 seed_files,
                 input.model.as_ref(),
                 &self.workspace_intelligence_policy,
                 exact_facts,
+                Some(&text),
             )
             .await
         };
@@ -6209,6 +6219,63 @@ mod tests {
             .collect();
         assert_eq!(user_messages.len(), 1);
         assert_eq!(user_messages[0].id, "msg_requested");
+    }
+
+    #[tokio::test]
+    async fn text_only_prompt_with_scopemux_profile_records_retrieval_metadata() {
+        let prompt = SessionPrompt::default();
+        let mut session = Session::new("proj", ".");
+        let input = PromptInput {
+            session_id: session.id.clone(),
+            message_id: Some("msg_text_only".to_string()),
+            model: Some(ModelRef {
+                provider_id: "ollama".to_string(),
+                model_id: "qwen3:30b".to_string(),
+            }),
+            agent: None,
+            no_reply: false,
+            system: None,
+            variant: None,
+            tools: None,
+            parts: vec![PartInput::Text {
+                text: "without any attachments what is DATA_FILE defined as?".to_string(),
+            }],
+        };
+
+        prompt
+            .create_user_message(&input, &mut session)
+            .await
+            .expect("text-only prompt should materialize with profile metadata");
+
+        assert_eq!(
+            session.metadata.get("workspace_intelligence_profile"),
+            Some(&serde_json::json!({
+                "name": opencode_scopemux::QWEN_EXPERIMENT_PROFILE_NAME,
+                "provider": "scopemux",
+                "rungs": opencode_types::WorkspaceIntelligenceRung::ALL,
+                "languages": [],
+                "tokenBudget": opencode_types::DEFAULT_WORKSPACE_INTELLIGENCE_TOKEN_BUDGET,
+                "experiment": true,
+            }))
+        );
+        let message = session
+            .get_message("msg_text_only")
+            .expect("user message should exist");
+        assert_eq!(
+            message
+                .metadata
+                .get("retrieval_provider")
+                .and_then(|value| value.as_str()),
+            Some("generic"),
+            "without a native provider the text-only path records explicit generic fallback"
+        );
+        assert_eq!(
+            message
+                .metadata
+                .get("retrieval_fallback_reason")
+                .and_then(|value| value.as_str()),
+            Some("no_matches")
+        );
     }
 
     #[tokio::test]

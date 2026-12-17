@@ -222,12 +222,51 @@ pub fn language_for_path(path: &str) -> Option<i32> {
 
 /// True when at least one referenced file is in a language `scopemux-core`
 /// can parse.
+///
+/// A text-only request has no referenced files; in that case the workspace is
+/// considered supported when it contains at least one parseable source file.
+/// This lets capability-profile scope run retrieval for prompts without
+/// `@file` attachments while still reporting prose-only workspaces as
+/// unsupported.
 pub fn workspace_supported(request: &RetrievalRequest) -> bool {
-    request
-        .seed_files
-        .iter()
-        .chain(request.changed_files.iter())
-        .any(|p| language_for_path(p).is_some())
+    if !request.seed_files.is_empty() || !request.changed_files.is_empty() {
+        return request
+            .seed_files
+            .iter()
+            .chain(request.changed_files.iter())
+            .any(|p| language_for_path(p).is_some());
+    }
+    workspace_has_supported_code(&request.workspace_root)
+}
+
+fn workspace_has_supported_code(root: &str) -> bool {
+    fn walk(dir: &std::path::Path) -> bool {
+        use opencode_types::workspace::{is_code_path, is_excluded_dir};
+
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                if name.starts_with('.') || is_excluded_dir(&name) {
+                    continue;
+                }
+                if walk(&entry.path()) {
+                    return true;
+                }
+            } else if file_type.is_file() && is_code_path(&entry.path().to_string_lossy()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    let root = std::path::Path::new(root);
+    root.is_dir() && walk(root)
 }
 
 #[cfg(test)]
@@ -271,6 +310,17 @@ mod policy_tests {
             "/ws",
             vec!["lib.rs", "main.c"]
         )));
+    }
+
+    #[test]
+    fn text_only_workspace_support_scans_workspace_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.md"), "# notes\n").unwrap();
+        let prose_root = dir.path().to_string_lossy().to_string();
+        assert!(!workspace_supported(&request(&prose_root, vec![])));
+
+        std::fs::write(dir.path().join("lib.rs"), "pub fn one() {}\n").unwrap();
+        assert!(workspace_supported(&request(&prose_root, vec![])));
     }
 
     #[cfg(feature = "native")]

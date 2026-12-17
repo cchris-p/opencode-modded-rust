@@ -129,3 +129,27 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
 - Filed `BUG-120` for the no-attachment retrieval gap. This card remains
   owner-gated; live-usefulness pass needs either text-only retrieval or an
   explicit owner decision that ScopeMux is file-seeded only.
+
+## Work note — 2026-12-17 (BUG-120 text-only retrieval implementation)
+
+- `BUG-120` implements the preferred policy: when a matching capability profile
+  selects `scopemux`, text-only prompts without `seed_files` run ScopeMux
+  retrieval with a query/objective derived from the prompt text or task state.
+  Budget, language bound, freshness/fallback behavior, and the
+  `retrieval provider selected` log line are preserved; provider-unavailable or
+  unsupported workspaces record explicit fallback metadata.
+- Search refinement deduplicates repeated core hits, drops empty-path
+  relationship placeholders, ranks and caps results to one candidate per file,
+  and injects bounded source snippets for non-attached candidates (attached
+  files are not re-injected).
+- Updated owner-QA expectation for this gate: a no-`@file` workspace question
+  with `qwen-sail-experiment` active must record `retrieval_provider=scopemux`
+  with relevant candidates and usable injected context, or an explicit fallback
+  reason. BUG-120 self-QA on the worktree binary verified this live in
+  `/home/matrillo/apps/c-cpp-projects` with `sail/Qwen/Qwen3.6-35B-A3B`:
+  text-only session `ses_5ff25d758f674d158d68f4e2e9196389` recorded
+  `provider=scopemux` with 10 candidates including `include/account.h` and
+  `src/main.c`, and the no-tools answer stated `DATA_FILE`, `Account` fields,
+  and menu options `1/2/3/0 Exit`. Attached-file regression also passed on
+  `sail/Qwen/Qwen3.6-35B-A3B`. This card remains `todo` and owner-gated; do not
+  close or cascade until the owner records explicit sign-off.

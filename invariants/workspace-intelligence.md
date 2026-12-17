@@ -61,6 +61,15 @@ implementation, ScopeMux. Explanatory detail lives in `wiki/workspace-intelligen
 - Every model or subagent class that uses WIP MUST have a profile recording enabled rungs,
   budgets, and fallback.
 - The profile MUST be recorded in the session and the decision log.
+- A profile selecting the map-backed provider MUST activate retrieval for text-only
+  prompts without attached files, deriving the request objective/query from the prompt
+  text or task state.
+- Map retrieval candidates MUST be deduplicated, ranked, and bounded by the runtime
+  budget; injected map context MUST be bounded evidence, and already attached file
+  content MUST NOT be re-injected as duplicate candidates.
+- A text-only request that cannot be served (unavailable or stale map, provider error,
+  unsupported language/profile bound) MUST record an explicit fallback reason and degrade
+  to generic behavior.
 
 ## System-1 routing
 
