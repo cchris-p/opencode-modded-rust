@@ -270,3 +270,9 @@ Tools:
   passed on re-run and the full suite is green.
 
 Result: PASS. Sail provider verified on macOS against the live endpoint.
+
+- Follow-up (2026-12-17, BUG-119): flex-only `Qwen/Qwen3.6-35B-A3B` is served
+  through Sail's background Responses API (`background: true`,
+  `service_tier: "flex"`) with polling by `SailProvider`; this supersedes the
+  original non-goal for flex-only models while keeping Chat Completions for the
+  other Sail models.
