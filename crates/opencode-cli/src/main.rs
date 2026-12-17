@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::net::SocketAddr;
@@ -24,7 +24,7 @@ use opencode_provider::{
     ProviderRegistry, StreamEvent,
 };
 use opencode_session::system::{EnvironmentContext, SystemPrompt};
-use opencode_storage::{Database, MessageRepository, SessionRepository};
+use opencode_storage::{Database, MessageRepository, SessionRepository, SessionRunRepository};
 use opencode_tool::skill::list_available_skills;
 use opencode_tool::{registry::create_default_registry, ToolContext};
 use opencode_types::{
@@ -1692,12 +1692,8 @@ async fn resolve_requested_session(
     } else if continue_last {
         let db = Database::new().await?;
         let session_repo = SessionRepository::new(db.pool().clone());
-        session_repo
-            .list(None, 100)
-            .await?
-            .into_iter()
-            .find(|s| s.parent_id.is_none())
-            .map(|s| s.id)
+        let run_repo = SessionRunRepository::new(db.pool().clone());
+        resolve_continue_session(&session_repo, &run_repo).await?
     } else {
         None
     };
@@ -1709,6 +1705,35 @@ async fn resolve_requested_session(
     }
 
     Ok(selected)
+}
+
+/// Pick the newest root session that is not currently running for `--continue`.
+fn pick_continue_session_id(
+    candidates: impl IntoIterator<Item = (String, Option<String>)>,
+    running: &HashSet<String>,
+) -> Option<String> {
+    candidates
+        .into_iter()
+        .find(|(id, parent_id)| parent_id.is_none() && !running.contains(id))
+        .map(|(id, _)| id)
+}
+
+async fn resolve_continue_session(
+    session_repo: &SessionRepository,
+    run_repo: &SessionRunRepository,
+) -> anyhow::Result<Option<String>> {
+    let running: HashSet<String> = run_repo
+        .list_live_runs()
+        .await?
+        .into_iter()
+        .map(|run| run.session_id)
+        .collect();
+    let candidates = session_repo
+        .list(None, 100)
+        .await?
+        .into_iter()
+        .map(|s| (s.id, s.parent_id));
+    Ok(pick_continue_session_id(candidates, &running))
 }
 
 async fn wait_for_server_ready(
@@ -1891,6 +1916,14 @@ struct RemoteSessionInfo {
     directory: Option<String>,
     #[serde(default)]
     workspace_identity: Option<String>,
+    #[serde(default)]
+    time: Option<RemoteSessionTimeInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoteSessionTimeInfo {
+    #[serde(default)]
+    updated: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1986,12 +2019,22 @@ async fn resolve_remote_session(
         Some(session_id)
     } else if continue_last {
         let list_endpoint = server_url(base_url, "/session?roots=true&limit=100");
-        let sessions: Vec<RemoteSessionInfo> =
+        let mut sessions: Vec<RemoteSessionInfo> =
             parse_http_json(client.get(list_endpoint).send().await?).await?;
-        sessions
+        sessions.sort_by(|a, b| {
+            let a_updated = a.time.as_ref().map(|t| t.updated).unwrap_or(0);
+            let b_updated = b.time.as_ref().map(|t| t.updated).unwrap_or(0);
+            b_updated.cmp(&a_updated)
+        });
+        let status_endpoint = server_url(base_url, "/session/status");
+        let statuses: HashMap<String, RemoteSessionStatusInfo> =
+            parse_http_json(client.get(status_endpoint).send().await?).await?;
+        let running: HashSet<String> = statuses
             .into_iter()
-            .find(|s| s.parent_id.is_none())
-            .map(|s| s.id)
+            .filter(|(_, status)| !status.idle)
+            .map(|(id, _)| id)
+            .collect();
+        pick_continue_session_id(sessions.into_iter().map(|s| (s.id, s.parent_id)), &running)
     } else {
         None
     };
@@ -8271,6 +8314,101 @@ mod tests {
     fn resume_launcher_prefers_ort_when_env_present() {
         assert_eq!(resume_launcher_from(true), "ort");
         assert_eq!(resume_launcher_from(false), "opencode-modded-rust");
+    }
+
+    #[test]
+    fn continue_skips_running_root_and_picks_newest_exited() {
+        let candidates = vec![
+            ("ses_running".to_string(), None),
+            ("ses_exited".to_string(), None),
+            ("ses_older".to_string(), None),
+        ];
+        let running: HashSet<String> = ["ses_running".to_string()].into_iter().collect();
+        assert_eq!(
+            pick_continue_session_id(candidates, &running).as_deref(),
+            Some("ses_exited")
+        );
+    }
+
+    #[test]
+    fn continue_skips_children_and_returns_none_when_only_running() {
+        let candidates = vec![
+            ("ses_running".to_string(), None),
+            ("ses_child".to_string(), Some("ses_running".to_string())),
+        ];
+        let running: HashSet<String> = ["ses_running".to_string()].into_iter().collect();
+        assert_eq!(pick_continue_session_id(candidates, &running), None);
+    }
+
+    #[tokio::test]
+    async fn local_continue_resolves_last_exited_session_from_storage() {
+        let db = Database::in_memory().await.expect("in-memory db");
+        let session_repo = SessionRepository::new(db.pool().clone());
+        let run_repo = SessionRunRepository::new(db.pool().clone());
+
+        let make_session = |id: &str, updated: i64| {
+            let updated_at =
+                chrono::DateTime::from_timestamp_millis(updated).expect("valid timestamp");
+            Session {
+                id: id.to_string(),
+                slug: id.to_string(),
+                project_id: "default".to_string(),
+                directory: ".".to_string(),
+                workspace_identity: None,
+                parent_id: None,
+                title: id.to_string(),
+                version: "1".to_string(),
+                time: opencode_types::SessionTime {
+                    created: updated,
+                    updated,
+                    compacting: None,
+                    archived: None,
+                },
+                messages: vec![],
+                summary: None,
+                share: None,
+                permission: None,
+                usage: None,
+                status: SessionStatus::Active,
+                task: None,
+                metadata: HashMap::new(),
+                created_at: updated_at,
+                updated_at,
+            }
+        };
+
+        session_repo
+            .create(&make_session("ses_exited", 1_000))
+            .await
+            .expect("create exited session");
+        session_repo
+            .create(&make_session("ses_running", 2_000))
+            .await
+            .expect("create running session");
+        run_repo
+            .mark_running("ses_running", std::process::id(), "busy")
+            .await
+            .expect("mark running");
+
+        assert_eq!(
+            resolve_continue_session(&session_repo, &run_repo)
+                .await
+                .expect("resolve")
+                .as_deref(),
+            Some("ses_exited")
+        );
+
+        run_repo
+            .mark_idle("ses_running", std::process::id())
+            .await
+            .expect("mark idle");
+        assert_eq!(
+            resolve_continue_session(&session_repo, &run_repo)
+                .await
+                .expect("resolve")
+                .as_deref(),
+            Some("ses_running")
+        );
     }
 
     #[test]

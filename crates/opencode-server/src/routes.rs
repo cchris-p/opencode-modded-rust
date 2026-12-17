@@ -468,6 +468,27 @@ async fn set_session_run_status(
         }
     }
 
+    if let Some(repo) = &state.session_run_repo {
+        let owner_pid = std::process::id();
+        let result = match &status {
+            SessionRunStatus::Idle => repo.mark_idle(session_id, owner_pid).await,
+            SessionRunStatus::Busy => repo.mark_running(session_id, owner_pid, "busy").await,
+            SessionRunStatus::Queued { .. } => {
+                repo.mark_running(session_id, owner_pid, "queued").await
+            }
+            SessionRunStatus::Retry { .. } => {
+                repo.mark_running(session_id, owner_pid, "retry").await
+            }
+        };
+        if let Err(err) = result {
+            tracing::warn!(
+                %err,
+                session_id,
+                "failed to persist session run status"
+            );
+        }
+    }
+
     state.broadcast(
         &serde_json::json!({
             "type": "session.status",
@@ -482,79 +503,110 @@ async fn session_status(
     State(state): State<Arc<ServerState>>,
 ) -> Result<Json<HashMap<String, SessionStatusInfo>>> {
     let run_status = SESSION_RUN_STATUS.read().await.clone();
-    let manager = state.sessions.lock().await;
-    let sessions = manager.list();
-    let status: HashMap<String, SessionStatusInfo> = sessions
-        .into_iter()
-        .map(|s| {
-            let lifecycle_status = match s.status {
-                opencode_session::SessionStatus::Active => "active",
-                opencode_session::SessionStatus::Completed => "completed",
-                opencode_session::SessionStatus::Archived => "archived",
-                opencode_session::SessionStatus::Compacting => "compacting",
-            };
-            let run = run_status.get(&s.id).cloned().unwrap_or_default();
-            let (status, idle, busy, attempt, message, next, position, depth) = match run {
-                SessionRunStatus::Idle => (
-                    lifecycle_status.to_string(),
-                    true,
-                    false,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                ),
-                SessionRunStatus::Busy => (
-                    "busy".to_string(),
-                    false,
-                    true,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                ),
-                SessionRunStatus::Queued { position, depth } => (
-                    "queued".to_string(),
-                    false,
-                    true,
-                    None,
-                    None,
-                    None,
-                    Some(position),
-                    Some(depth),
-                ),
-                SessionRunStatus::Retry {
-                    attempt,
-                    message,
-                    next,
-                } => (
-                    "retry".to_string(),
-                    false,
-                    true,
-                    Some(attempt),
-                    Some(message),
-                    Some(next),
-                    None,
-                    None,
-                ),
-            };
-            (
-                s.id.clone(),
-                SessionStatusInfo {
-                    status,
-                    idle,
-                    busy,
-                    attempt,
-                    message,
-                    next,
-                    position,
-                    depth,
-                },
-            )
-        })
-        .collect();
+    let mut status: HashMap<String, SessionStatusInfo> = {
+        let manager = state.sessions.lock().await;
+        let sessions = manager.list();
+        sessions
+            .into_iter()
+            .map(|s| {
+                let lifecycle_status = match s.status {
+                    opencode_session::SessionStatus::Active => "active",
+                    opencode_session::SessionStatus::Completed => "completed",
+                    opencode_session::SessionStatus::Archived => "archived",
+                    opencode_session::SessionStatus::Compacting => "compacting",
+                };
+                let run = run_status.get(&s.id).cloned().unwrap_or_default();
+                let (status, idle, busy, attempt, message, next, position, depth) = match run {
+                    SessionRunStatus::Idle => (
+                        lifecycle_status.to_string(),
+                        true,
+                        false,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    ),
+                    SessionRunStatus::Busy => (
+                        "busy".to_string(),
+                        false,
+                        true,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    ),
+                    SessionRunStatus::Queued { position, depth } => (
+                        "queued".to_string(),
+                        false,
+                        true,
+                        None,
+                        None,
+                        None,
+                        Some(position),
+                        Some(depth),
+                    ),
+                    SessionRunStatus::Retry {
+                        attempt,
+                        message,
+                        next,
+                    } => (
+                        "retry".to_string(),
+                        false,
+                        true,
+                        Some(attempt),
+                        Some(message),
+                        Some(next),
+                        None,
+                        None,
+                    ),
+                };
+                (
+                    s.id.clone(),
+                    SessionStatusInfo {
+                        status,
+                        idle,
+                        busy,
+                        attempt,
+                        message,
+                        next,
+                        position,
+                        depth,
+                    },
+                )
+            })
+            .collect()
+    };
+
+    // Another local server may own an active run for a shared session. Merge
+    // its durable marker so every server reports the same running sessions.
+    if let Some(repo) = &state.session_run_repo {
+        match repo.list_live_runs().await {
+            Ok(runs) => {
+                for run in runs {
+                    if let Some(info) = status.get_mut(&run.session_id) {
+                        if info.idle {
+                            *info = SessionStatusInfo {
+                                status: run.status,
+                                idle: false,
+                                busy: true,
+                                attempt: None,
+                                message: None,
+                                next: None,
+                                position: None,
+                                depth: None,
+                            };
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "failed to read durable session run statuses");
+            }
+        }
+    }
+
     Ok(Json(status))
 }
 
@@ -11862,5 +11914,90 @@ mod message_page_usage_tests {
         assert_eq!(assistant.cost, 0.5);
         assert_eq!(assistant.tok_per_s, Some(60.0));
         assert!(assistant.completed_at.is_some());
+    }
+}
+
+#[cfg(test)]
+mod session_run_status_tests {
+    use super::*;
+    use crate::server::test_state_with_repos;
+    use opencode_storage::{Database, MessageRepository, SessionRepository};
+
+    #[tokio::test]
+    async fn set_session_run_status_persists_and_merges_durable_markers() {
+        let db = Database::in_memory().await.expect("in-memory db");
+        let pool = db.pool().clone();
+        let state = Arc::new(test_state_with_repos(
+            SessionRepository::new(pool.clone()),
+            MessageRepository::new(pool),
+        ));
+        let id = {
+            let mut sessions = state.sessions.lock().await;
+            sessions.create("default", ".").id.clone()
+        };
+
+        set_session_run_status(&state, &id, SessionRunStatus::Busy).await;
+        let runs = state
+            .session_run_repo
+            .as_ref()
+            .expect("run repo")
+            .list_live_runs()
+            .await
+            .expect("list live runs");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].session_id, id);
+        assert_eq!(runs[0].status, "busy");
+
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(!map[&id].idle);
+        assert!(map[&id].busy);
+
+        set_session_run_status(
+            &state,
+            &id,
+            SessionRunStatus::Queued {
+                position: 1,
+                depth: 2,
+            },
+        )
+        .await;
+        let runs = state
+            .session_run_repo
+            .as_ref()
+            .expect("run repo")
+            .list_live_runs()
+            .await
+            .expect("list live runs");
+        assert_eq!(runs[0].status, "queued");
+
+        set_session_run_status(&state, &id, SessionRunStatus::Idle).await;
+        let runs = state
+            .session_run_repo
+            .as_ref()
+            .expect("run repo")
+            .list_live_runs()
+            .await
+            .expect("list live runs");
+        assert!(runs.is_empty());
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(map[&id].idle);
+        assert!(!map[&id].busy);
+
+        // Simulate a running session owned by another local server: only the
+        // durable row exists in this server's storage view.
+        state
+            .session_run_repo
+            .as_ref()
+            .expect("run repo")
+            .mark_running(&id, std::process::id(), "busy")
+            .await
+            .expect("mark running");
+        let Json(map) = session_status(State(state)).await.expect("session status");
+        assert!(!map[&id].idle);
+        assert!(map[&id].busy);
     }
 }

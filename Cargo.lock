@@ -2481,6 +2481,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "dirs",
+ "libc",
  "opencode-core",
  "opencode-types",
  "serde",

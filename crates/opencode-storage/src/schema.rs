@@ -175,6 +175,22 @@ CREATE TABLE IF NOT EXISTS session_shares (
 );
 "#;
 
+/// Durable active-run markers shared across local servers.
+///
+/// Each server process registers `(session_id, owner_pid)` while a session
+/// has an active run/prompt, and removes its row when the run goes idle.
+/// Readers treat a row as live only while `owner_pid` exists, so a crashed
+/// server cannot pin a session as running forever.
+pub const CREATE_SESSION_RUNS_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS session_runs (
+    session_id TEXT NOT NULL,
+    owner_pid INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (session_id, owner_pid)
+);
+"#;
+
 /// Create indexes for better query performance
 pub const CREATE_INDEXES: &str = r#"
 -- Session indexes
@@ -198,6 +214,9 @@ CREATE INDEX IF NOT EXISTS idx_todos_status ON todos(status);
 
 -- Session task indexes
 CREATE INDEX IF NOT EXISTS idx_session_tasks_stage ON session_tasks(stage);
+
+-- Session run indexes
+CREATE INDEX IF NOT EXISTS idx_session_runs_session ON session_runs(session_id);
 "#;
 
 /// All migration statements to run
@@ -209,5 +228,6 @@ pub const ALL_MIGRATIONS: &[&str] = &[
     CREATE_SESSION_TASKS_TABLE,
     CREATE_PERMISSIONS_TABLE,
     CREATE_SESSION_SHARES_TABLE,
+    CREATE_SESSION_RUNS_TABLE,
     CREATE_INDEXES,
 ];

@@ -9,5 +9,6 @@
 - Concurrent servers writing one shared store must serialize write transactions (`BEGIN IMMEDIATE`) and retry transient lock/snapshot conflicts, so one writer's commit cannot invalidate another writer's read snapshot and a competing writer must not drop a persistence pass.
 - Persistent session and task state must outlive any individual server process, server restart, model turn, or TUI exit.
 - Resuming a session must reconstruct it from durable state and must fail visibly when the requested session does not exist, rather than presenting an empty session.
+- Implicit continuation (`--continue`) must resolve to the last exited root session, not a still-running one; running sessions are ineligible even when they have the newest update (`invariants/runtime-lifecycle.md`).
 - A turn's progress (assistant steps, in-flight assistant output, and tool results) must be persisted incrementally as it is produced, throttled but not deferred until turn end, so a stalled, aborted, or exited run keeps the latest chunk and can be resumed.
 - A resumed or partial turn must be repaired into a provider-valid state (unresolved tool calls resolved with error results) and continuation must build from the latest persisted part, not an older user prompt.

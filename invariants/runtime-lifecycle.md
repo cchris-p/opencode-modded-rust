@@ -19,6 +19,8 @@ Canonical current/target behavior for the CLI/TUI launch, detach, attach, and se
 - Tasks move through explicit system-defined stages.
 - Exiting a session view must not implicitly cancel active session execution.
 - A user must be able to leave and later revisit a running session while the runtime continues advancing that session in the background.
+- `--continue` resumes the last **exited** root session: the most recently exited session whose last turn reached a durable terminal state and that has no active run. A still-running session (active run/prompt: `busy`, `queued`, `retrying`) is never an eligible implicit `--continue` target, even when its `updated_at` is newer. Among eligible exited sessions, recency follows their last durable activity; a running session's in-flight updates must never outrank them.
+- Explicit `--session <id>` (and explicit attach) is the only way to target a running session; both direct-store CLI resolution and server-backed resolution must enforce the same exited-session rule for `--continue`.
 - Completion state may only be reached through explicit verification.
 - Every `ort` launch starts a fresh local server for the activated workspace; a prior server must not be
   implicitly reused, and reattachment is explicit (`opencode attach <url>` / `ort --attach <url>`).

@@ -24,7 +24,7 @@ use opencode_provider::{
     CustomFetchResponse, CustomFetchStreamResponse, ProviderError, ProviderRegistry,
 };
 use opencode_session::SessionManager;
-use opencode_storage::{Database, MessageRepository, SessionRepository};
+use opencode_storage::{Database, MessageRepository, SessionRepository, SessionRunRepository};
 
 use crate::routes;
 
@@ -126,6 +126,7 @@ pub struct ServerState {
     pub lsp_registry: Arc<opencode_lsp::LspClientRegistry>,
     session_repo: Option<SessionRepository>,
     pub(crate) message_repo: Option<MessageRepository>,
+    pub(crate) session_run_repo: Option<SessionRunRepository>,
     /// Sessions loaded from storage with metadata only, whose full `messages`
     /// have not been hydrated yet. Sessions created in this process are never
     /// in this set. Startup loads metadata only (FEAT-101).
@@ -167,6 +168,7 @@ impl ServerState {
             lsp_registry: Arc::new(opencode_lsp::LspClientRegistry::new()),
             session_repo: None,
             message_repo: None,
+            session_run_repo: None,
             unhydrated_sessions: Mutex::new(HashSet::new()),
             hydration_lock: Mutex::new(()),
         }
@@ -193,7 +195,12 @@ impl ServerState {
         let db = Database::new().await?;
         let pool = db.pool().clone();
         state.session_repo = Some(SessionRepository::new(pool.clone()));
-        state.message_repo = Some(MessageRepository::new(pool));
+        state.message_repo = Some(MessageRepository::new(pool.clone()));
+        let session_run_repo = SessionRunRepository::new(pool);
+        if let Err(err) = session_run_repo.clear_dead().await {
+            tracing::warn!(%err, "failed to clear stale session run markers");
+        }
+        state.session_run_repo = Some(session_run_repo);
         state.load_sessions_from_storage().await?;
         Ok(state)
     }
@@ -358,6 +365,7 @@ pub(crate) fn test_state_with_repos(
     message_repo: MessageRepository,
 ) -> ServerState {
     let mut state = ServerState::new();
+    state.session_run_repo = Some(SessionRunRepository::new(session_repo.pool()));
     state.session_repo = Some(session_repo);
     state.message_repo = Some(message_repo);
     state
