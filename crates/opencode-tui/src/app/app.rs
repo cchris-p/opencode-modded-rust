@@ -7557,6 +7557,44 @@ mod tests {
         assert_eq!(clean_selection_text("    let x = 1;"), "    let x = 1;");
     }
 
+    #[test]
+    fn map_api_message_preserves_token_usage_for_header_readout() {
+        let raw: crate::api::MessageInfo = serde_json::from_value(serde_json::json!({
+            "id": "m1",
+            "session_id": "s1",
+            "role": "assistant",
+            "created_at": 1_700_000_000_000i64,
+            "completed_at": 1_700_000_005_000i64,
+            "model": "provider/model",
+            "cost": 0.12,
+            "tokens": {
+                "input": 900,
+                "output": 300,
+                "reasoning": 0,
+                "cache_read": 0,
+                "cache_write": 0
+            },
+            "parts": [{
+                "id": "p1",
+                "type": "text",
+                "text": "done",
+                "file": null,
+                "tool_call": null,
+                "tool_result": null,
+                "synthetic": null,
+                "ignored": null
+            }]
+        }))
+        .expect("MessageInfo should deserialize");
+
+        let mapped = map_api_message(&raw);
+
+        assert_eq!(mapped.tokens.input, 900);
+        assert_eq!(mapped.tokens.output, 300);
+        assert_eq!(mapped.cost, 0.12);
+        assert!(mapped.completed_at.is_some());
+    }
+
     fn assistant_message(parts: Vec<ContextMessagePart>) -> Message {
         Message {
             id: "msg_1".to_string(),

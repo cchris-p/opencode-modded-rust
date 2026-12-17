@@ -6,8 +6,9 @@ use sqlx::{Connection, FromRow, SqlitePool};
 use std::collections::HashMap;
 
 use opencode_types::{
-    MessagePart, MessageRole, Session, SessionMessage, SessionShare, SessionStatus, SessionSummary,
-    SessionTask, SessionTime, SessionUsage, TaskReviewStatus, TaskStage, TaskVerificationStatus,
+    MessagePart, MessageRole, MessageUsage, Session, SessionMessage, SessionShare, SessionStatus,
+    SessionSummary, SessionTask, SessionTime, SessionUsage, TaskReviewStatus, TaskStage,
+    TaskVerificationStatus,
 };
 
 use crate::database::{
@@ -567,16 +568,20 @@ fn deserialize_string_list(value: String) -> Vec<String> {
     serde_json::from_str(&value).unwrap_or_default()
 }
 
-/// Serialize a message's durable payload (parts plus metadata) for the
+/// Serialize a message's durable payload (parts, metadata, usage) for the
 /// `messages.data` column.
 ///
-/// The payload is stored as a JSON object `{ "parts": [...], "metadata": {...} }`.
+/// The payload is stored as a JSON object
+/// `{ "parts": [...], "metadata": {...}, "usage": {...} }`.
 /// Persisting `metadata` is what makes terminal state (`error`, `finish_reason`,
-/// `completed_at`) survive a reload/restart (BUG-043, BUG-047).
+/// `completed_at`) survive a reload/restart (BUG-043, BUG-047), and persisting
+/// `usage` keeps token/cost counters and the TUI tok/s readout intact across
+/// paged transcript reloads.
 fn serialize_message_data(message: &SessionMessage) -> Result<String, DatabaseError> {
     serde_json::to_string(&serde_json::json!({
         "parts": message.parts,
         "metadata": message.metadata,
+        "usage": message.usage,
     }))
     .map_err(|e| DatabaseError::QueryError(e.to_string()))
 }
@@ -610,23 +615,30 @@ fn prepare_messages(messages: &[SessionMessage]) -> Result<Vec<PreparedMessage>,
 }
 
 /// Read a message's durable payload, accepting both the current object form and
-/// the legacy bare-array form (parts only, no metadata). Missing metadata loads
-/// as empty rather than an error.
+/// the legacy bare-array form (parts only, no metadata). Missing metadata and
+/// usage load as empty/`None` rather than an error. Rows written before usage
+/// was persisted still carry the provider's `metadata.usage` block, so fall
+/// back to that when the explicit field is absent.
 fn deserialize_message_data(
     data: Option<String>,
-) -> (Vec<MessagePart>, HashMap<String, serde_json::Value>) {
+) -> (
+    Vec<MessagePart>,
+    HashMap<String, serde_json::Value>,
+    Option<MessageUsage>,
+) {
     let Some(raw) = data else {
-        return (Vec::new(), HashMap::new());
+        return (Vec::new(), HashMap::new(), None);
     };
 
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return (Vec::new(), HashMap::new());
+        return (Vec::new(), HashMap::new(), None);
     };
 
     match value {
         serde_json::Value::Array(_) => (
             serde_json::from_value(value).unwrap_or_default(),
             HashMap::new(),
+            None,
         ),
         serde_json::Value::Object(ref object) => {
             let parts = object
@@ -637,10 +649,25 @@ fn deserialize_message_data(
                 .get("metadata")
                 .and_then(|metadata| serde_json::from_value(metadata.clone()).ok())
                 .unwrap_or_default();
-            (parts, metadata)
+            let usage = object
+                .get("usage")
+                .and_then(|usage| serde_json::from_value(usage.clone()).ok())
+                .or_else(|| usage_from_metadata(&metadata));
+            (parts, metadata, usage)
         }
-        _ => (Vec::new(), HashMap::new()),
+        _ => (Vec::new(), HashMap::new(), None),
     }
+}
+
+fn usage_from_metadata(metadata: &HashMap<String, serde_json::Value>) -> Option<MessageUsage> {
+    let usage = metadata.get("usage")?;
+    let read = |key: &str| usage.get(key).and_then(|value| value.as_u64()).unwrap_or(0);
+    Some(MessageUsage {
+        input_tokens: read("prompt_tokens"),
+        output_tokens: read("completion_tokens"),
+        cache_read_tokens: read("cache_read_tokens"),
+        ..Default::default()
+    })
 }
 
 /// Stable keyset cursor for a paged transcript read.
@@ -707,7 +734,7 @@ fn stored_row_to_message(row: StoredMessageRow) -> Option<SessionMessage> {
         "tool" => MessageRole::Tool,
         _ => return None,
     };
-    let (parts, metadata) = deserialize_message_data(row.data);
+    let (parts, metadata, usage) = deserialize_message_data(row.data);
     let created_at = DateTime::from_timestamp_millis(row.created_at).unwrap_or_else(Utc::now);
     Some(SessionMessage {
         id: row.id,
@@ -716,6 +743,7 @@ fn stored_row_to_message(row: StoredMessageRow) -> Option<SessionMessage> {
         parts,
         created_at,
         metadata,
+        usage,
     })
 }
 
@@ -728,7 +756,7 @@ fn cursor_for(message: &SessionMessage) -> String {
 }
 
 fn prompt_preview(raw: Option<String>) -> String {
-    let (parts, _) = deserialize_message_data(raw);
+    let (parts, _, _) = deserialize_message_data(raw);
     let text = parts
         .iter()
         .filter_map(|part| match &part.part_type {
@@ -1094,7 +1122,7 @@ impl MessageRepository {
                     _ => return Ok(None),
                 };
 
-                let (parts, metadata) = deserialize_message_data(row.data);
+                let (parts, metadata, usage) = deserialize_message_data(row.data);
 
                 let created =
                     DateTime::from_timestamp_millis(row.created_at).unwrap_or_else(Utc::now);
@@ -1106,6 +1134,7 @@ impl MessageRepository {
                     parts,
                     created_at: created,
                     metadata,
+                    usage,
                 }))
             }
             None => Ok(None),
@@ -2164,5 +2193,89 @@ mod tests {
             .expect("timeline");
         assert_eq!(timeline.len(), 25);
         assert!(timeline[0].preview.starts_with("text 0"));
+    }
+
+    #[tokio::test]
+    async fn message_pages_preserve_usage_across_storage_roundtrip() {
+        let db = Database::in_memory()
+            .await
+            .expect("in-memory db should initialize");
+        let pool = db.pool().clone();
+        SessionRepository::new(pool.clone())
+            .create(&session("ses_usage"))
+            .await
+            .expect("create session");
+        let repo = MessageRepository::new(pool);
+        let mut msg = message("ses_usage", "msg_usage", "reply");
+        msg.usage = Some(MessageUsage {
+            input_tokens: 900,
+            output_tokens: 300,
+            reasoning_tokens: 10,
+            cache_write_tokens: 20,
+            cache_read_tokens: 30,
+            total_cost: 0.5,
+        });
+        repo.create(&msg).await.expect("create message");
+
+        let page = repo
+            .list_page_for_session("ses_usage", 10, None, None)
+            .await
+            .expect("page");
+        let usage = page.messages[0]
+            .usage
+            .clone()
+            .expect("usage must survive storage roundtrip");
+        assert_eq!(usage.input_tokens, 900);
+        assert_eq!(usage.output_tokens, 300);
+        assert_eq!(usage.reasoning_tokens, 10);
+        assert_eq!(usage.cache_write_tokens, 20);
+        assert_eq!(usage.cache_read_tokens, 30);
+        assert_eq!(usage.total_cost, 0.5);
+    }
+
+    #[tokio::test]
+    async fn legacy_message_metadata_usage_survives_page_load() {
+        let db = Database::in_memory()
+            .await
+            .expect("in-memory db should initialize");
+        let pool = db.pool().clone();
+        SessionRepository::new(pool.clone())
+            .create(&session("ses_legacy_usage"))
+            .await
+            .expect("create session");
+        let data = serde_json::json!({
+            "parts": [],
+            "metadata": {
+                "usage": {
+                    "prompt_tokens": 5333,
+                    "completion_tokens": 650,
+                    "cache_read_tokens": 100
+                }
+            }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO messages (id, session_id, role, created_at, data) VALUES (?, ?, 'assistant', ?, ?)",
+        )
+        .bind("msg_legacy_usage")
+        .bind("ses_legacy_usage")
+        .bind(1_700_000_000_000i64)
+        .bind(data)
+        .execute(&pool)
+        .await
+        .expect("insert legacy message");
+
+        let repo = MessageRepository::new(pool);
+        let page = repo
+            .list_page_for_session("ses_legacy_usage", 10, None, None)
+            .await
+            .expect("page");
+        let usage = page.messages[0]
+            .usage
+            .clone()
+            .expect("legacy metadata usage must be reconstructed");
+        assert_eq!(usage.input_tokens, 5333);
+        assert_eq!(usage.output_tokens, 650);
+        assert_eq!(usage.cache_read_tokens, 100);
     }
 }

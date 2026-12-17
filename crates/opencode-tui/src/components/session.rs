@@ -3477,6 +3477,54 @@ mod tests {
         }
     }
 
+    #[test]
+    fn header_readout_shows_token_consumption_and_tok_s() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        for width in [60u16, 100u16] {
+            let context = Arc::new(AppContext::new());
+            let session_id = "header-readout".to_string();
+            let mut assistant = message("a1", MessageRole::Assistant, "done", true);
+            assistant.created_at = chrono::Utc::now() - chrono::Duration::seconds(5);
+            assistant.completed_at = Some(chrono::Utc::now());
+            assistant.tokens = crate::context::TokenUsage {
+                input: 900,
+                output: 300,
+                reasoning: 0,
+                cache_read: 0,
+                cache_write: 0,
+            };
+            context.session.write().set_messages(
+                &session_id,
+                vec![message("u1", MessageRole::User, "hello", true), assistant],
+            );
+            let prompt = Prompt::new(context.clone());
+            let mut session = SessionView::new(context.clone(), session_id);
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).expect("terminal");
+            for _ in 0..2 {
+                terminal
+                    .draw(|frame| {
+                        session.render(frame, frame.size(), &prompt);
+                    })
+                    .expect("draw");
+            }
+            let rows = row_containing(&terminal, "1.2K · 60.0 tok/s");
+            assert_eq!(
+                rows.len(),
+                1,
+                "width {width}: header readout must show token consumption and tok/s"
+            );
+            if width >= 100 {
+                assert_eq!(
+                    rows[0],
+                    row_containing(&terminal, "New Session")[0],
+                    "wide terminals must keep the readout on the top-right header row"
+                );
+            }
+        }
+    }
+
     fn message(id: &str, role: MessageRole, text: &str, completed: bool) -> Message {
         Message {
             id: id.to_string(),

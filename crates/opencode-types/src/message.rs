@@ -2,6 +2,20 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Usage statistics for a single message.
+///
+/// Kept wire-compatible with `opencode_session::MessageUsage` so transcript
+/// pagination and durable storage round-trips preserve token counts.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct MessageUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub total_cost: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionMessage {
     pub id: String,
@@ -10,6 +24,8 @@ pub struct SessionMessage {
     pub parts: Vec<MessagePart>,
     pub created_at: DateTime<Utc>,
     pub metadata: HashMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<MessageUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -101,6 +117,7 @@ impl SessionMessage {
             }],
             created_at: Utc::now(),
             metadata: HashMap::new(),
+            usage: None,
         }
     }
 
@@ -112,6 +129,7 @@ impl SessionMessage {
             parts: Vec::new(),
             created_at: Utc::now(),
             metadata: HashMap::new(),
+            usage: None,
         }
     }
 

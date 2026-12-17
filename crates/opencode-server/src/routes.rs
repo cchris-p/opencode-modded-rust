@@ -11793,3 +11793,74 @@ mod session_recorded_model_tests {
         assert_eq!(session_recorded_model(&session), None);
     }
 }
+
+#[cfg(test)]
+mod message_page_usage_tests {
+    use super::*;
+    use crate::server::test_state_with_repos;
+    use opencode_storage::{Database, MessageRepository, SessionRepository};
+
+    #[tokio::test]
+    async fn message_page_preserves_assistant_token_usage() {
+        let db = Database::in_memory()
+            .await
+            .expect("in-memory db should initialize");
+        let pool = db.pool().clone();
+        let state = Arc::new(test_state_with_repos(
+            SessionRepository::new(pool.clone()),
+            MessageRepository::new(pool.clone()),
+        ));
+        let session_id = {
+            let mut manager = state.sessions.lock().await;
+            let id = manager.create("default", ".").id.clone();
+            let session = manager.get_mut(&id).expect("session should exist");
+            session.add_user_message("hello");
+            let assistant = session.add_assistant_message();
+            assistant.add_text("hi");
+            let created = assistant.created_at.timestamp_millis();
+            assistant.usage = Some(opencode_session::MessageUsage {
+                input_tokens: 900,
+                output_tokens: 300,
+                reasoning_tokens: 10,
+                cache_write_tokens: 20,
+                cache_read_tokens: 30,
+                total_cost: 0.5,
+            });
+            assistant.metadata.insert(
+                "completed_at".to_string(),
+                serde_json::json!(created + 5_000),
+            );
+            assistant
+                .metadata
+                .insert("perf_tok_per_s".to_string(), serde_json::json!(60.0));
+            id
+        };
+
+        let Json(page) = list_message_page(
+            State(state.clone()),
+            Path(session_id),
+            Query(MessagePageQuery {
+                limit: Some(10),
+                before: None,
+                after: None,
+                around: None,
+            }),
+        )
+        .await
+        .expect("paged transcript should load");
+
+        let assistant = page
+            .messages
+            .iter()
+            .find(|message| message.role == "assistant")
+            .expect("assistant message must be present");
+        assert_eq!(assistant.tokens.input, 900);
+        assert_eq!(assistant.tokens.output, 300);
+        assert_eq!(assistant.tokens.reasoning, 10);
+        assert_eq!(assistant.tokens.cache_write, 20);
+        assert_eq!(assistant.tokens.cache_read, 30);
+        assert_eq!(assistant.cost, 0.5);
+        assert_eq!(assistant.tok_per_s, Some(60.0));
+        assert!(assistant.completed_at.is_some());
+    }
+}

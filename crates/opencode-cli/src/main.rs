@@ -8702,6 +8702,7 @@ mod tests {
                     metadata
                 })
                 .unwrap_or_default(),
+            usage: None,
         };
         let messages = vec![
             message("msg_user", MessageRole::User, None),
