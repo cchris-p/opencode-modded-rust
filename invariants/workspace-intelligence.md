@@ -61,6 +61,13 @@ implementation, ScopeMux. Explanatory detail lives in `wiki/workspace-intelligen
 - Every model or subagent class that uses WIP MUST have a profile recording enabled rungs,
   budgets, and fallback.
 - The profile MUST be recorded in the session and the decision log.
+- An active profile that selects `scopemux` MUST apply to text-only prompts as well as
+  file-seeded prompts; the runtime MUST derive the request objective/query from prompt
+  text or authoritative task state, and a missing `@file` seed MUST NOT by itself skip
+  retrieval when the profile enables ScopeMux.
+- Without a matching ScopeMux profile, text-only prompt behavior MUST remain generic and
+  unchanged; profile language bounds MUST still filter map candidates and fallback MUST
+  remain the generic provider.
 
 ## System-1 routing
 
