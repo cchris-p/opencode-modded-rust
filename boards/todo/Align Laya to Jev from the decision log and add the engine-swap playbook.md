@@ -45,7 +45,7 @@ execution.
 - Swap at least one class in a controlled test and record the result.
 - Keep Jev as the preferred engine for classes where Laya is not competitive.
 - **Experimental path (2026-12-17):** GPT-6 Astra access is confirmed, so
-  Weight-Space Programming (standards `INFRA-010` / `INFRA-148`) may be tried
+  Weight-Space Programming (standards `INFRA-010`) may be tried
   alongside the fine-tune for one named class/failure. Same held-out/OOD eval
   and swap threshold; the fine-tune remains the baseline; never overwrite the
   base checkpoint. The existing `SCOPE-020` / `DECISION-019` gates still apply.
@@ -83,7 +83,7 @@ execution.
   comparison matrices
 - `wiki/post-jev-roadmap.md`
 - `wiki/decision-log-egress.md`
-- standards `INFRA-010` / `INFRA-148` — WSP comparison and small-net pilot
+- standards `INFRA-010` — WSP comparison (includes the small-net pilot/probe)
 
 ## Gate (2026-12-06)
 
