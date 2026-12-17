@@ -155,6 +155,10 @@ impl SessionRepository {
         Self { pool }
     }
 
+    pub fn pool(&self) -> SqlitePool {
+        self.pool.clone()
+    }
+
     pub async fn create(&self, session: &Session) -> Result<(), DatabaseError> {
         let summary_diffs = session
             .summary
@@ -383,6 +387,12 @@ impl SessionRepository {
     }
 
     pub async fn delete(&self, id: &str) -> Result<(), DatabaseError> {
+        sqlx::query("DELETE FROM session_runs WHERE session_id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+
         sqlx::query("DELETE FROM sessions WHERE id = ?")
             .bind(id)
             .execute(&self.pool)
@@ -1315,6 +1325,140 @@ impl MessageRepository {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionRun {
+    pub session_id: String,
+    pub owner_pid: u32,
+    pub status: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct SessionRunRow {
+    session_id: String,
+    owner_pid: i64,
+    status: String,
+    updated_at: i64,
+}
+
+impl SessionRunRow {
+    fn into_run(self) -> SessionRun {
+        SessionRun {
+            session_id: self.session_id,
+            owner_pid: self.owner_pid.max(0) as u32,
+            status: self.status,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+/// Durable active-run markers shared by every local server process.
+pub struct SessionRunRepository {
+    pool: SqlitePool,
+}
+
+impl SessionRunRepository {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn mark_running(
+        &self,
+        session_id: &str,
+        owner_pid: u32,
+        status: &str,
+    ) -> Result<(), DatabaseError> {
+        let now = Utc::now().timestamp_millis();
+        self.run_write_retry(|| {
+            let session_id = session_id.to_string();
+            let status = status.to_string();
+            async move {
+                sqlx::query(
+                    r#"
+                    INSERT INTO session_runs (session_id, owner_pid, status, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(session_id, owner_pid) DO UPDATE SET
+                        status = excluded.status,
+                        updated_at = excluded.updated_at
+                    "#,
+                )
+                .bind(&session_id)
+                .bind(owner_pid as i64)
+                .bind(&status)
+                .bind(now)
+                .execute(&self.pool)
+                .await
+                .map(|_| ())
+            }
+        })
+        .await
+    }
+
+    pub async fn mark_idle(&self, session_id: &str, owner_pid: u32) -> Result<(), DatabaseError> {
+        self.run_write_retry(|| {
+            let session_id = session_id.to_string();
+            async move {
+                sqlx::query("DELETE FROM session_runs WHERE session_id = ? AND owner_pid = ?")
+                    .bind(&session_id)
+                    .bind(owner_pid as i64)
+                    .execute(&self.pool)
+                    .await
+                    .map(|_| ())
+            }
+        })
+        .await
+    }
+
+    /// All run markers, including ones whose owning process is gone.
+    pub async fn list_all(&self) -> Result<Vec<SessionRun>, DatabaseError> {
+        let rows = sqlx::query_as::<_, SessionRunRow>(
+            "SELECT session_id, owner_pid, status, updated_at FROM session_runs",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+        Ok(rows.into_iter().map(SessionRunRow::into_run).collect())
+    }
+
+    /// Run markers whose owning process is still alive.
+    pub async fn list_live_runs(&self) -> Result<Vec<SessionRun>, DatabaseError> {
+        Ok(self
+            .list_all()
+            .await?
+            .into_iter()
+            .filter(|run| crate::process_exists(run.owner_pid))
+            .collect())
+    }
+
+    /// Remove markers left by processes that have since exited.
+    pub async fn clear_dead(&self) -> Result<(), DatabaseError> {
+        for run in self.list_all().await? {
+            if !crate::process_exists(run.owner_pid) {
+                self.mark_idle(&run.session_id, run.owner_pid).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn run_write_retry<T, F, Fut>(&self, mut op: F) -> Result<T, DatabaseError>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<T, sqlx::Error>>,
+    {
+        let mut attempt = 0;
+        loop {
+            match op().await {
+                Ok(value) => return Ok(value),
+                Err(err) if is_retryable_busy_error(&err) && attempt + 1 < WRITE_RETRY_ATTEMPTS => {
+                    attempt += 1;
+                    tokio::time::sleep(WRITE_RETRY_BASE_DELAY * attempt as u32).await;
+                }
+                Err(err) => return Err(DatabaseError::QueryError(err.to_string())),
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TodoItem {
     pub id: String,
@@ -1702,6 +1846,44 @@ mod tests {
         ));
         remove_db_files(&path);
         path
+    }
+
+    #[tokio::test]
+    async fn session_run_markers_track_only_live_processes() {
+        let db = Database::in_memory().await.expect("in-memory db");
+        let repo = SessionRunRepository::new(db.pool().clone());
+        let live_pid = std::process::id();
+
+        repo.mark_running("ses_live", live_pid, "busy")
+            .await
+            .expect("mark running");
+        repo.mark_running("ses_dead", 0, "busy")
+            .await
+            .expect("mark dead");
+        repo.mark_running("ses_live", live_pid, "queued")
+            .await
+            .expect("update status");
+
+        let live = repo.list_live_runs().await.expect("list live");
+        assert_eq!(
+            live,
+            vec![SessionRun {
+                session_id: "ses_live".to_string(),
+                owner_pid: live_pid,
+                status: "queued".to_string(),
+                updated_at: live[0].updated_at,
+            }]
+        );
+
+        repo.clear_dead().await.expect("clear dead");
+        let all = repo.list_all().await.expect("list all");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].session_id, "ses_live");
+
+        repo.mark_idle("ses_live", live_pid)
+            .await
+            .expect("mark idle");
+        assert!(repo.list_all().await.expect("list empty").is_empty());
     }
 
     fn remove_db_files(path: &Path) {
