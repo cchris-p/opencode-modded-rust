@@ -6,8 +6,9 @@ use sqlx::{Connection, FromRow, SqlitePool};
 use std::collections::HashMap;
 
 use opencode_types::{
-    MessagePart, MessageRole, Session, SessionMessage, SessionShare, SessionStatus, SessionSummary,
-    SessionTask, SessionTime, SessionUsage, TaskReviewStatus, TaskStage, TaskVerificationStatus,
+    MessagePart, MessageRole, MessageUsage, Session, SessionMessage, SessionShare, SessionStatus,
+    SessionSummary, SessionTask, SessionTime, SessionUsage, TaskReviewStatus, TaskStage,
+    TaskVerificationStatus,
 };
 
 use crate::database::{
@@ -152,6 +153,10 @@ pub struct SessionRepository {
 impl SessionRepository {
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
+    }
+
+    pub fn pool(&self) -> SqlitePool {
+        self.pool.clone()
     }
 
     pub async fn create(&self, session: &Session) -> Result<(), DatabaseError> {
@@ -382,6 +387,12 @@ impl SessionRepository {
     }
 
     pub async fn delete(&self, id: &str) -> Result<(), DatabaseError> {
+        sqlx::query("DELETE FROM session_runs WHERE session_id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+
         sqlx::query("DELETE FROM sessions WHERE id = ?")
             .bind(id)
             .execute(&self.pool)
@@ -567,16 +578,20 @@ fn deserialize_string_list(value: String) -> Vec<String> {
     serde_json::from_str(&value).unwrap_or_default()
 }
 
-/// Serialize a message's durable payload (parts plus metadata) for the
+/// Serialize a message's durable payload (parts, metadata, usage) for the
 /// `messages.data` column.
 ///
-/// The payload is stored as a JSON object `{ "parts": [...], "metadata": {...} }`.
+/// The payload is stored as a JSON object
+/// `{ "parts": [...], "metadata": {...}, "usage": {...} }`.
 /// Persisting `metadata` is what makes terminal state (`error`, `finish_reason`,
-/// `completed_at`) survive a reload/restart (BUG-043, BUG-047).
+/// `completed_at`) survive a reload/restart (BUG-043, BUG-047), and persisting
+/// `usage` keeps token/cost counters and the TUI tok/s readout intact across
+/// paged transcript reloads.
 fn serialize_message_data(message: &SessionMessage) -> Result<String, DatabaseError> {
     serde_json::to_string(&serde_json::json!({
         "parts": message.parts,
         "metadata": message.metadata,
+        "usage": message.usage,
     }))
     .map_err(|e| DatabaseError::QueryError(e.to_string()))
 }
@@ -610,23 +625,30 @@ fn prepare_messages(messages: &[SessionMessage]) -> Result<Vec<PreparedMessage>,
 }
 
 /// Read a message's durable payload, accepting both the current object form and
-/// the legacy bare-array form (parts only, no metadata). Missing metadata loads
-/// as empty rather than an error.
+/// the legacy bare-array form (parts only, no metadata). Missing metadata and
+/// usage load as empty/`None` rather than an error. Rows written before usage
+/// was persisted still carry the provider's `metadata.usage` block, so fall
+/// back to that when the explicit field is absent.
 fn deserialize_message_data(
     data: Option<String>,
-) -> (Vec<MessagePart>, HashMap<String, serde_json::Value>) {
+) -> (
+    Vec<MessagePart>,
+    HashMap<String, serde_json::Value>,
+    Option<MessageUsage>,
+) {
     let Some(raw) = data else {
-        return (Vec::new(), HashMap::new());
+        return (Vec::new(), HashMap::new(), None);
     };
 
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return (Vec::new(), HashMap::new());
+        return (Vec::new(), HashMap::new(), None);
     };
 
     match value {
         serde_json::Value::Array(_) => (
             serde_json::from_value(value).unwrap_or_default(),
             HashMap::new(),
+            None,
         ),
         serde_json::Value::Object(ref object) => {
             let parts = object
@@ -637,10 +659,25 @@ fn deserialize_message_data(
                 .get("metadata")
                 .and_then(|metadata| serde_json::from_value(metadata.clone()).ok())
                 .unwrap_or_default();
-            (parts, metadata)
+            let usage = object
+                .get("usage")
+                .and_then(|usage| serde_json::from_value(usage.clone()).ok())
+                .or_else(|| usage_from_metadata(&metadata));
+            (parts, metadata, usage)
         }
-        _ => (Vec::new(), HashMap::new()),
+        _ => (Vec::new(), HashMap::new(), None),
     }
+}
+
+fn usage_from_metadata(metadata: &HashMap<String, serde_json::Value>) -> Option<MessageUsage> {
+    let usage = metadata.get("usage")?;
+    let read = |key: &str| usage.get(key).and_then(|value| value.as_u64()).unwrap_or(0);
+    Some(MessageUsage {
+        input_tokens: read("prompt_tokens"),
+        output_tokens: read("completion_tokens"),
+        cache_read_tokens: read("cache_read_tokens"),
+        ..Default::default()
+    })
 }
 
 /// Stable keyset cursor for a paged transcript read.
@@ -707,7 +744,7 @@ fn stored_row_to_message(row: StoredMessageRow) -> Option<SessionMessage> {
         "tool" => MessageRole::Tool,
         _ => return None,
     };
-    let (parts, metadata) = deserialize_message_data(row.data);
+    let (parts, metadata, usage) = deserialize_message_data(row.data);
     let created_at = DateTime::from_timestamp_millis(row.created_at).unwrap_or_else(Utc::now);
     Some(SessionMessage {
         id: row.id,
@@ -716,6 +753,7 @@ fn stored_row_to_message(row: StoredMessageRow) -> Option<SessionMessage> {
         parts,
         created_at,
         metadata,
+        usage,
     })
 }
 
@@ -728,7 +766,7 @@ fn cursor_for(message: &SessionMessage) -> String {
 }
 
 fn prompt_preview(raw: Option<String>) -> String {
-    let (parts, _) = deserialize_message_data(raw);
+    let (parts, _, _) = deserialize_message_data(raw);
     let text = parts
         .iter()
         .filter_map(|part| match &part.part_type {
@@ -1094,7 +1132,7 @@ impl MessageRepository {
                     _ => return Ok(None),
                 };
 
-                let (parts, metadata) = deserialize_message_data(row.data);
+                let (parts, metadata, usage) = deserialize_message_data(row.data);
 
                 let created =
                     DateTime::from_timestamp_millis(row.created_at).unwrap_or_else(Utc::now);
@@ -1106,6 +1144,7 @@ impl MessageRepository {
                     parts,
                     created_at: created,
                     metadata,
+                    usage,
                 }))
             }
             None => Ok(None),
@@ -1267,6 +1306,140 @@ impl MessageRepository {
     }
 
     /// Run a write operation, retrying transient SQLite lock/snapshot conflicts.
+    async fn run_write_retry<T, F, Fut>(&self, mut op: F) -> Result<T, DatabaseError>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<T, sqlx::Error>>,
+    {
+        let mut attempt = 0;
+        loop {
+            match op().await {
+                Ok(value) => return Ok(value),
+                Err(err) if is_retryable_busy_error(&err) && attempt + 1 < WRITE_RETRY_ATTEMPTS => {
+                    attempt += 1;
+                    tokio::time::sleep(WRITE_RETRY_BASE_DELAY * attempt as u32).await;
+                }
+                Err(err) => return Err(DatabaseError::QueryError(err.to_string())),
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionRun {
+    pub session_id: String,
+    pub owner_pid: u32,
+    pub status: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct SessionRunRow {
+    session_id: String,
+    owner_pid: i64,
+    status: String,
+    updated_at: i64,
+}
+
+impl SessionRunRow {
+    fn into_run(self) -> SessionRun {
+        SessionRun {
+            session_id: self.session_id,
+            owner_pid: self.owner_pid.max(0) as u32,
+            status: self.status,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+/// Durable active-run markers shared by every local server process.
+pub struct SessionRunRepository {
+    pool: SqlitePool,
+}
+
+impl SessionRunRepository {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn mark_running(
+        &self,
+        session_id: &str,
+        owner_pid: u32,
+        status: &str,
+    ) -> Result<(), DatabaseError> {
+        let now = Utc::now().timestamp_millis();
+        self.run_write_retry(|| {
+            let session_id = session_id.to_string();
+            let status = status.to_string();
+            async move {
+                sqlx::query(
+                    r#"
+                    INSERT INTO session_runs (session_id, owner_pid, status, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(session_id, owner_pid) DO UPDATE SET
+                        status = excluded.status,
+                        updated_at = excluded.updated_at
+                    "#,
+                )
+                .bind(&session_id)
+                .bind(owner_pid as i64)
+                .bind(&status)
+                .bind(now)
+                .execute(&self.pool)
+                .await
+                .map(|_| ())
+            }
+        })
+        .await
+    }
+
+    pub async fn mark_idle(&self, session_id: &str, owner_pid: u32) -> Result<(), DatabaseError> {
+        self.run_write_retry(|| {
+            let session_id = session_id.to_string();
+            async move {
+                sqlx::query("DELETE FROM session_runs WHERE session_id = ? AND owner_pid = ?")
+                    .bind(&session_id)
+                    .bind(owner_pid as i64)
+                    .execute(&self.pool)
+                    .await
+                    .map(|_| ())
+            }
+        })
+        .await
+    }
+
+    /// All run markers, including ones whose owning process is gone.
+    pub async fn list_all(&self) -> Result<Vec<SessionRun>, DatabaseError> {
+        let rows = sqlx::query_as::<_, SessionRunRow>(
+            "SELECT session_id, owner_pid, status, updated_at FROM session_runs",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+        Ok(rows.into_iter().map(SessionRunRow::into_run).collect())
+    }
+
+    /// Run markers whose owning process is still alive.
+    pub async fn list_live_runs(&self) -> Result<Vec<SessionRun>, DatabaseError> {
+        Ok(self
+            .list_all()
+            .await?
+            .into_iter()
+            .filter(|run| crate::process_exists(run.owner_pid))
+            .collect())
+    }
+
+    /// Remove markers left by processes that have since exited.
+    pub async fn clear_dead(&self) -> Result<(), DatabaseError> {
+        for run in self.list_all().await? {
+            if !crate::process_exists(run.owner_pid) {
+                self.mark_idle(&run.session_id, run.owner_pid).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn run_write_retry<T, F, Fut>(&self, mut op: F) -> Result<T, DatabaseError>
     where
         F: FnMut() -> Fut,
@@ -1673,6 +1846,44 @@ mod tests {
         ));
         remove_db_files(&path);
         path
+    }
+
+    #[tokio::test]
+    async fn session_run_markers_track_only_live_processes() {
+        let db = Database::in_memory().await.expect("in-memory db");
+        let repo = SessionRunRepository::new(db.pool().clone());
+        let live_pid = std::process::id();
+
+        repo.mark_running("ses_live", live_pid, "busy")
+            .await
+            .expect("mark running");
+        repo.mark_running("ses_dead", 0, "busy")
+            .await
+            .expect("mark dead");
+        repo.mark_running("ses_live", live_pid, "queued")
+            .await
+            .expect("update status");
+
+        let live = repo.list_live_runs().await.expect("list live");
+        assert_eq!(
+            live,
+            vec![SessionRun {
+                session_id: "ses_live".to_string(),
+                owner_pid: live_pid,
+                status: "queued".to_string(),
+                updated_at: live[0].updated_at,
+            }]
+        );
+
+        repo.clear_dead().await.expect("clear dead");
+        let all = repo.list_all().await.expect("list all");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].session_id, "ses_live");
+
+        repo.mark_idle("ses_live", live_pid)
+            .await
+            .expect("mark idle");
+        assert!(repo.list_all().await.expect("list empty").is_empty());
     }
 
     fn remove_db_files(path: &Path) {
@@ -2164,5 +2375,89 @@ mod tests {
             .expect("timeline");
         assert_eq!(timeline.len(), 25);
         assert!(timeline[0].preview.starts_with("text 0"));
+    }
+
+    #[tokio::test]
+    async fn message_pages_preserve_usage_across_storage_roundtrip() {
+        let db = Database::in_memory()
+            .await
+            .expect("in-memory db should initialize");
+        let pool = db.pool().clone();
+        SessionRepository::new(pool.clone())
+            .create(&session("ses_usage"))
+            .await
+            .expect("create session");
+        let repo = MessageRepository::new(pool);
+        let mut msg = message("ses_usage", "msg_usage", "reply");
+        msg.usage = Some(MessageUsage {
+            input_tokens: 900,
+            output_tokens: 300,
+            reasoning_tokens: 10,
+            cache_write_tokens: 20,
+            cache_read_tokens: 30,
+            total_cost: 0.5,
+        });
+        repo.create(&msg).await.expect("create message");
+
+        let page = repo
+            .list_page_for_session("ses_usage", 10, None, None)
+            .await
+            .expect("page");
+        let usage = page.messages[0]
+            .usage
+            .clone()
+            .expect("usage must survive storage roundtrip");
+        assert_eq!(usage.input_tokens, 900);
+        assert_eq!(usage.output_tokens, 300);
+        assert_eq!(usage.reasoning_tokens, 10);
+        assert_eq!(usage.cache_write_tokens, 20);
+        assert_eq!(usage.cache_read_tokens, 30);
+        assert_eq!(usage.total_cost, 0.5);
+    }
+
+    #[tokio::test]
+    async fn legacy_message_metadata_usage_survives_page_load() {
+        let db = Database::in_memory()
+            .await
+            .expect("in-memory db should initialize");
+        let pool = db.pool().clone();
+        SessionRepository::new(pool.clone())
+            .create(&session("ses_legacy_usage"))
+            .await
+            .expect("create session");
+        let data = serde_json::json!({
+            "parts": [],
+            "metadata": {
+                "usage": {
+                    "prompt_tokens": 5333,
+                    "completion_tokens": 650,
+                    "cache_read_tokens": 100
+                }
+            }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO messages (id, session_id, role, created_at, data) VALUES (?, ?, 'assistant', ?, ?)",
+        )
+        .bind("msg_legacy_usage")
+        .bind("ses_legacy_usage")
+        .bind(1_700_000_000_000i64)
+        .bind(data)
+        .execute(&pool)
+        .await
+        .expect("insert legacy message");
+
+        let repo = MessageRepository::new(pool);
+        let page = repo
+            .list_page_for_session("ses_legacy_usage", 10, None, None)
+            .await
+            .expect("page");
+        let usage = page.messages[0]
+            .usage
+            .clone()
+            .expect("legacy metadata usage must be reconstructed");
+        assert_eq!(usage.input_tokens, 5333);
+        assert_eq!(usage.output_tokens, 650);
+        assert_eq!(usage.cache_read_tokens, 100);
     }
 }

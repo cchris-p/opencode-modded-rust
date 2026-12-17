@@ -5,9 +5,9 @@ priority: "P1"
 type: "feature"
 area: "INFRA"
 spec: "invariants/release-deployment.md"
-status: "qa"
+status: "done"
 created: "2026-11-05"
-updated: "2026-11-08"
+updated: "2026-12-17"
 ---
 
 # Verify Every Fleet Deployment And Roll Back On Failure
@@ -140,3 +140,17 @@ confirm every active machine passes.
   matrillobase1, matrillosub1, matrillosub2, j8rsxy, xp-farmer, panda-express all `ok`.
 - Inactive machines skipped as designed: webappssub1/sub2 (`disabled`), moldavite (`pending`).
 - Report: `~/.local/share/ort/deploy-reports/standards-deploy-ort-20261211T211503Z.tsv`.
+
+## QA Pass — 2026-12-17 (rollback failure simulation)
+
+- Ran a local, isolated simulation of a failed canary install with fake
+  `ssh`/`scp`/`flock` and a fake target HOME (no fleet hosts touched):
+  - Previous installed rev: `oldrev` (`bin/current -> oldrev`).
+  - Fake `ort-install` partially switched `current -> newrev`, then exited 1.
+  - `standards-deploy-ort --rev newrev --canary testhost` recorded:
+    - `testhost	active	oldrev	newrev	fail	install failed`
+    - `testhost	active	newrev	oldrev	rolled-back	restored previous`
+  - Exited 1 and aborted before fan-out; `bin/current` was restored to `oldrev`.
+- Combined with the recorded v0.1.14 fleet verification above (all active machines
+  `ok`, inactive machines skipped), the remaining rollback gate is cleared.
+  Promotion `qa -> done` recorded 2026-12-17.

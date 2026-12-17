@@ -1,13 +1,13 @@
 ---
 id: "BUG-110"
-title: "Concurrent servers hit SQLITE_BUSY_SNAPSHOT (517) on session sync, so persistence passes fail with 'database is locked'"
+title: "Concurrent servers hit SQLITE_BUSY_SNAPSHOT (517) on session sync, so persistence passes fail with 'database is locked"
 priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/session-durability.md"
-status: "qa"
+status: "done"
 created: "2026-12-13"
-updated: "2026-12-13"
+updated: "2026-12-17"
 ---
 
 # Concurrent servers hit SQLITE_BUSY_SNAPSHOT (517) on session sync
@@ -165,3 +165,18 @@ lock longer than the 30 s busy timeout still surfaces the error.
   remains open. Next: verify on a development/preview build (carrying `ad20ddc`)
   with two sustained servers, then release the fix to `main`/stable and promote
   this card to `done`.
+
+## QA Pass — 2026-12-17 (sustained two-server run)
+
+- Verified on `development` at `221a799` (fix `ad20ddc`, ancestor of
+  `origin/main` v0.1.21), freshly built `opencode-modded-rust 0.1.21`.
+- Isolated `HOME`/`XDG` shared by two `serve` processes on distinct ports
+  (`127.0.0.1:64722`, `127.0.0.1:64723`) against one `opencode.db`; deterministic
+  mock `text` provider; 3 sessions per server with 6 concurrent worker threads
+  posting prompts for 30 seconds:
+  - accepted prompts: **566** total (`started=114`, `queued=452`), transport
+    errors `0`; both servers drained their queues to idle at the end.
+  - `grep -c "failed to sync sessions to storage"` in each server log:
+    **server1=0, server2=0** over the sustained run.
+- This clears the remaining live two-server zero-error gate. Promotion
+  `qa -> done` recorded 2026-12-17.

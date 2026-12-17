@@ -214,7 +214,10 @@ without cloning this repo or installing a Rust toolchain.
   shows a notice.
 - When a different published revision exists, the prompt status line shows
   `Update available: <version> (<short rev>) - press ctrl+g`, and the same
-  notice is shown once as a toast. It never steals focus or blocks a turn.
+  notice is shown once as a toast. It never steals focus or blocks a turn. A
+  stable release is offered only when its version is newer than the running
+  build (a same-semantic-version revision mismatch is not offered), and version
+  labels omit a leading `v` in the dialog and notices.
 - `ctrl+g`, typing a bare `/update` (or `/upgrade`) in the prompt and pressing Enter, or
   `/update` in the command palette opens the Update dialog. It
   shows current vs available version/rev/channel; `Enter` installs, `r`
@@ -223,7 +226,9 @@ without cloning this repo or installing a Rust toolchain.
 - Installation is delegated to `~/standards/utilities/ort-install` (checksum
   verified, channel-aware). The running process is never hot-swapped; restart
   the session to apply the new revision. A successful install suppresses the
-  notice for the rest of that session.
+  notice for the rest of that session, clears the dialog's install action, and
+  shows an installed/restart status; a no-op install reports already up to date.
+  The dialog remains open with that status until closed.
 - Checks use a short timeout, cache their result in
   `${XDG_CACHE_HOME:-~/.cache}/opencode/update-check.json`, and are silent on
   offline, rate-limited, or unknown responses. They never block startup or a

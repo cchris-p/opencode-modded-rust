@@ -81,7 +81,10 @@ fallback catalog.
   `deepseek-ai/DeepSeek-V4.1-Flash-1017`,
   `deepseek-ai/DeepSeek-V4-Flash-0731`, `google/gemma-4-31B-it`,
   `nvidia/Gemma-4-31B-IT-NVFP4`, `thinkingmachines/Inkling-2-Mini`, and the
-  flex-tier-only `Qwen/Qwen3.6-35B-A3B`.
+  flex-only `Qwen/Qwen3.6-35B-A3B`. Flex-only models run through Sail's
+  background Responses API (`background: true`, `service_tier: "flex"`) with
+  polling (`OPENCODE_SAIL_BACKGROUND_TIMEOUT_MS`, default 240000 ms); the other
+  Sail models use synchronous Chat Completions.
 
 Select a Sail model by id, for example:
 
@@ -94,6 +97,11 @@ opencode-modded-rust run -m sail/zai-org/GLM-5.3 "Reply with exactly: OK"
 `Settings > Provider` also lists `sail`; the model id keeps its `owner/name`
 form after the provider prefix. Sail is not the product default and does not
 change `opencode-go/deepseek-v4.1-flash`.
+
+ScopeMux retrieval QA uses `sail/Qwen/Qwen3.6-35B-A3B`: the QA server helper
+pins that model and the `qwen-sail-experiment` profile in
+`scripts/scopemux-qa-server.sh` (see `.opencode/skills/scopemux-self-qa/`).
+Standards also provides the `ort-sail` launcher alias for the same model.
 
 For a repeatable live check, run the env-gated smoke test. It starts an isolated
 server and DB, runs one text turn and one tool-bearing turn on a Sail model,

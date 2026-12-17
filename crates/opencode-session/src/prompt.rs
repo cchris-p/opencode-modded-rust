@@ -461,7 +461,13 @@ impl SessionPrompt {
             .map(|profile| profile.token_budget)
             .unwrap_or(crate::retrieval::RETRIEVAL_TOKEN_BUDGET);
 
-        let retrieval_response = if seed_files.is_empty() {
+        let text_has_query = !text.trim().is_empty();
+        let text_retrieval_active = active_profile.is_some_and(|profile| {
+            profile.provider == opencode_types::WorkspaceIntelligenceProvider::Scopemux
+        });
+        let should_retrieve = !seed_files.is_empty()
+            || (text_retrieval_active && (text_has_query || session.task.is_some()));
+        let retrieval_response = if !should_retrieve {
             None
         } else {
             // SCOPE-014: exact-fact enrichment is retired from default activation.
@@ -483,9 +489,10 @@ impl SessionPrompt {
                 } else {
                     None
                 };
-            crate::retrieval::retrieve(
+            crate::retrieval::retrieve_with_prompt(
                 session,
                 seed_files,
+                &text,
                 input.model.as_ref(),
                 &self.workspace_intelligence_policy,
                 exact_facts,
@@ -6131,6 +6138,87 @@ mod tests {
             error.contains("stalled"),
             "the failure must name the stall: {error}"
         );
+    }
+
+    #[tokio::test]
+    async fn text_only_prompt_triggers_retrieval_metadata_for_active_profile() {
+        let prompt = SessionPrompt::default();
+        let temp_dir = tempfile::tempdir().expect("tempdir should create");
+        let mut session = Session::new("proj", temp_dir.path().to_string_lossy().into_owned());
+        let input = PromptInput {
+            session_id: session.id.clone(),
+            message_id: None,
+            model: Some(ModelRef {
+                provider_id: "ollama".to_string(),
+                model_id: "qwen3:30b".to_string(),
+            }),
+            agent: None,
+            no_reply: false,
+            system: None,
+            variant: None,
+            tools: None,
+            parts: vec![PartInput::Text {
+                text: "what does helper define?".to_string(),
+            }],
+        };
+
+        prompt
+            .create_user_message(&input, &mut session)
+            .await
+            .expect("text-only prompt should succeed");
+        let message = session.messages.last().expect("user message should exist");
+        assert!(session
+            .metadata
+            .contains_key("workspace_intelligence_profile"));
+        assert!(matches!(
+            message
+                .metadata
+                .get("retrieval_provider")
+                .and_then(|value| value.as_str()),
+            Some("generic" | "scopemux")
+        ));
+        assert!(message.metadata.contains_key("retrieval_representation"));
+        assert_eq!(
+            message
+                .metadata
+                .get("retrieval_candidates")
+                .and_then(|value| value.as_array()),
+            Some(&Vec::new())
+        );
+        assert!(message.metadata.contains_key("retrieval_fallback_reason"));
+    }
+
+    #[tokio::test]
+    async fn text_only_prompt_without_matching_profile_skips_retrieval() {
+        let prompt = SessionPrompt::default();
+        let mut session = Session::new("proj", ".");
+        let input = PromptInput {
+            session_id: session.id.clone(),
+            message_id: None,
+            model: Some(ModelRef {
+                provider_id: "mock".to_string(),
+                model_id: "test-model".to_string(),
+            }),
+            agent: None,
+            no_reply: false,
+            system: None,
+            variant: None,
+            tools: None,
+            parts: vec![PartInput::Text {
+                text: "no profile matches this model".to_string(),
+            }],
+        };
+
+        prompt
+            .create_user_message(&input, &mut session)
+            .await
+            .expect("text-only prompt should succeed");
+        let message = session.messages.last().expect("user message should exist");
+        assert!(!session
+            .metadata
+            .contains_key("workspace_intelligence_profile"));
+        assert!(!message.metadata.contains_key("retrieval_provider"));
+        assert!(!message.metadata.contains_key("retrieval_fallback_reason"));
     }
 
     #[tokio::test]

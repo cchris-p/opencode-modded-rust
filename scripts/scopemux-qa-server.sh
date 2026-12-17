@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 #
-# Boot a local OpenCode server for QA of the scope-scoped Scopemux provider.
+# Boot a local OpenCode server for QA of the ScopeMux retrieval provider.
 #
-# The native Scopemux provider only activates for the local Qwen-via-Ollama
-# model (SCOPE-005). This helper starts the local Ollama instance and selects
-# the shared `opencode-use-ollama-local` preset, then runs `opencode serve`
-# from a small QA workspace so a TUI can attach and confirm the provider.
+# ScopeMux QA uses Sail Research's Qwen3.6 35B A3B
+# (sail/Qwen/Qwen3.6-35B-A3B). Sail serves this flex-only model through the
+# background Responses API; ORT injects service_tier=flex, submits the
+# background response, and polls it to completion. This helper loads the shared
+# standards env for SAIL_RESEARCH_API_KEY, pins the QA workspace model and the
+# ScopeMux capability profile, then runs `opencode-modded-rust serve` so the
+# check script or a TUI can attach.
 #
 # Usage:
 #   scripts/scopemux-qa-server.sh [--binary PATH] [--workspace DIR] [--port PORT]
@@ -14,22 +17,22 @@
 #   SCOPEMUX_QA_BINARY      opencode binary to run
 #   SCOPEMUX_QA_WORKSPACE   workspace served (default: $HOME/worktrees/scopemux-qa)
 #   SCOPEMUX_QA_PORT        port (default: 4096)
-#   OPENCODE_RUST_REPO      product checkout (default: $HOME/standards/vendor/opencode-modded-rust)
+#   OPENCODE_RUST_REPO      product checkout (default: $HOME/apps/opencode-modded-rust)
 #
-# The shared standards aliases are sourced when present:
-#   ~/standards/ollama-config   -> ollama-start-0
-#   ~/standards/opencode-config -> opencode-use-ollama-local
+# The shared standards config is sourced when present:
+#   ~/standards/opencode-config -> shared env, model presets
 
 # Note: no `-u`; the shared standards aliases are not nounset-safe.
 set -eo pipefail
 
 PORT="${SCOPEMUX_QA_PORT:-4096}"
 WORKSPACE="${SCOPEMUX_QA_WORKSPACE:-$HOME/worktrees/scopemux-qa}"
-REPO="${OPENCODE_RUST_REPO:-$HOME/standards/vendor/opencode-modded-rust}"
+REPO="${OPENCODE_RUST_REPO:-$HOME/apps/opencode-modded-rust}"
 BINARY="${SCOPEMUX_QA_BINARY:-}"
+MODEL="sail/Qwen/Qwen3.6-35B-A3B"
 
 usage() {
-  sed -n '2,25p' "$0"
+  sed -n '2,24p' "$0"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -61,34 +64,37 @@ if [ -z "$BINARY" ] || [ ! -x "$BINARY" ]; then
   exit 1
 fi
 
-# Bring up the local Ollama instance and force the local Qwen model preset.
-# The shared standards files are not `set -e`/`set -u` safe, so relax strict
-# mode while sourcing them, then restore it.
-if [ -f "$HOME/standards/ollama-config" ]; then
-  set +e
-  # shellcheck disable=SC1090
-  source "$HOME/standards/ollama-config"
-  ollama-start-0
-  set -e
-fi
-
+# Load the shared standards env (SAIL_RESEARCH_API_KEY) and keep the direct
+# binary path from inheriting a vanilla model override.
 if [ -f "$HOME/standards/opencode-config" ]; then
   set +e
   # shellcheck disable=SC1090
   source "$HOME/standards/opencode-config"
-  # Sourcing runs `opencode-use-auto`, which may pick a remote provider; force
-  # the local Qwen preset the Scopemux provider is scoped to.
-  opencode-use-ollama-local
   set -e
 fi
+unset OPENCODE_CONFIG_CONTENT OPENCODE_CONFIG_DIR OPENCODE_CONFIG_FILE OPENCODE_CONFIG 2>/dev/null || true
 
-# A workspace config keeps the model pinned for an attached TUI too; the rust
-# product's `ort` path unsets OPENCODE_CONFIG_CONTENT, so the file is the
-# durable source of the qwen model for this workspace.
+# Pin both the Sail Qwen model and the ScopeMux capability profile for this
+# dedicated QA workspace. The Rust product reads the workspace config as the
+# durable source for the model and intelligence policy.
 mkdir -p "$WORKSPACE"
-if [ ! -f "$WORKSPACE/opencode.json" ]; then
-  printf '{\n  "model": "ollama/qwen3:30b"\n}\n' > "$WORKSPACE/opencode.json"
-fi
+cat > "$WORKSPACE/opencode.json" <<'JSON'
+{
+  "model": "sail/Qwen/Qwen3.6-35B-A3B",
+  "workspaceIntelligence": {
+    "profiles": [
+      {
+        "name": "qwen-sail-experiment",
+        "provider": "scopemux",
+        "models": ["sail/Qwen/Qwen3.6-35B-A3B"],
+        "tokenBudget": 400,
+        "fallback": "generic",
+        "experiment": true
+      }
+    ]
+  }
+}
+JSON
 
 # Stop a previous instance launched by this script on the same binary and port.
 if existing="$(pgrep -f "^${BINARY} serve --port ${PORT}( |$)" 2>/dev/null)"; then
@@ -101,10 +107,10 @@ fi
 echo "scopemux-qa-server:"
 echo "  binary:    $BINARY"
 echo "  workspace: $WORKSPACE"
-echo "  model:     ${OPENCODE_CONFIG_CONTENT:-<from $WORKSPACE/opencode.json>}"
+echo "  model:     $MODEL"
 echo "  url:       http://127.0.0.1:${PORT}"
 
 cd "$WORKSPACE"
 # Emit the retrieval-provider selection line consumed by scopemux-qa-check.sh.
 export RUST_LOG="${RUST_LOG:-info}"
-exec "$BINARY" serve --port "$PORT" --hostname 127.0.0.1
+exec "$BINARY" serve --port "$PORT" --hostname 127.0.0.1 --cwd "$WORKSPACE"

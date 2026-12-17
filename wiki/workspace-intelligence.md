@@ -366,6 +366,14 @@ first validated matching profile wins. Invalid profiles are rejected and fall ba
 generic. The active profile, budget, and rungs are recorded on the session
 (`workspace_intelligence_profile`) and in the `retrieval provider selected` log line.
 
+When a matching profile selects `scopemux`, activation also covers text-only prompts with
+no `@file` seeds (BUG-120): the runtime uses the prompt text as the retrieval objective
+(or the authoritative task objective when a task exists) and searches the workspace map.
+File-seeded prompts keep their explicit seeds and existing objective behavior. A profile
+with `languages` still filters map candidates to the allowed languages. With no matching
+profile, text-only prompts do not activate ScopeMux; the generic provider remains the
+default and fallback.
+
 ## System-1 runtime governance
 
 A static profile is the bound; a System-1 decision can choose within it. The decision

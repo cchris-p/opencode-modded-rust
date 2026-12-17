@@ -5,9 +5,9 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/message-queuing.md"
-status: "qa"
+status: "done"
 created: "2026-12-16"
-updated: "2026-12-16"
+updated: "2026-12-17"
 ---
 
 # Queued prompts are sent twice instead of once when steered into the running turn
@@ -221,3 +221,26 @@ Verification:
   regression test; steering unit tests 2/2; clippy clean for touched crates).
 - Card remains in `qa` pending owner QA on the merged `development` build: queue a prompt during
   a tool-calling turn and confirm it renders once and is sent to the model once.
+
+## QA Pass — 2026-12-17 (live merged-development)
+
+- Built `opencode-modded-rust 0.1.21` from `development` at `221a799`
+  (`target/debug/opencode-modded-rust`) and ran an isolated live QA scenario with
+  the deterministic mock provider (`permission_call` scenario -> tool-calling
+  turn) and the real server HTTP path:
+  - first prompt started a turn and produced a pending permission ask
+    `perm_ca2df1b0b53d429bb6aaacf40428ec14` (session
+    `ses_faf72661b7224c389994f2dea0ec79ab`);
+  - while that tool-calling turn was active, a second prompt (`QA113 queued
+    steer marker unique-7f3a`) was accepted as `status=queued` (`position=1`,
+    `depth=1`, message `msg_64b646ee-c211-4fbe-9039-7bf0f30e5ae9`);
+  - replying `once` to the permission resumed the tool and steered the queued
+    prompt at the step boundary; turn drained to idle.
+- Transcript assertion: `users=2`, `matched_marker_messages=1`, queued message id
+  matches the accept-time id, `text_parts=1`, marker occurrences in message = 1,
+  `queued_pending` marker cleared.
+- Provider assertion (mock request log): `conversation_requests=2`,
+  `marker_occurrences_per_request=[0, 1]`, **total marker occurrences = 1** —
+  the model was asked the queued prompt exactly once.
+- Result: PASS. This plus the merged unit/integration regression tests closes the
+  card; promotion `qa -> done` recorded 2026-12-17.

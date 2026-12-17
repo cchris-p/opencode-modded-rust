@@ -61,3 +61,17 @@ for resuming a specific session and for identifying the session in bug reports.
 - PR #236 merged into `development` as `973157b` (2026-12-07).
 - Remaining gate: owner QA of the footer session-id readout and header tok/s;
   not promoted to `done`.
+
+## Regression — 2026-12-17 (owner QA)
+
+- Owner QA found the header's top-right token-consumption and `tok/s` readout
+  missing after `FEAT-101` moved the TUI to `GET /session/{id}/messages`.
+- Root cause: the paged path round-tripped messages through
+  `opencode_types::SessionMessage`, which lacked `usage`, and durable message
+  payloads omitted `usage`; `message_to_info` therefore returned zero `tokens`
+  and the header hid context/cost/`tok/s`.
+- Fix: carry and persist `usage` in `opencode_types::SessionMessage` and the
+  storage payload, with a legacy `metadata.usage` fallback for older rows.
+- Coverage added: server paged-route usage test, storage round-trip and legacy
+  fallback tests, TUI API mapping test, and a rendered-header readout test
+  (wide and narrow terminals).

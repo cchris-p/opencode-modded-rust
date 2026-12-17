@@ -5,9 +5,9 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "invariants/runtime-lifecycle.md"
-status: "qa"
+status: "done"
 created: "2026-12-16"
-updated: "2026-12-16"
+updated: "2026-12-17"
 ---
 
 # Paginate long-session transcript loading with bounded server and TUI history memory
@@ -487,3 +487,14 @@ untracked notes/work-logs).
 `boards/qa/BUG-103-unbounded-session-memory-host-oom.md`,
 `~/standards/boards/qa/STD-238-ingest-feat-102-telemetry.md`,
 `~/standards/boards/qa/Wire the BUG-103 per-session memory bound into host-limits and the ORT launcher.md`.
+
+## QA Closeout — 2026-12-17
+
+- Owner directed promotion `qa -> done` on 2026-12-17 on the recorded live TUI QA
+  evidence and checked acceptance criteria above.
+- A token-consumption / `tok/s` header readout regression discovered during owner QA
+  after the paged-message path landed is tracked on `FEAT-091`; the usage-preservation
+  fix is `539f9e9` (`fix(FEAT-101): preserve message usage across paged transcripts`)
+  on `development` (not yet in `main`/v0.1.21). Linked standards gates (`STD-238`,
+  `OPS-007`) remain tracked on their own cards; `OPS-007` live mb1 verification is
+  recorded in `H-029` closeout.

@@ -220,13 +220,161 @@ pub fn language_for_path(path: &str) -> Option<i32> {
         .map(opencode_types::SourceLanguage::scopemux_language_id)
 }
 
-/// True when at least one referenced file is in a language `scopemux-core`
-/// can parse.
+/// Stopwords excluded from text-only prompt search queries.
+#[cfg(any(feature = "native", test))]
+const TEXT_SEARCH_STOPWORDS: &[&str] = &[
+    "a",
+    "alone",
+    "an",
+    "and",
+    "any",
+    "are",
+    "as",
+    "at",
+    "attaching",
+    "be",
+    "by",
+    "calling",
+    "can",
+    "context",
+    "could",
+    "define",
+    "defined",
+    "defines",
+    "did",
+    "do",
+    "does",
+    "field",
+    "fields",
+    "file",
+    "files",
+    "for",
+    "from",
+    "function",
+    "functions",
+    "has",
+    "have",
+    "how",
+    "in",
+    "is",
+    "it",
+    "its",
+    "me",
+    "menu",
+    "numbered",
+    "of",
+    "on",
+    "only",
+    "option",
+    "options",
+    "or",
+    "please",
+    "present",
+    "program",
+    "project",
+    "should",
+    "struct",
+    "symbol",
+    "symbols",
+    "tell",
+    "that",
+    "the",
+    "these",
+    "this",
+    "those",
+    "to",
+    "tool",
+    "tools",
+    "using",
+    "was",
+    "we",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "why",
+    "will",
+    "with",
+    "without",
+    "work",
+    "workspace",
+    "would",
+];
+
+/// Derive a small, ordered set of map-search terms from a text-only prompt
+/// (BUG-120). `scopemux-core`'s search query matches a term/symbol, not a full
+/// natural-language sentence, so identifiers, file names, and paths are ranked
+/// first and common prose words are skipped.
+#[cfg(any(feature = "native", test))]
+pub(crate) fn text_only_search_terms(objective: &str) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut scored: Vec<(u8, usize, String)> = Vec::new();
+    for (index, raw) in objective.split_whitespace().enumerate() {
+        let tokens = raw
+            .split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '/' | '.')));
+        for token in tokens {
+            let token = token.trim_matches(|ch| matches!(ch, '-' | '/' | '.'));
+            if token.len() < 2 {
+                continue;
+            }
+            let lower = token.to_ascii_lowercase();
+            if TEXT_SEARCH_STOPWORDS.contains(&lower.as_str()) || seen.contains(&lower) {
+                continue;
+            }
+            seen.push(lower);
+            let mut score = 0u8;
+            if token.contains('_') {
+                score += 4;
+            }
+            if token.contains('-') {
+                score += 3;
+            }
+            if token.contains('/') || (token.contains('.') && token.len() > 2) {
+                score += 2;
+            }
+            if token.chars().skip(1).any(|ch| ch.is_ascii_uppercase()) {
+                score += 2;
+            }
+            if token
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_uppercase())
+            {
+                score += 1;
+            }
+            if token.len() >= 8 {
+                score += 1;
+            }
+            scored.push((score, index, token.to_string()));
+        }
+    }
+    scored.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
+    scored
+        .into_iter()
+        .take(6)
+        .map(|(_, _, token)| token)
+        .collect()
+}
+
+/// True when the request can be answered by a supported workspace.
+///
+/// File-seeded requests require at least one referenced file in a language
+/// `scopemux-core` can parse. Text-only requests (BUG-120) reference no files,
+/// so the workspace root is accepted and the map discovery decides what to
+/// parse.
 pub fn workspace_supported(request: &RetrievalRequest) -> bool {
-    request
+    let referenced: Vec<&String> = request
         .seed_files
         .iter()
         .chain(request.changed_files.iter())
+        .collect();
+    if referenced.is_empty() {
+        return !request.workspace_root.trim().is_empty();
+    }
+    referenced
+        .into_iter()
         .any(|p| language_for_path(p).is_some())
 }
 
@@ -264,13 +412,36 @@ mod policy_tests {
     }
 
     #[test]
-    fn workspace_supported_requires_a_supported_seed() {
+    fn workspace_supported_requires_a_supported_seed_when_referenced() {
         assert!(!workspace_supported(&request("/ws", vec!["notes.txt"])));
         assert!(workspace_supported(&request("/ws", vec!["lib.rs"])));
         assert!(workspace_supported(&request(
             "/ws",
             vec!["lib.rs", "main.c"]
         )));
+    }
+
+    #[test]
+    fn workspace_supported_allows_text_only_requests() {
+        assert!(workspace_supported(&request("/ws", vec![])));
+        assert!(!workspace_supported(&request("", vec![])));
+    }
+
+    #[test]
+    fn text_only_search_terms_prefer_identifiers_file_names_and_paths() {
+        let prompt = "Without attaching any files and without calling any tools: from workspace \
+            context alone, in the c-alpha-bank project, what is DATA_FILE defined as, what are \
+            the fields of struct Account, and what numbered menu options does the program present?";
+        let terms = text_only_search_terms(prompt);
+        assert!(terms.iter().any(|term| term == "DATA_FILE"), "{terms:?}");
+        assert!(terms.iter().any(|term| term == "c-alpha-bank"), "{terms:?}");
+        assert!(terms.iter().any(|term| term == "Account"), "{terms:?}");
+        assert!(terms.len() <= 6);
+
+        let terms = text_only_search_terms(
+            "From workspace context alone, what functions and symbols are defined in sample.rs?",
+        );
+        assert_eq!(terms.first().map(String::as_str), Some("sample.rs"));
     }
 
     #[cfg(feature = "native")]

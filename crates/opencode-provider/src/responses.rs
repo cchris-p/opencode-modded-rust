@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -1367,65 +1368,98 @@ impl OpenAIResponsesLanguageModel {
         let body: Value = serde_json::from_str(&raw)
             .map_err(|e| ProviderError::ApiError(format!("invalid responses payload: {}", e)))?;
 
-        let output = body
-            .get("output")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let (parts, has_function_call, logprobs) = parse_output_items(&output);
+        Ok(parse_generate_body(body, prepared.warnings))
+    }
 
-        let usage = body
-            .get("usage")
-            .cloned()
-            .and_then(|v| serde_json::from_value::<ResponsesUsage>(v).ok())
-            .unwrap_or_default();
+    /// Submit a Sail-style background Responses job (`background: true`) and
+    /// poll until it reaches a terminal state. Flex service tiers are only
+    /// available this way; foreground/streaming requests reject them.
+    pub async fn do_background(
+        &self,
+        options: GenerateOptions,
+        timeout: Duration,
+    ) -> Result<ResponsesGenerateResult, ProviderError> {
+        let PreparedArgs {
+            mut body, warnings, ..
+        } = self.get_args(&options).await?;
+        apply_background_options(&mut body, &options)?;
 
-        let incomplete_reason = body
-            .get("incomplete_details")
-            .and_then(Value::as_object)
-            .and_then(|obj| obj.get("reason"))
-            .and_then(Value::as_str);
-        let finish_reason = map_openai_response_finish_reason(incomplete_reason, has_function_call);
+        let url = (self.config.url)("/responses", &self.model_id);
+        let headers = self.build_headers("application/json");
+        let client = self.config.client.clone().unwrap_or_default();
 
-        let metadata = ResponseMetadata {
-            response_id: body
-                .get("id")
+        let mut request = client.post(&url);
+        for (name, value) in &headers {
+            request = request.header(name, value);
+        }
+        let response = request
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ProviderError::NetworkError(e.to_string()))?;
+        let status = response.status().as_u16();
+        let text = read_response_text(response).await?;
+        if status >= 400 {
+            return Err(ProviderError::ApiErrorWithStatus {
+                message: text,
+                status_code: status,
+            });
+        }
+
+        let mut payload: Value = serde_json::from_str(&text)
+            .map_err(|e| ProviderError::ApiError(format!("invalid responses payload: {}", e)))?;
+        let deadline = tokio::time::Instant::now() + timeout;
+
+        loop {
+            let state = payload
+                .get("status")
                 .and_then(Value::as_str)
-                .map(ToString::to_string),
-            model_id: body
-                .get("model")
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            timestamp: body.get("created_at").and_then(Value::as_u64),
-            service_tier: body
-                .get("service_tier")
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            logprobs: if logprobs.is_empty() {
-                None
-            } else {
-                Some(logprobs)
-            },
-        };
+                .unwrap_or_default();
+            match state {
+                "completed" | "incomplete" => break,
+                "failed" | "cancelled" => {
+                    return Err(ProviderError::ApiError(format!(
+                        "Sail background response {state}: {}",
+                        background_error_message(&payload)
+                    )));
+                }
+                _ => {}
+            }
 
-        let message = Message {
-            role: Role::Assistant,
-            content: if parts.is_empty() {
-                Content::Text(String::new())
-            } else {
-                Content::Parts(parts)
-            },
-            cache_control: None,
-            provider_options: None,
-        };
+            if tokio::time::Instant::now() >= deadline {
+                return Err(ProviderError::Timeout);
+            }
+            let response_id = payload.get("id").and_then(Value::as_str).ok_or_else(|| {
+                ProviderError::ApiError("Sail background response missing id".to_string())
+            })?;
+            let poll_url = (self.config.url)(&format!("/responses/{response_id}"), &self.model_id);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if tokio::time::Instant::now() >= deadline {
+                return Err(ProviderError::Timeout);
+            }
 
-        Ok(ResponsesGenerateResult {
-            message,
-            finish_reason,
-            usage,
-            metadata,
-            warnings: prepared.warnings,
-        })
+            let mut poll = client.get(&poll_url);
+            for (name, value) in &headers {
+                poll = poll.header(name, value);
+            }
+            let response = poll
+                .send()
+                .await
+                .map_err(|e| ProviderError::NetworkError(e.to_string()))?;
+            let status = response.status().as_u16();
+            let text = read_response_text(response).await?;
+            if status >= 400 {
+                return Err(ProviderError::ApiErrorWithStatus {
+                    message: text,
+                    status_code: status,
+                });
+            }
+            payload = serde_json::from_str(&text).map_err(|e| {
+                ProviderError::ApiError(format!("invalid responses payload: {}", e))
+            })?;
+        }
+
+        Ok(parse_generate_body(payload, warnings))
     }
 
     pub async fn do_stream(&self, options: StreamOptions) -> Result<StreamResult, ProviderError> {
@@ -2141,6 +2175,114 @@ fn response_error_message(error: &ResponseErrorData) -> Option<String> {
         })
 }
 
+async fn read_response_text(response: reqwest::Response) -> Result<String, ProviderError> {
+    response.text().await.map_err(|e| {
+        let mut msg = e.to_string();
+        let mut source = std::error::Error::source(&e);
+        while let Some(cause) = source {
+            msg.push_str(": ");
+            msg.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        ProviderError::ApiError(msg)
+    })
+}
+
+fn parse_generate_body(body: Value, warnings: Vec<CallWarning>) -> ResponsesGenerateResult {
+    let output = body
+        .get("output")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let (parts, has_function_call, logprobs) = parse_output_items(&output);
+
+    let usage = body
+        .get("usage")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<ResponsesUsage>(v).ok())
+        .unwrap_or_default();
+
+    let incomplete_reason = body
+        .get("incomplete_details")
+        .and_then(Value::as_object)
+        .and_then(|obj| obj.get("reason"))
+        .and_then(Value::as_str);
+    let finish_reason = map_openai_response_finish_reason(incomplete_reason, has_function_call);
+
+    let metadata = ResponseMetadata {
+        response_id: body
+            .get("id")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        model_id: body
+            .get("model")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        timestamp: body.get("created_at").and_then(Value::as_u64),
+        service_tier: body
+            .get("service_tier")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        logprobs: if logprobs.is_empty() {
+            None
+        } else {
+            Some(logprobs)
+        },
+    };
+
+    let message = Message {
+        role: Role::Assistant,
+        content: if parts.is_empty() {
+            Content::Text(String::new())
+        } else {
+            Content::Parts(parts)
+        },
+        cache_control: None,
+        provider_options: None,
+    };
+
+    ResponsesGenerateResult {
+        message,
+        finish_reason,
+        usage,
+        metadata,
+        warnings,
+    }
+}
+
+pub(crate) fn apply_background_options(
+    body: &mut Value,
+    options: &GenerateOptions,
+) -> Result<(), ProviderError> {
+    let obj = body
+        .as_object_mut()
+        .ok_or_else(|| ProviderError::InvalidRequest("invalid responses request".to_string()))?;
+    obj.insert("background".to_string(), Value::Bool(true));
+    if !obj.contains_key("reasoning") {
+        if let Some(effort) = options
+            .provider_options
+            .as_ref()
+            .and_then(|provider_options| provider_options.reasoning_effort.clone())
+        {
+            obj.insert("reasoning".to_string(), json!({ "effort": effort }));
+        }
+    }
+    Ok(())
+}
+
+fn background_error_message(payload: &Value) -> String {
+    payload
+        .get("error")
+        .and_then(|error| {
+            error
+                .get("message")
+                .or_else(|| error.get("code"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("no error detail")
+        .to_string()
+}
+
 fn parse_output_items(output: &[Value]) -> (Vec<ContentPart>, bool, Vec<Vec<LogprobEntry>>) {
     let mut parts = Vec::new();
     let mut has_function_call = false;
@@ -2171,7 +2313,21 @@ fn parse_output_items(output: &[Value]) -> (Vec<ContentPart>, bool, Vec<Vec<Logp
                             .collect::<Vec<_>>()
                             .join("\n")
                     })
-                    .unwrap_or_default();
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        // Qwen/Responses reasoning items can carry the text in
+                        // `content` (`reasoning_text`) with an empty `summary`.
+                        item.get("content")
+                            .and_then(Value::as_array)
+                            .map(|parts| {
+                                parts
+                                    .iter()
+                                    .filter_map(|p| p.get("text").and_then(Value::as_str))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            })
+                            .unwrap_or_default()
+                    });
 
                 let mut provider_options = HashMap::new();
                 if !id.is_empty() {
@@ -2391,7 +2547,7 @@ fn provider_executed_tool_parts(
     }
 }
 
-fn usage_to_stream_usage(usage: &ResponsesUsage) -> StreamUsage {
+pub(crate) fn usage_to_stream_usage(usage: &ResponsesUsage) -> StreamUsage {
     StreamUsage {
         prompt_tokens: usage.input_tokens,
         completion_tokens: usage.output_tokens,
@@ -2475,7 +2631,7 @@ fn extract_sse_data(frame: &str) -> Option<String> {
     }
 }
 
-fn finish_reason_label(reason: FinishReason) -> &'static str {
+pub(crate) fn finish_reason_label(reason: FinishReason) -> &'static str {
     match reason {
         FinishReason::Stop => "stop",
         FinishReason::Length => "length",
@@ -2497,6 +2653,29 @@ mod runtime_tests {
         register_custom_fetch_proxy, unregister_custom_fetch_proxy, CustomFetchProxy,
         CustomFetchRequest, CustomFetchResponse, CustomFetchStreamResponse,
     };
+
+    #[test]
+    fn parse_output_items_reads_reasoning_content_when_summary_empty() {
+        let output = vec![json!({
+            "type": "reasoning",
+            "id": "rs_1",
+            "summary": [{"type": "summary_text", "text": ""}],
+            "content": [{"type": "reasoning_text", "text": "thought"}]
+        })];
+        let (parts, has_function_call, _) = parse_output_items(&output);
+        assert!(!has_function_call);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].content_type, "reasoning");
+        assert_eq!(parts[0].text.as_deref(), Some("thought"));
+        assert_eq!(
+            parts[0]
+                .provider_options
+                .as_ref()
+                .and_then(|options| options.get("itemId"))
+                .and_then(Value::as_str),
+            Some("rs_1")
+        );
+    }
 
     #[tokio::test]
     async fn codex_proxy_forces_store_false() {
