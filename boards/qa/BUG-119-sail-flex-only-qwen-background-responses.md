@@ -137,7 +137,7 @@ Implemented on `bug/BUG-119-sail-flex-only-qwen`:
 - `docs/provider-setup.md`: documented the flex-only background path and the
   timeout override.
 
-## QA evidence — 2026-12-17 (self-QA; owner acceptance pending)
+## QA evidence — 2026-12-17 (self-QA; owner-confirmed running)
 
 Target: `bug/BUG-119-sail-flex-only-qwen`, built binary
 `target/debug/opencode-modded-rust` with the pinned native bundle
@@ -173,7 +173,26 @@ Target: `bug/BUG-119-sail-flex-only-qwen`, built binary
     remains.
 - Landed: PR #290 merged into `development` as `6c06af7` on 2026-12-17; CI
   `fmt`, `check`, `clippy`, `test`, and `native (ubuntu-22.04)` all passed.
-  Card remains in `qa` pending owner acceptance.
+- Machine/owner verification (matrillobase1, 2026-12-17):
+  - Artifact-first `ort` was still on stable `v0.1.21` (`cd98299...`), which
+    predates BUG-119. Installed the rolling preview artifact with
+    `ort-install --channel preview`; `.channel` is `preview` and
+    `~/.local/share/ort/bin/current` resolves to
+    `6c06af7687b1a4b8e28c90272d0fd5a4ea4feea8` (binary contains
+    `OPENCODE_SAIL_BACKGROUND_TIMEOUT_MS`). The channel briefly reverted to
+    stable/`cd98299` at 16:21 and was reinstalled preview at 16:30.
+  - A fresh `ort -s ses_a4ff4326c6f54cff9becd69058e85b2f` launched from
+    `/home/matrillo/apps/c-cpp-projects` ran the TUI/server from
+    `bin/6c06af76.../opencode-modded-rust` and loaded the existing session.
+  - Sent `Reply with exactly: OK` in that session through the new TUI:
+    assistant replied `OK` at 16:32:20 with `finish=stop` and no error; the
+    session's earlier failed turns remain in history.
+  - Stopped the stale old-binary TUI/server for that session (port 3188,
+    PIDs 3813349/3813403) so a relaunch uses the fixed artifact.
+  - Owner confirmed: "fantastic, it is running now!!!".
+  - Keep the host on `preview` (or use `OPENCODE_RUST_USE_CHECKOUT=1` with a
+    rebuilt checkout) until a stable release includes BUG-119; if `ort` reverts
+    to the old error, rerun `ort-install --channel preview`.
 
 Known limitations: flex background jobs are polled and replayed after
 completion (no incremental token streaming; short replies complete in ~2.4s and
@@ -182,6 +201,7 @@ implemented.
 
 ## Disposition
 
-Fixed — flex-only Qwen is served through Sail background Responses with
-polling, and the owner's ScopeMux Qwen-Sail workspace turn completes with
-`provider=scopemux`. Card stays in `qa` for owner acceptance.
+Fixed and owner-confirmed running on matrillobase1 — flex-only Qwen is served
+through Sail background Responses with polling; the owner's ScopeMux Qwen-Sail
+workspace/session turn completes and the existing session is past the error.
+Card remains in `qa` pending explicit completion/acceptance.
