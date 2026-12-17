@@ -121,7 +121,6 @@ pub struct SessionView {
     session_id: String,
     scroll_offset: usize,
     rendered_line_count: usize,
-    measured_line_count: usize,
     messages_viewport_height: usize,
     collapsed_reasoning: HashSet<String>,
     expanded_reasoning_code: HashSet<String>,
@@ -166,7 +165,6 @@ impl SessionView {
             session_id,
             scroll_offset: 0,
             rendered_line_count: 0,
-            measured_line_count: 0,
             messages_viewport_height: 0,
             collapsed_reasoning: HashSet::new(),
             expanded_reasoning_code: HashSet::new(),
@@ -328,26 +326,8 @@ impl SessionView {
         let available_after_header = total_height.saturating_sub(header_height);
         let available_after_header_footer =
             available_after_header.saturating_sub(session_footer_height);
-        let prompt_empty = prompt.get_input().trim().is_empty();
-        // BUG-054: measure the current transcript before sizing the messages
-        // pane. `desired_messages_height` below reads `self.measured_line_count`;
-        // if that value is a frame stale, the pane is one line shorter than the
-        // content while the transcript is shorter than the pane, and the
-        // one-line scroll offset shifts every visible queued row on each stream
-        // event. Measuring first keeps the pane height, the virtual total, and
-        // the viewport consistent within one frame. `rendered_line_count` is
-        // still updated by the paint pass so follow/scroll behavior is
-        // unchanged.
-        self.render_messages(frame, area, true, prompt.activity_frame());
-        let viewport_height = if self.messages_viewport_height == 0 {
-            usize::from(available_after_header_footer)
-        } else {
-            self.messages_viewport_height
-        };
-        let near_bottom =
-            self.scroll_offset.saturating_add(viewport_height) >= self.rendered_line_count;
         let prompt_hidden = *self.context.prompt_hidden.read();
-        let show_prompt = !prompt_hidden && (!prompt_empty || near_bottom);
+        let show_prompt = !prompt_hidden;
         let prompt_height = if show_prompt {
             desired_prompt_height.min(available_after_header_footer)
         } else {
@@ -378,20 +358,16 @@ impl SessionView {
                 ])
                 .split(area)
         } else {
-            // Follow content: prompt sits directly below rendered messages.
-            let max_messages_height = available_after_header_footer.saturating_sub(prompt_height);
-            let desired_messages_height = (self.measured_line_count as u16)
-                .max(1)
-                .min(max_messages_height);
-
+            // Vanilla parity: the prompt stays pinned to the bottom of the
+            // content area while the transcript fills the remaining rows above.
             Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([
                     Constraint::Length(header_height),
-                    Constraint::Length(desired_messages_height),
+                    Constraint::Min(0),
                     Constraint::Length(session_footer_height.min(available_after_header)),
                     Constraint::Length(prompt_height),
-                    Constraint::Min(0),
+                    Constraint::Length(0),
                 ])
                 .split(area)
         };
@@ -399,7 +375,7 @@ impl SessionView {
         if show_header && layout[0].height > 0 {
             self.render_header(frame, layout[0]);
         }
-        self.render_messages(frame, layout[1], false, prompt.activity_frame());
+        self.render_messages(frame, layout[1], prompt.activity_frame());
         if layout[2].height > 0 {
             self.render_session_footer(frame, layout[2]);
         }
@@ -692,23 +668,10 @@ impl SessionView {
     }
 
     /// Render the messages pane.
-    ///
-    /// When `measure_only` is set, only the per-message layout cache and
-    /// `self.measured_line_count` are updated; nothing is painted and the
-    /// viewport/scroll state is left untouched. `render` calls this once in
-    /// measure-only mode so the pane can be sized from the current transcript
-    /// instead of the previous frame's total (BUG-054).
-    fn render_messages(
-        &mut self,
-        frame: &mut Frame,
-        area: Rect,
-        measure_only: bool,
-        activity_frame: usize,
-    ) {
+    fn render_messages(&mut self, frame: &mut Frame, area: Rect, activity_frame: usize) {
         if area.height == 0 || area.width == 0 {
             self.last_messages_area = None;
             self.rendered_line_count = 0;
-            self.measured_line_count = 0;
             self.messages_viewport_height = 0;
             self.thinking_toggle_hits.clear();
             self.tool_toggle_hits.clear();
@@ -740,9 +703,7 @@ impl SessionView {
             width: 1,
             height: area.height,
         });
-        if !measure_only {
-            self.last_messages_area = Some(messages_area);
-        }
+        self.last_messages_area = Some(messages_area);
         let content_width = usize::from(messages_area.width.saturating_sub(1));
         let show_thinking = *self.context.show_thinking.read();
         let show_timestamps = *self.context.show_timestamps.read();
@@ -852,10 +813,6 @@ impl SessionView {
         let mut total_lines = 0usize;
         for (pos, &idx) in order.iter().enumerate() {
             total_lines += ordered_spacing(messages, &order, pos) + heights[idx];
-        }
-        if measure_only {
-            self.measured_line_count = total_lines;
-            return;
         }
         self.rendered_line_count = total_lines;
         self.messages_viewport_height = usize::from(messages_area.height);
@@ -3287,6 +3244,206 @@ mod tests {
             "visible prompt must reserve a render area"
         );
         assert_eq!(draft, "pending draft");
+    }
+
+    #[test]
+    fn visible_prompt_is_pinned_to_the_bottom_for_a_short_transcript() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        *context.prompt_hidden.write() = false;
+        let session_id = "short-pinned-prompt".to_string();
+        context.session.write().set_messages(
+            &session_id,
+            vec![
+                message("m1", MessageRole::User, "start prompt", true),
+                message("m2", MessageRole::Assistant, "short answer", true),
+            ],
+        );
+        let mut prompt = Prompt::new(context.clone());
+        prompt.set_input("pending draft".to_string());
+        let mut session = SessionView::new(context.clone(), session_id);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+
+        let mut prompt_area = None;
+        for _ in 0..2 {
+            terminal
+                .draw(|frame| {
+                    prompt_area = session.render(frame, frame.size(), &prompt);
+                })
+                .expect("draw");
+        }
+        let area = prompt_area.expect("visible prompt area");
+        let content_bottom = 1 + (24 - 2);
+        assert_eq!(
+            area.y + area.height,
+            content_bottom,
+            "a short transcript must keep the prompt pinned to the bottom of the content area"
+        );
+    }
+
+    #[test]
+    fn prompt_stays_pinned_when_scrolled_up_and_toggled() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        *context.prompt_hidden.write() = false;
+        let session_id = "scrolled-pinned-prompt".to_string();
+        long_session(&session_id, &context, 80);
+        let mut prompt = Prompt::new(context.clone());
+        prompt.set_input("visible while scrolled".to_string());
+        let mut session = SessionView::new(context.clone(), session_id);
+        let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
+
+        for _ in 0..3 {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), &prompt);
+                })
+                .expect("draw");
+        }
+        session.scroll_up_by(50);
+        let scrolled_offset = session.scroll_offset();
+        assert!(
+            scrolled_offset > 0 && scrolled_offset < session.scroll_limits().1,
+            "test must be scrolled away from the bottom"
+        );
+
+        let content_bottom = 1 + (30 - 2);
+        let mut prompt_area = None;
+        terminal
+            .draw(|frame| {
+                prompt_area = session.render(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+        let area = prompt_area.expect("scrolled-up prompt must stay visible");
+        assert_eq!(
+            area.y + area.height,
+            content_bottom,
+            "scrolled-up prompt must stay pinned to the bottom"
+        );
+        assert_eq!(
+            session.scroll_offset(),
+            scrolled_offset,
+            "showing the pinned prompt must not jump the transcript"
+        );
+
+        *context.prompt_hidden.write() = true;
+        terminal
+            .draw(|frame| {
+                prompt_area = session.render(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+        assert!(
+            prompt_area.is_none(),
+            "Ctrl+T hide must still collapse the prompt to zero rows"
+        );
+        assert_eq!(
+            session.scroll_offset(),
+            scrolled_offset,
+            "hiding the prompt must not jump the transcript"
+        );
+
+        *context.prompt_hidden.write() = false;
+        terminal
+            .draw(|frame| {
+                prompt_area = session.render(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+        let area = prompt_area.expect("toggling the prompt back on must show it");
+        assert_eq!(
+            area.y + area.height,
+            content_bottom,
+            "reappearing prompt must be pinned to the bottom while scrolled up"
+        );
+        assert_eq!(
+            session.scroll_offset(),
+            scrolled_offset,
+            "showing the prompt again must not jump the transcript"
+        );
+    }
+
+    #[test]
+    fn prompt_stays_pinned_while_scrolled_up_for_empty_hidden_and_typed_states() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        *context.prompt_hidden.write() = false;
+        let session_id = "typing-scrolled-prompt".to_string();
+        long_session(&session_id, &context, 80);
+        let mut prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id);
+        let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
+
+        for _ in 0..3 {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), &prompt);
+                })
+                .expect("draw");
+        }
+        session.scroll_up_by(50);
+        let scrolled_offset = session.scroll_offset();
+        let content_bottom = 1 + (30 - 2);
+        let mut prompt_area = None;
+
+        terminal
+            .draw(|frame| {
+                prompt_area = session.render(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+        let area = prompt_area
+            .expect("an empty prompt with Ctrl+T visible must stay shown while scrolled up");
+        assert_eq!(
+            area.y + area.height,
+            content_bottom,
+            "empty prompt must stay pinned to the bottom while scrolled up"
+        );
+        assert_eq!(session.scroll_offset(), scrolled_offset);
+
+        *context.prompt_hidden.write() = true;
+        terminal
+            .draw(|frame| {
+                prompt_area = session.render(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+        assert!(
+            prompt_area.is_none(),
+            "Ctrl+T hidden must collapse the prompt to zero rows while scrolled up"
+        );
+        assert_eq!(session.scroll_offset(), scrolled_offset);
+
+        *context.prompt_hidden.write() = false;
+        terminal
+            .draw(|frame| {
+                prompt_area = session.render(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+        let area = prompt_area
+            .expect("Ctrl+T shown must bring the empty prompt back pinned while scrolled up");
+        assert_eq!(area.y + area.height, content_bottom);
+        assert_eq!(session.scroll_offset(), scrolled_offset);
+
+        prompt.set_input("typing while scrolled".to_string());
+        terminal
+            .draw(|frame| {
+                prompt_area = session.render(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+        let area = prompt_area.expect("typing must keep the prompt visible");
+        assert_eq!(
+            area.y + area.height,
+            content_bottom,
+            "typing while scrolled up must pin the prompt to the bottom"
+        );
+        assert_eq!(
+            session.scroll_offset(),
+            scrolled_offset,
+            "typing while scrolled up must not jump the transcript"
+        );
     }
 
     #[test]
