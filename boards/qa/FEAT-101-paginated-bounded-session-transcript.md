@@ -440,3 +440,50 @@ durable and every timeline point remains reachable.
   `page_edge_and_loading_indicator_are_bounded_to_loaded_page`).
 - **Uncommitted**: FEAT-101 implementation is in the working tree awaiting
   commit/PR and live TUI QA.
+
+
+## Next Agent Instructions
+
+**Current state:** Implementation is committed and pushed on `development` at
+`61f8e7a` (plus board evidence `52580d9`/`f662d8d`); card is in `qa`.
+`FEAT-102` telemetry is implemented (product commit `c79d37b` lineage) and
+`STD-238` archive support + `OPS-007` cap wiring are committed in standards
+`development`.
+
+**Start here:** Read `boards/qa/FEAT-101-paginated-bounded-session-transcript.md`
+and `boards/qa/FEAT-102-long-session-performance-telemetry.md`, then check
+`boards/qa/STD-238-ingest-feat-102-telemetry.md` and `boards/qa/Wire the BUG-103
+per-session memory bound into host-limits and the ORT launcher.md` in
+`~/standards`.
+
+**Verify:** `cargo fmt --all --check`; targeted tests:
+`cargo test -p opencode-storage -p opencode-server -p opencode-tui --lib -- --test-threads=1`.
+Long-session smoke: start an isolated server, open a multi-page session, confirm
+`GET /session/{id}/messages?limit=80` returns 80 messages ~47 KB, scrolling
+replaces pages with loading indicator, `/timeline` jumps to oldest, and
+`python3 -m unittest discover -s tests -p 'test_perf.py'` passes in
+`~/standards/session-archive`.
+
+**Known issues / traps:**
+- `tui.log` is a single shared file across TUI processes; avoid concurrent trace
+  runs when reading per-session counts.
+- Active-session prompt execution still hydrates full history for model context;
+  the paged path bounds startup/idle/navigation, while `BUG-103` cap contains
+  active memory.
+- Standards archive full suite has an unrelated pre-existing macOS failure in
+  `test_wal_only_writes_are_collected`; perf suite passes.
+
+**Gates:** Owner/QA promotion of `FEAT-101` from `qa` to `done`; `STD-238`
+CaveHouse deploy + fleet read check; `OPS-007` live `matrillobase1` scope/breach
+verification after fleet standards sync; `BUG-103` cap wiring is no longer
+unfiled but still needs that live gate.
+
+**Do not:** Push `main`; claim all remaining gates are closed before the deploy
+and mb1 checks run; commit unrelated dirty files (standards has pre-existing
+untracked notes/work-logs).
+
+**References:** `boards/qa/FEAT-101-paginated-bounded-session-transcript.md`,
+`boards/qa/FEAT-102-long-session-performance-telemetry.md`,
+`boards/qa/BUG-103-unbounded-session-memory-host-oom.md`,
+`~/standards/boards/qa/STD-238-ingest-feat-102-telemetry.md`,
+`~/standards/boards/qa/Wire the BUG-103 per-session memory bound into host-limits and the ORT launcher.md`.
