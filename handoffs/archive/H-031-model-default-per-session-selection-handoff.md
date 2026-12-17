@@ -1,9 +1,9 @@
 ---
 id: "H-031"
 title: "FEAT-099 Fleet default model and per-session selection - Handoff"
-status: "open"
+status: "done"
 created: "2026-12-15"
-updated: "2026-12-15"
+updated: "2026-12-16"
 owner: ""
 target: "development"
 blocked_reason: ""
@@ -234,3 +234,72 @@ deploy required):
 or remove the standards `OPENCODE_TUI_MODEL` export before PR 2 ships.
 
 **If blocked on anything:** stop and report the exact gap rather than guessing.
+
+## Completion (2026-12-16)
+
+**Status:** done. `FEAT-099` is in `boards/done`; `BUG-077` is in `boards/done`
+(closed by PR #280); `FEAT-015` has the supersession note in its existing `qa`
+lane.
+
+- **ORT implementation:** PRs #279 (T1 parity guard / dead code), #280
+  (explicit `TuiLaunch` + `serve --model`; closes `BUG-077`), #281 (D1=A env
+  config model ignored), and #284 (session-scoped picker, confirmed tracked
+  `opencode.jsonc` set/clear, per-session switching, docs/invariants) merged on
+  `development`.
+- **Board/QA closure:** `boards(FEAT-099, BUG-077, FEAT-015)` and
+  `boards(FEAT-099): record STD-235 ... and close card`.
+- **Standards (STD-235):** standards commit `c189960` on `development`, card in
+  `boards/done/Remove OPENCODE_TUI_MODEL export from ORT launcher after FEAT-099
+  deployment.md`: removed `--model` parsing and the `OPENCODE_TUI_MODEL` export
+  from `_opencode_rust_exec` (isolated `env -u OPENCODE_CONFIG_CONTENT -u
+  OPENCODE_CONFIG_DIR` retained) and added ORT `DEFAULT_MODEL` parity to
+  `opencode-config-drift`. Not propagated to other machines (owner said skip).
+- **Release/deploy:** v0.1.20 (`6634276`) deployed and verified on active fleet
+  machines per owner; PR #280 was therefore deployed before the standards export
+  was removed.
+- **QA evidence:** recorded in full on `FEAT-099` (automated fmt/check/tests;
+  isolated live server and TUI checks for launch args, env config ignoring,
+  picker Enter config-free, confirmed `w`/`d` JSONC preserving comments,
+  session switch/new-session/resume restore; `opencode-config-drift` exit 0;
+  negative ORT-default parity test; fake launcher argv/env check).
+- **Cleanup:** all four FEAT-099 feature branches deleted locally and remotely;
+  merged stale worktrees (`fix-bug082`, `fix-bug083`, `wrap-h032`) removed and
+  their merged local branches deleted; main checkout returned to `development`.
+- **Processes:** no session-owned QA servers/mocks/browsers left running; the
+  pre-existing shared ORT TUI sessions on ports 3187/3188 were left untouched.
+
+## Next Agent Instructions
+
+**Current state:** FEAT-099/H-031 is complete with no open implementation, QA,
+or standards items for this handoff. ORT `development` is clean; standards
+`STD-235` is pushed on standards `development` (`c189960`), not fleet-propagated
+by owner request.
+
+**Start here:** read `boards/done/Align fleet-default model and per-session
+selection with the centralized config convention.md` and
+`invariants/model-selection.md` for the durable behavior. Do not reopen planning
+unless a new symptom is reported.
+
+**Verify:** on a machine sourced with `~/standards/opencode-config`, run
+`opencode-config-drift` (expects `OK: aligned with the centralized config`) and
+check `_opencode_rust_exec` has no `OPENCODE_TUI_MODEL` export. For product
+checks, run `cargo fmt --all -- --check`,
+`SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo check --workspace`, and the four crate tests
+listed in the QA Verification section of `FEAT-099`.
+
+**Known issues:** standards `development` may carry unrelated concurrent work;
+do not fold unrelated changes into FEAT-099. Standards propagation to other
+machines was intentionally skipped and can run later through the normal
+`standards-sync` flow. The archived FEAT-099 snapshot card in `boards/archive`
+shares the FEAT-099 id prefix from concurrent planning; it is historical and not
+this card.
+
+**Gates:** none for FEAT-099; release/deploy already completed (v0.1.20).
+
+**Do not:** change the fleet default model value, edit `main`, alter
+`FEAT-015`'s lane, or re-add the standards `OPENCODE_TUI_MODEL` export.
+
+**References:** `invariants/model-selection.md`, `docs/provider-setup.md`,
+ORT PRs #279/#280/#281/#284, standards `STD-235` (`c189960`),
+`boards/done/Align fleet-default model and per-session selection with the
+centralized config convention.md`.
