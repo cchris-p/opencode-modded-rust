@@ -114,3 +114,18 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
   daily-driver usage, `scripts/qa/ort-qa.sh all` on the shipped artifact,
   and explicit owner sign-off. Do not cascade ScopeMux or `DECISION-*` cards
   until that owner pass is recorded.
+
+## Work note — 2026-12-17 (owner live QA — no-attachment retrieval gap)
+
+- Owner live QA in session `ses_a4ff4326c6f54cff9becd69058e85b2f`
+  (`/home/matrillo/apps/c-cpp-projects`, `sail/Qwen/Qwen3.6-35B-A3B`,
+  `qwen-sail-experiment`) found ScopeMux does not run for a text-only prompt:
+  no `@file` turn produced no retrieval metadata and the model reported it
+  lacked the header/main-file context.
+- The earlier `@account.c` turn did log `retrieval_provider=scopemux` (20
+  candidates, all the already-attached `account.c`), but the answer was
+  grounded in the inlined `@file` plus a `read` tool call, so it did not show
+  ScopeMux adding context.
+- Filed `BUG-120` for the no-attachment retrieval gap. This card remains
+  owner-gated; live-usefulness pass needs either text-only retrieval or an
+  explicit owner decision that ScopeMux is file-seeded only.
