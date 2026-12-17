@@ -1,8 +1,8 @@
-# Where We Left Off - 2026-12-17 14:28 EST
+# Where We Left Off - 2026-12-17 15:06 EST
 
 ## Where We Left Off
 
-`development` is clean at `221a799` (reconciled 2026-12-17 work); `main` remains
+`development` is clean at `a321971` (includes BUG-122 PR #295); `main` remains
 `cd98299` (`v0.1.21`). Recent merged work includes `BUG-103`/`H-029`/`OPS-007`
 closeout (PR #291), `BUG-121` Continue last-exited fix (PR #292), `BUG-119` Sail
 flex-only Qwen background Responses (PR #290), ScopeMux Sail QA docs/harness
@@ -10,12 +10,13 @@ flex-only Qwen background Responses (PR #290), ScopeMux Sail QA docs/harness
 `FEAT-101` paged transcript loading (`61f8e7a`), and `FEAT-102` telemetry (`c79d37b`).
 `H-032`, `H-029`, and `H-031` are complete and archived.
 
-Lane counts on `development`: `todo=61`, `refinement=7`, `doing=0`, `qa=88`,
+Lane counts on `development`: `todo=60`, `refinement=7`, `doing=0`, `qa=89`,
 `hold=13`. `doing` is empty. This pass closed the approved merged-development QA
 batch: 8 cards promoted `qa -> done` with recorded evidence (`FEAT-101`,
 `BUG-113`, `BUG-115`, `BUG-117`, `DECISION-002`, `INFRA-013`, `INFRA-014`,
-`BUG-110`), refreshed `docs/decision-inventory.md` code references, and filed
-**BUG-122** for the post-update dialog/same-version offer.
+`BUG-110`), refreshed `docs/decision-inventory.md` code references, filed
+**BUG-122** for the post-update dialog/same-version offer, and merged its fix
+via PR #295 (`a321971`); BUG-122 is now in `qa`.
 
 ## Needs Human Intervention
 
@@ -58,9 +59,9 @@ batch: 8 cards promoted `qa -> done` with recorded evidence (`FEAT-101`,
   - **BUG-120** (todo) — ScopeMux retrieval skipped without an attached file;
     blocks a clean owner `SCOPE-020` usefulness pass unless owner scopes ScopeMux
     to file-seeded prompts.
-  - **BUG-122** (todo) — update dialog remains open after updating and can still
-    offer download/install for the same version; card includes code pointers and
-    reproduction (`boards/todo/BUG-122-update-dialog-persists-after-update.md`).
+  - **BUG-122** (P2, PR #295) — update dialog stale post-install state and
+    same-version stable offer fixed in `a321971`; card is in `qa` awaiting
+    merged-development QA (`boards/qa/BUG-122-update-dialog-persists-after-update.md`).
   - Quick wins `INFRA-013`, `INFRA-014`, `BUG-110`, `DECISION-002` are closed
     (`done`) in this pass.
 - Cross-repo gates:
@@ -79,15 +80,14 @@ batch: 8 cards promoted `qa -> done` with recorded evidence (`FEAT-101`,
    sign-off; then cascade ScopeMux cards and unblock `DECISION-*`. Paused for
    owner only.
 2. **Close remaining merged `development` QA cards** — `BUG-121`, `BUG-119`,
-   `FEAT-102` (with `STD-238` CaveHouse gate), `BUG-116`/`BUG-112` (owner
-   verification under `SCOPE-020`), and verify/promote **FEAT-091** once owner
-   confirms the `539f9e9` tok/s fix on a development build.
+   `BUG-122`, `FEAT-102` (with `STD-238` CaveHouse gate), `BUG-116`/`BUG-112`
+   (owner verification under `SCOPE-020`), and verify/promote **FEAT-091** once
+   owner confirms the `539f9e9` tok/s fix on a development build.
 3. **Resolve cross-repo standards gates** — `STD-238` and `j8rsxy`/`jasper`
    fleet-sync blockers; release/deploy `main` when owner wants stable updated.
 4. **BUG-114** (P2) — context overflow after reactive compaction on a long
    current-turn tool tail.
-5. **BUG-122** (P2) — stale update dialog and same-version download/install offer.
-6. **BUG-098** (P3) — stop non-Ollama runs printing an Ollama probe failure [quick win].
+5. **BUG-098** (P3) — stop non-Ollama runs printing an Ollama probe failure [quick win].
 
 ## Best Next Step
 

@@ -70,8 +70,8 @@ current install.
   installed info; stable publishing used a `v`-prefixed version while the
   running version had no prefix; `ort-install` no-op success was reported as a
   fresh install.
-- Fix reference: branch `bug/BUG-122-update-dialog-stale` (PR pending merge).
-- Verification: pending merged-development QA; see Dev Notes below.
+- Fix reference: PR #295 (merged `a321971`; branch `bug/BUG-122-update-dialog-stale`).
+- Verification: local unit/TUI tests passed (see Dev Notes); merged-development QA pending.
 
 ## Suggested fix / acceptance
 
@@ -135,3 +135,17 @@ the stale post-update dialog/same-version offer.
   - `TMPDIR=<realpath TMPDIR> SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-util` — **28 passed** (the default macOS symlinked `TMPDIR` triggers the pre-existing `installed_rev_requires_artifact_bin_layout` path-canonicalization failure; passes with canonical `TMPDIR`).
   - `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-tui` — **342 passed**.
   - `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo clippy -p opencode-util -p opencode-tui --all-targets` — clean for touched files; pre-existing warnings remain elsewhere.
+
+## Merge Closeout (2026-12-17)
+
+- PR #295 (`bug/BUG-122-update-dialog-stale`) merged into `development` at
+  merge commit `a321971`; CI checks (`check`, `clippy`, `fmt`, `test`, `native`)
+  all passed.
+- Local and remote `bug/BUG-122-update-dialog-stale` branch deleted; checkout
+  returned to synced `development`.
+- Card remains in `qa` awaiting a QA report or explicit owner completion.
+- QA on merged `development`: open `/update` after an install (and after a no-op
+  current install) and confirm the dialog clears the installable update and
+  `[Enter] Install`, shows the installed/restart or already-up-to-date status,
+  does not offer a stable same-version update, and renders versions without a
+  leading `v`.
