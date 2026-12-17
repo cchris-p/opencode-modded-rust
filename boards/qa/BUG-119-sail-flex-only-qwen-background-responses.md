@@ -190,6 +190,16 @@ Target: `bug/BUG-119-sail-flex-only-qwen`, built binary
   - Stopped the stale old-binary TUI/server for that session (port 3188,
     PIDs 3813349/3813403) so a relaunch uses the fixed artifact.
   - Owner confirmed: "fantastic, it is running now!!!".
+  - Owner test in `/home/matrillo/apps/c-cpp-projects/c-alpha-bank` attached
+    `@c-alpha-bank/src/account.c` and asked whether scopemux was working. The
+    agent replied that the file has 86 lines with three functions:
+    `createAccount()` (appends a new record with `"ab"` mode), `viewAccounts()`
+    (reads and prints all records), and `deposit()` (finds a record by account
+    number and overwrites it in-place using `fseek` + `fwrite`). It also noted
+    that after `fread` the position is at the end of the record, so seeking
+    back by `sizeof(Account)` works only if the file is truly fixed-offset
+    records, and ended with: "Scopemux is working. What do you want to do
+    next?".
   - Keep the host on `preview` (or use `OPENCODE_RUST_USE_CHECKOUT=1` with a
     rebuilt checkout) until a stable release includes BUG-119; if `ort` reverts
     to the old error, rerun `ort-install --channel preview`.
