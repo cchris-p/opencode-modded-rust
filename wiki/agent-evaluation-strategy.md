@@ -237,8 +237,9 @@ response text is ever present.
   best-effort (`ps` RSS only). The sampler interval is bounded
   (`OPENCODE_PERF_RUNTIME_INTERVAL_MS`, default 15s, min 100ms, max 1h) and
   uses `try_lock` so it stays off the turn hot path.
-- Paging/load counters (FEAT-102, additive; frozen now, populated by the
-  FEAT-101 paged transcript path): `paging_page_requests`,
+- Paging/load counters (FEAT-102 additive fields, now populated by the
+  FEAT-101 paged transcript path; `paging_loaded_pages`/`paging_cache_entries`
+  reflect the TUI's bounded single-page working set): `paging_page_requests`,
   `paging_bytes_fetched`, `paging_load_ms_sum`, `paging_load_ms_max`,
   `paging_load_errors`, `paging_load_cancelled`, `paging_loaded_pages`,
   `paging_cache_entries`, `paging_cache_bytes`, `paging_timeline_jumps`,

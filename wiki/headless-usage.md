@@ -139,13 +139,23 @@ directly:
 curl -s http://127.0.0.1:3000/session/status
 curl -s "http://127.0.0.1:3000/session?roots=true&limit=100"
 curl -s http://127.0.0.1:3000/session/ses_abc123/message
+curl -s "http://127.0.0.1:3000/session/ses_abc123/messages?limit=80"
+curl -s "http://127.0.0.1:3000/session/ses_abc123/messages?limit=80&before=<cursor>"
+curl -s "http://127.0.0.1:3000/session/ses_abc123/messages?limit=80&around=<message_id>"
+curl -s http://127.0.0.1:3000/session/ses_abc123/timeline
 curl -s -X POST http://127.0.0.1:3000/session/ses_abc123/prompt \
   -H 'content-type: application/json' -d '{"message":"continue please"}'
 ```
 
+For long sessions prefer `GET /session/{id}/messages` (bounded page; `limit`
+defaults to 80/clamped to 500, optional `before`/`after` cursors, or `around`
+for a timeline jump). `GET /session/{id}/message` remains the legacy full-list
+contract. `/session/{id}/timeline` returns lightweight user-prompt entries for
+timeline navigation.
+
 `/session/{id}/prompt` returns `{status:"started"|"queued", message_id, model,
 position?, depth?}`. Poll `/session/status` until the session's `idle` is `true`,
-then read `/session/{id}/message`. Live updates are on the SSE stream at
+then read `/session/{id}/message` (or a page via `/messages`). Live updates are on the SSE stream at
 `GET /event` (the same events the TUI consumes). Abort with
 `POST /session/{id}/abort` or `POST /session/{id}/prompt/abort`.
 

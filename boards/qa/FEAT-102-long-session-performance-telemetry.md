@@ -241,3 +241,23 @@ attribution:
 - Capture the pre-FEAT-101 baseline on the current `development` build using
   these durable fields, then implement FEAT-101 paging/bounded memory and capture
   after evidence with the same schema.
+
+### FEAT-101 baseline sample — 2026-12-16
+
+- Captured real `runtime` records on a 2,000-message synthetic long-session
+  fixture before/after FEAT-101 using `FEAT-102` fields (`server_rss_mb`,
+  `loaded_message_count`, `loaded_history_bytes`, `plugin_child_*`); evidence is
+  recorded on `FEAT-101`/`BUG-103`.
+- Live interactive TUI telemetry sample remains pending because the full TUI
+  terminal flow has not yet been exercised in this pass. Paging counters are now
+  wired from the TUI paged path; a real TUI run should verify
+  `paging_page_requests/bytes/load/timeline_jumps` and `tui_draw_max_ms` in
+  `samples.jsonl` before closing the real-long-session acceptance item.
+
+### Live TUI partial sample — 2026-12-16
+
+- Live TUI attached to the 2,000-message synthetic session recorded `runtime`
+  samples (`loaded_message_count=0`, `loaded_history_bytes=0`, `server_rss_mb` ~109)
+  and TUI trace `SYNC messages=80 bytes=366749` on initial page + page loads on
+  scroll/timeline jump. No completed turn was run, so a `tui` sample with
+  populated `paging_*` counters still needs to be captured for final closure.

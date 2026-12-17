@@ -643,8 +643,106 @@ fn deserialize_message_data(
     }
 }
 
+/// Stable keyset cursor for a paged transcript read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageCursor {
+    pub created_at: i64,
+    pub id: String,
+}
+
+impl MessageCursor {
+    pub fn encode(&self) -> String {
+        format!("{}:{}", self.created_at, self.id)
+    }
+
+    pub fn decode(raw: &str) -> Option<Self> {
+        let (created_at, id) = raw.trim().split_once(':')?;
+        if id.is_empty() {
+            return None;
+        }
+        Some(Self {
+            created_at: created_at.parse().ok()?,
+            id: id.to_string(),
+        })
+    }
+}
+
+/// One bounded transcript page plus cursors for the adjacent pages.
+#[derive(Debug, Clone)]
+pub struct MessagePage {
+    pub messages: Vec<SessionMessage>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub has_older: bool,
+    pub has_newer: bool,
+    pub total_count: u64,
+}
+
+/// Lightweight user-prompt timeline row (no full message/response body).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PromptIndexEntry {
+    pub id: String,
+    pub created_at: i64,
+    pub preview: String,
+}
+
 pub struct MessageRepository {
     pool: SqlitePool,
+}
+
+#[derive(FromRow)]
+struct StoredMessageRow {
+    id: String,
+    session_id: String,
+    role: String,
+    created_at: i64,
+    data: Option<String>,
+}
+
+fn stored_row_to_message(row: StoredMessageRow) -> Option<SessionMessage> {
+    let role = match row.role.as_str() {
+        "user" => MessageRole::User,
+        "assistant" => MessageRole::Assistant,
+        "system" => MessageRole::System,
+        "tool" => MessageRole::Tool,
+        _ => return None,
+    };
+    let (parts, metadata) = deserialize_message_data(row.data);
+    let created_at = DateTime::from_timestamp_millis(row.created_at).unwrap_or_else(Utc::now);
+    Some(SessionMessage {
+        id: row.id,
+        session_id: row.session_id,
+        role,
+        parts,
+        created_at,
+        metadata,
+    })
+}
+
+fn cursor_for(message: &SessionMessage) -> String {
+    MessageCursor {
+        created_at: message.created_at.timestamp_millis(),
+        id: message.id.clone(),
+    }
+    .encode()
+}
+
+fn prompt_preview(raw: Option<String>) -> String {
+    let (parts, _) = deserialize_message_data(raw);
+    let text = parts
+        .iter()
+        .filter_map(|part| match &part.part_type {
+            opencode_types::PartType::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    let count = text.chars().count();
+    let mut preview: String = text.chars().take(160).collect();
+    if count > 160 {
+        preview.push('…');
+    }
+    preview.replace('\n', " ")
 }
 
 impl MessageRepository {
@@ -717,52 +815,254 @@ impl MessageRepository {
         &self,
         session_id: &str,
     ) -> Result<Vec<SessionMessage>, DatabaseError> {
-        #[derive(FromRow)]
-        struct MessageRow {
-            id: String,
-            session_id: String,
-            role: String,
-            created_at: i64,
-            data: Option<String>,
-        }
-
-        let rows = sqlx::query_as::<_, MessageRow>(
-            r#"SELECT id, session_id, role, created_at, data 
-               FROM messages WHERE session_id = ? ORDER BY created_at ASC"#,
+        let rows = sqlx::query_as::<_, StoredMessageRow>(
+            r#"SELECT id, session_id, role, created_at, data
+               FROM messages WHERE session_id = ? ORDER BY created_at ASC, id ASC"#,
         )
         .bind(session_id)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+        Ok(rows.into_iter().filter_map(stored_row_to_message).collect())
+    }
 
-        let messages: Vec<SessionMessage> = rows
+    async fn session_message_count(&self, session_id: &str) -> Result<u64, DatabaseError> {
+        let total: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM messages WHERE session_id = ?")
+            .bind(session_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+        Ok(total.0.max(0) as u64)
+    }
+
+    /// Read one bounded page of a session's transcript.
+    ///
+    /// Cursor semantics:
+    /// * no cursor: newest `limit` messages (oldest→newest within the page);
+    /// * `before`: messages immediately older than the cursor;
+    /// * `after`: messages immediately newer than the cursor.
+    ///
+    /// Ordering is stable `(created_at, id)`. The page returns only the requested
+    /// rows plus cursors/counts; it never loads the rest of the transcript.
+    pub async fn list_page_for_session(
+        &self,
+        session_id: &str,
+        limit: usize,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<MessagePage, DatabaseError> {
+        let limit = limit.clamp(1, 500);
+        let total_count = self.session_message_count(session_id).await?;
+
+        let (messages, has_older, has_newer) = if let Some(raw) = before {
+            let cursor = MessageCursor::decode(raw).ok_or_else(|| {
+                DatabaseError::QueryError(format!("invalid message cursor: {raw}"))
+            })?;
+            let rows = sqlx::query_as::<_, StoredMessageRow>(
+                r#"SELECT id, session_id, role, created_at, data
+                   FROM messages
+                   WHERE session_id = ?
+                     AND (created_at < ? OR (created_at = ? AND id < ?))
+                   ORDER BY created_at DESC, id DESC
+                   LIMIT ?"#,
+            )
+            .bind(session_id)
+            .bind(cursor.created_at)
+            .bind(cursor.created_at)
+            .bind(&cursor.id)
+            .bind((limit + 1) as i64)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+            let mut parsed: Vec<SessionMessage> =
+                rows.into_iter().filter_map(stored_row_to_message).collect();
+            let has_older = parsed.len() > limit;
+            parsed.truncate(limit);
+            parsed.reverse();
+            let has_newer = !parsed.is_empty();
+            (parsed, has_older, has_newer)
+        } else if let Some(raw) = after {
+            let cursor = MessageCursor::decode(raw).ok_or_else(|| {
+                DatabaseError::QueryError(format!("invalid message cursor: {raw}"))
+            })?;
+            let rows = sqlx::query_as::<_, StoredMessageRow>(
+                r#"SELECT id, session_id, role, created_at, data
+                   FROM messages
+                   WHERE session_id = ?
+                     AND (created_at > ? OR (created_at = ? AND id > ?))
+                   ORDER BY created_at ASC, id ASC
+                   LIMIT ?"#,
+            )
+            .bind(session_id)
+            .bind(cursor.created_at)
+            .bind(cursor.created_at)
+            .bind(&cursor.id)
+            .bind((limit + 1) as i64)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+            let mut parsed: Vec<SessionMessage> =
+                rows.into_iter().filter_map(stored_row_to_message).collect();
+            let has_newer = parsed.len() > limit;
+            parsed.truncate(limit);
+            let has_older = !parsed.is_empty();
+            (parsed, has_older, has_newer)
+        } else {
+            let rows = sqlx::query_as::<_, StoredMessageRow>(
+                r#"SELECT id, session_id, role, created_at, data
+                   FROM messages
+                   WHERE session_id = ?
+                   ORDER BY created_at DESC, id DESC
+                   LIMIT ?"#,
+            )
+            .bind(session_id)
+            .bind((limit + 1) as i64)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+            let mut parsed: Vec<SessionMessage> =
+                rows.into_iter().filter_map(stored_row_to_message).collect();
+            let has_older = parsed.len() > limit;
+            parsed.truncate(limit);
+            parsed.reverse();
+            (parsed, has_older, false)
+        };
+
+        if messages.is_empty() {
+            return Ok(MessagePage {
+                messages,
+                before: None,
+                after: None,
+                has_older: false,
+                has_newer: false,
+                total_count,
+            });
+        }
+        let before_cursor = messages.first().map(cursor_for);
+        let after_cursor = messages.last().map(cursor_for);
+        Ok(MessagePage {
+            messages,
+            before: before_cursor,
+            after: after_cursor,
+            has_older,
+            has_newer,
+            total_count,
+        })
+    }
+
+    /// Read a bounded page containing `message_id` (used by timeline jumps).
+    pub async fn list_page_around_message(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        limit: usize,
+    ) -> Result<Option<MessagePage>, DatabaseError> {
+        let limit = limit.clamp(1, 500);
+        let anchor = sqlx::query_as::<_, StoredMessageRow>(
+            r#"SELECT id, session_id, role, created_at, data
+               FROM messages WHERE session_id = ? AND id = ?"#,
+        )
+        .bind(session_id)
+        .bind(message_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DatabaseError::QueryError(e.to_string()))?
+        .and_then(stored_row_to_message);
+        let Some(anchor) = anchor else {
+            return Ok(None);
+        };
+        let anchor_id = anchor.id.clone();
+        let anchor_created = anchor.created_at.timestamp_millis();
+
+        let target_before = limit / 2;
+        let older_rows = sqlx::query_as::<_, StoredMessageRow>(
+            r#"SELECT id, session_id, role, created_at, data
+               FROM messages
+               WHERE session_id = ?
+                 AND (created_at < ? OR (created_at = ? AND id < ?))
+               ORDER BY created_at DESC, id DESC
+               LIMIT ?"#,
+        )
+        .bind(session_id)
+        .bind(anchor_created)
+        .bind(anchor_created)
+        .bind(&anchor_id)
+        .bind((target_before + 1) as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+        let has_older = older_rows.len() > target_before;
+        let mut messages: Vec<SessionMessage> = older_rows
             .into_iter()
-            .filter_map(|row| {
-                let msg_role = match row.role.as_str() {
-                    "user" => MessageRole::User,
-                    "assistant" => MessageRole::Assistant,
-                    "system" => MessageRole::System,
-                    "tool" => MessageRole::Tool,
-                    _ => return None,
-                };
-
-                let (parts, metadata) = deserialize_message_data(row.data);
-
-                let created =
-                    DateTime::from_timestamp_millis(row.created_at).unwrap_or_else(Utc::now);
-
-                Some(SessionMessage {
-                    id: row.id,
-                    session_id: row.session_id,
-                    role: msg_role,
-                    parts,
-                    created_at: created,
-                    metadata,
-                })
-            })
+            .take(target_before)
+            .filter_map(stored_row_to_message)
             .collect();
+        messages.reverse();
+        messages.push(anchor);
 
-        Ok(messages)
+        let remaining = limit.saturating_sub(messages.len());
+        let newer_rows = if remaining > 0 {
+            sqlx::query_as::<_, StoredMessageRow>(
+                r#"SELECT id, session_id, role, created_at, data
+                   FROM messages
+                   WHERE session_id = ?
+                     AND (created_at > ? OR (created_at = ? AND id > ?))
+                   ORDER BY created_at ASC, id ASC
+                   LIMIT ?"#,
+            )
+            .bind(session_id)
+            .bind(anchor_created)
+            .bind(anchor_created)
+            .bind(&anchor_id)
+            .bind((remaining + 1) as i64)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| DatabaseError::QueryError(e.to_string()))?
+        } else {
+            Vec::new()
+        };
+        let has_newer = newer_rows.len() > remaining;
+        messages.extend(
+            newer_rows
+                .into_iter()
+                .take(remaining)
+                .filter_map(stored_row_to_message),
+        );
+
+        let total_count = self.session_message_count(session_id).await?;
+        Ok(Some(MessagePage {
+            before: messages.first().map(cursor_for),
+            after: messages.last().map(cursor_for),
+            messages,
+            has_older,
+            has_newer,
+            total_count,
+        }))
+    }
+
+    /// Lightweight index of every user prompt in a session, for timeline jumps.
+    pub async fn list_user_prompt_index(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<PromptIndexEntry>, DatabaseError> {
+        let rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
+            r#"SELECT id, created_at, data
+               FROM messages
+               WHERE session_id = ? AND role = 'user'
+               ORDER BY created_at ASC, id ASC"#,
+        )
+        .bind(session_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, created_at, data)| PromptIndexEntry {
+                id,
+                created_at,
+                preview: prompt_preview(data),
+            })
+            .collect())
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<SessionMessage>, DatabaseError> {
@@ -1767,5 +2067,102 @@ mod tests {
         assert!(loaded.metadata.is_empty());
         assert_eq!(loaded.parts.len(), 1);
         assert_eq!(loaded.get_text(), "legacy");
+    }
+
+    #[tokio::test]
+    async fn message_pages_cursor_through_history_and_around_anchor() {
+        let db = Database::in_memory()
+            .await
+            .expect("in-memory db should initialize");
+        let pool = db.pool().clone();
+        let session_repo = SessionRepository::new(pool.clone());
+        session_repo
+            .create(&session("ses_page"))
+            .await
+            .expect("create session");
+        let repo = MessageRepository::new(pool);
+        let mut created = Vec::new();
+        for index in 0..25 {
+            let mut msg = message(
+                "ses_page",
+                &format!("msg_{index:02}"),
+                &format!("text {index}"),
+            );
+            msg.created_at =
+                DateTime::from_timestamp_millis(1_700_000_000_000 + index).expect("timestamp");
+            repo.create(&msg).await.expect("create message");
+            created.push(msg);
+        }
+
+        let latest = repo
+            .list_page_for_session("ses_page", 10, None, None)
+            .await
+            .expect("latest page");
+        assert_eq!(latest.total_count, 25);
+        assert_eq!(latest.messages.len(), 10);
+        assert_eq!(
+            latest.messages.first().map(|m| m.id.as_str()),
+            Some("msg_15")
+        );
+        assert_eq!(
+            latest.messages.last().map(|m| m.id.as_str()),
+            Some("msg_24")
+        );
+        assert!(latest.has_older);
+        assert!(!latest.has_newer);
+
+        let older = repo
+            .list_page_for_session("ses_page", 10, latest.before.as_deref(), None)
+            .await
+            .expect("older page");
+        assert_eq!(older.messages.len(), 10);
+        assert_eq!(
+            older.messages.first().map(|m| m.id.as_str()),
+            Some("msg_05")
+        );
+        assert_eq!(older.messages.last().map(|m| m.id.as_str()), Some("msg_14"));
+        assert!(older.has_older);
+        assert!(older.has_newer);
+
+        let older_tail = repo
+            .list_page_for_session("ses_page", 10, older.before.as_deref(), None)
+            .await
+            .expect("oldest page");
+        assert_eq!(older_tail.messages.len(), 5);
+        assert_eq!(
+            older_tail.messages.first().map(|m| m.id.as_str()),
+            Some("msg_00")
+        );
+        assert!(!older_tail.has_older);
+        assert!(older_tail.has_newer);
+
+        let newer = repo
+            .list_page_for_session("ses_page", 4, None, older_tail.after.as_deref())
+            .await
+            .expect("newer page");
+        assert_eq!(
+            newer.messages.first().map(|m| m.id.as_str()),
+            Some("msg_05")
+        );
+        assert_eq!(newer.messages.last().map(|m| m.id.as_str()), Some("msg_08"));
+        assert!(newer.has_older);
+        assert!(newer.has_newer);
+
+        let around = repo
+            .list_page_around_message("ses_page", "msg_12", 6)
+            .await
+            .expect("around query")
+            .expect("anchor exists");
+        assert!(around.messages.iter().any(|m| m.id == "msg_12"));
+        assert!(around.messages.len() <= 6);
+        assert!(around.has_older);
+        assert!(around.has_newer);
+
+        let timeline = repo
+            .list_user_prompt_index("ses_page")
+            .await
+            .expect("timeline");
+        assert_eq!(timeline.len(), 25);
+        assert!(timeline[0].preview.starts_with("text 0"));
     }
 }

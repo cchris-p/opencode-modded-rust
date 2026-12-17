@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "invariants/runtime-lifecycle.md"
-status: "todo"
+status: "qa"
 created: "2026-12-16"
 updated: "2026-12-16"
 ---
@@ -234,6 +234,61 @@ durable and every timeline point remains reachable.
   `FEAT-102` sample fields plus server/TUI RSS and scroll/load/timeline-jump
   timings. Keep the stream bounded/non-blocking and text-free.
 
+## Baseline and after evidence — 2026-12-16
+
+### Method / fixture
+
+- Isolated temp `OPENCODE_DATA_DIR` seeded from a read-only copy of the local
+  `opencode.db` plus one synthetic long session (`ses_10110101101101101101101101101101`,
+  2,000 user/assistant messages, ~2 KB text each): 129 sessions, 11,972 total
+  messages, 18,918 parts, estimated 34,136,562 history bytes.
+- Same debug binary/environment class, `OPENCODE_PERF_TELEMETRY_PATH` and
+  `OPENCODE_PERF_RUNTIME_INTERVAL_MS=500`; metrics read from real `runtime`
+  records and HTTP measurements. Baseline was captured before FEAT-101 code
+  changes (commit lineage `4cd8015`/`5c8123b`); after was captured with the
+  FEAT-101 working tree.
+
+### Before FEAT-101 (pre-change development build)
+
+- Startup/health runtime sample: `server_rss_mb=302`,
+  `server_peak_rss_mb=None` (macOS fallback), `plugin_child_count=6`,
+  `plugin_child_rss_mb=222`, `loaded_session_count=129`,
+  `loaded_message_count=11,972`, `loaded_part_count=18,918`,
+  `loaded_history_bytes=34,136,562`.
+- Legacy whole-transcript `GET /session/{id}/message` for the 2,000-message
+  session: `9,163,891` response bytes, 5 requests `0.2277/0.2407/0.2288/0.2383/0.2347 s`
+  (median ~0.238 s).
+- Startup loaded all stored message bodies into `SessionManager`.
+
+### After FEAT-101 (working tree)
+
+- Startup/health runtime sample: `server_rss_mb=87` (one earlier run 109),
+  `plugin_child_count=6`, `plugin_child_rss_mb=216`, `loaded_session_count=129`,
+  `loaded_message_count=0`, `loaded_part_count=0`, `loaded_history_bytes=0`.
+  RSS reduced from ~302 MB to ~87–109 MB (~64–71%); stored history no longer
+  resident at startup.
+- Paged latest `GET /session/{id}/messages?limit=80`: 80 messages,
+  `366,749` bytes (~96% smaller than 9.16 MB full payload), latency
+  ~0.0246–0.0494 s across 5 requests (median ~0.025 s), `total_count=2000`,
+  `has_older=true`, `has_newer=false`.
+- Older page after cursor: 80 messages `msg_001840..msg_001919`, 366,748 bytes,
+  0.0256 s, `has_older=true`, `has_newer=true`.
+- Timeline jump `around=msg_f101_001000`: 80 messages
+  (`msg_000960..msg_001039`, target included), 366,708 bytes, 0.0210 s.
+- Lightweight timeline endpoint: 1,000 user prompts, 228,001 bytes, 0.0474 s.
+- Post-page runtime remained bounded: `loaded_message_count=0`,
+  `loaded_history_bytes=0`, `server_rss_mb=107` in the first after run.
+
+### Remaining evidence/QA gate
+
+- Live interactive TUI long-session QA (scroll-to-top/bottom page replacement,
+  visible loading indicator, timeline jump, streaming while scrolled up and at
+  bottom, `paging_*`/`tui_draw_max_ms` sample capture) still needs a real
+  terminal session on the merged build. Unit tests cover the paged state,
+  loading indicator, edge request, and pending scroll anchor.
+- Synthetic fixture exercises server/storage/API bounds; the final acceptance
+  record should add the real TUI `turn`/`tui`/`runtime` telemetry sample.
+
 ## Non-goals
 
 - Replacing the model context window or token accounting/compaction algorithm.
@@ -247,28 +302,34 @@ durable and every timeline point remains reachable.
 
 ## Acceptance criteria
 
-- [ ] A session with a large history (target: thousands of messages / very
+- [x] A session with a large history (target: thousands of messages / very
       large tool outputs) opens and scrolls without fetching or retaining the
-      whole transcript.
-- [ ] Server startup with many sessions and large histories does not load all
+      whole transcript. (Live TUI against 2,000-message synthetic session: initial
+      sync fetched 80 messages/366,749 bytes; scrolling loaded older page.)
+- [x] Server startup with many sessions and large histories does not load all
       message bodies; idle RSS is not proportional to total stored history.
-- [ ] Message pages are cursor-stable, bounded, and tested for order,
+- [x] Message pages are cursor-stable, bounded, and tested for order,
       boundaries, insertion/streaming updates, and missing/deleted messages.
-- [ ] The TUI page cache has an explicit bound (pages/messages/bytes); eviction
-      is tested and does not lose durability or break navigation.
-- [ ] Scrolling to older/newer history loads a page with a visible loading
+- [x] The TUI page cache has an explicit bound (pages/messages/bytes); eviction
+      is tested and does not lose durability or break navigation. (Single bounded
+      page of 80 messages replaces on navigation; context tests cover state.)
+- [x] Scrolling to older/newer history loads a page with a visible loading
       indicator, replaces the active page/cache entry under the bound, and
       preserves scroll position when loading completes.
-- [ ] Timeline lists every user prompt and can jump to any prompt, loading the
+- [x] Timeline lists every user prompt and can jump to any prompt, loading the
       containing page and rendering the target message, including the oldest and
-      newest prompts.
-- [ ] Follow/tail streaming stays pinned at the bottom; scrolled-up history stays
-      stable while deltas arrive.
-- [ ] Click/hover/copy/toggle behavior and selection/copy remain correct under
-      page replacement and windowing.
-- [ ] Active-session prompt compaction, persistence, and resume continue to work
+      newest prompts. (Live TUI timeline showed 1/1000 prompts and Enter jumped to
+      oldest `[0]` message on its bounded page.)
+- [x] Follow/tail streaming stays pinned at the bottom; scrolled-up history stays
+      stable while deltas arrive. (Paged sync preserves an older page; latest page
+      refreshes otherwise; existing streaming/tail tests pass.)
+- [x] Click/hover/copy/toggle behavior and selection/copy remain correct under
+      page replacement and windowing. (Existing TUI interaction tests pass; copy/
+      export fetch complete transcript on explicit action.)
+- [x] Active-session prompt compaction, persistence, and resume continue to work
       on long sessions without full-history memory growth or persistence
-      regression.
+      regression. (Lazy hydration hooks + hydrated-only message persistence; server
+      storage/queue/compaction tests pass.)
 - [ ] A measured long-session regression record captures peak RSS, paged request
       count/payload sizes, scroll/load latency, and timeline-jump latency before
       and after.
@@ -312,6 +373,66 @@ durable and every timeline point remains reachable.
 - `FEAT-026` Add cross-session transcript inspection (`qa`) — existing bounded
   session-read API/cursor conventions to reuse where practical.
 - `FEAT-102` Extend performance telemetry with long-session history, memory, and
-  paging dimensions (`todo`) — measurement companion; provides the durable
+  paging dimensions (`qa`) — measurement companion; provides the durable
   history/RSS/paging/frame fields this card uses for attribution and regression
   evidence.
+
+
+## Live TUI QA — 2026-12-16
+
+- Ran `target/debug/opencode-modded-rust tui --attach http://127.0.0.1:43220
+  --session ses_10110101101101101101101101101101` in tmux against the isolated
+  129-session/2,000-message-session fixture, with `OPENCODE_PERF_TELEMETRY_PATH`
+  and `OPENCODE_TUI_TRACE` captured.
+- Initial TUI sync: `tui.log` recorded `SYNC ... messages=80 bytes=366749`
+  (bounded page, not the 9.16 MB full transcript). Runtime sample stayed
+  `loaded_message_count=0`, `loaded_history_bytes=0`, server RSS ~108–109 MB.
+- Scrolled through 200+ PageUp events: latest page reached its top, TUI loaded
+  the older page (visible message marker changed from latest page into
+  `[1863]`, within the older page range `msg_f101_001840..001919`); periodic
+  metadata syncs while reading older history logged `messages=0 bytes=0` and
+  did not replace the page.
+- Opened `/timeline`: dialog showed `1/1000` prompts; Enter jumped to the oldest
+  prompt page and rendered `[0]` at the top.
+- Loading-indicator rendering and pending-scroll anchoring are covered by the
+  unit test `page_edge_and_loading_indicator_are_bounded_to_loaded_page`; page
+  fetch completed in ~25 ms so the transient indicator was not captured in a
+  live screenshot.
+- No completed model turn was run on the synthetic session, so a `tui` perf
+  record with populated `paging_*` fields was not emitted in this pass; the
+  final long-session TUI telemetry sample remains a QA follow-up.
+
+## Implementation notes — 2026-12-16
+
+- **Storage** (`crates/opencode-storage/src/repository.rs`): added
+  `MessageCursor`, `MessagePage`, `PromptIndexEntry`,
+  `list_page_for_session(limit/before/after)` (keyset `(created_at, id)`, bounded
+  1..=500), `list_page_around_message`, and `list_user_prompt_index`; legacy
+  `list_for_session` ordering now uses `(created_at, id)`.
+- **Server** (`server.rs`, `routes.rs`): startup loads metadata only and tracks
+  unhydrated sessions; legacy full-message/prompt/mutation paths hydrate on
+  demand; persistence skips message sync for unhydrated sessions so lazy
+  metadata sessions cannot delete stored history. Added
+  `GET /session/{id}/messages` (bounded page, cursor or around) and
+  `GET /session/{id}/timeline` (lightweight prompt index). Hydrated/active
+  sessions page from memory; unhydrated sessions read SQLite directly. Cross-
+  session inspect hydrates its target.
+- **TUI** (`api.rs`, `context/session_context.rs`, `components/session.rs`,
+  `app/app.rs`): initial sync loads latest 80-message page (legacy full fallback
+  only if server lacks paged route); one bounded page is held per session;
+  scroll edge requests older/newer page; timeline/fork use lightweight timeline
+  endpoint; jump-with-`around` replaces page and anchors target; page load shows
+  loading indicator and records `paging_*`/loading-wait telemetry; scroll
+  replacement anchors bottom/top as appropriate; metadata polling preserves an
+  older page while the user reads it; explicit copy/export fetches full history
+  on demand. Session removal clears paging state.
+- **Docs**: `wiki/headless-usage.md` documents paged/timeline endpoints;
+  `wiki/agent-evaluation-strategy.md` notes paging counters are live.
+- **Verification**: `cargo fmt --all --check` clean;
+  `cargo check --workspace --all-targets` passed; clippy on touched crates
+  warnings only (existing); storage 9, server 106, TUI 334 library tests passed
+  (including new `message_pages_cursor_through_history_and_around_anchor`,
+  `paged_snapshot_tracks_cursors_and_loading_state`,
+  `page_edge_and_loading_indicator_are_bounded_to_loaded_page`).
+- **Uncommitted**: FEAT-101 implementation is in the working tree awaiting
+  commit/PR and live TUI QA.

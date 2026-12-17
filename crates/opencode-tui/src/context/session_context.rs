@@ -94,10 +94,32 @@ pub enum MessagePart {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranscriptLoadKind {
+    Older,
+    Newer,
+    Jump,
+}
+
+/// Paging state for the bounded transcript window of one session (FEAT-101).
+#[derive(Clone, Debug, Default)]
+pub struct TranscriptWindowState {
+    /// Cursor of the oldest loaded message (used to request the previous page).
+    pub before: Option<String>,
+    /// Cursor of the newest loaded message (used to request the next page).
+    pub after: Option<String>,
+    pub has_older: bool,
+    pub has_newer: bool,
+    pub total_count: Option<u64>,
+    pub loading: Option<TranscriptLoadKind>,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SessionContext {
     pub sessions: HashMap<String, Session>,
     pub messages: HashMap<String, Vec<Message>>,
+    pub transcript_windows: HashMap<String, TranscriptWindowState>,
     pub current_session_id: Option<String>,
     pub session_status: HashMap<String, SessionStatus>,
     pub session_diff: HashMap<String, Vec<DiffEntry>>,
@@ -186,7 +208,11 @@ impl SessionContext {
             return opencode_util::perf::HistoryStats::default();
         };
         let mut stats = opencode_util::perf::HistoryStats {
-            message_count: messages.len() as u64,
+            message_count: self
+                .transcript_windows
+                .get(session_id)
+                .and_then(|window| window.total_count)
+                .unwrap_or(messages.len() as u64),
             ..Default::default()
         };
         for message in messages {
@@ -237,12 +263,11 @@ impl SessionContext {
         self.current_session_id = Some(id);
     }
 
-    pub fn set_messages(&mut self, session_id: &str, messages: Vec<Message>) {
+    fn reconcile_message_snapshot(prior: &[Message], messages: Vec<Message>) -> Vec<Message> {
         // Carry the queued -> acknowledged transition across snapshots. A message
         // observed `queued` earlier and now no longer queued has just been
         // consumed by a run, so mark it acknowledged (and keep that state sticky
         // for the life of the in-memory session).
-        let prior: Vec<Message> = self.messages.get(session_id).cloned().unwrap_or_default();
         let prior_by_id: HashMap<String, (bool, bool)> = prior
             .iter()
             .map(|m| (m.id.clone(), (m.queued, m.acknowledged)))
@@ -260,7 +285,7 @@ impl SessionContext {
             })
             .map(|m| (m.content.clone(), m.acknowledged))
             .collect();
-        let messages = messages
+        messages
             .into_iter()
             .map(|mut message| {
                 if let Some((was_queued, was_acknowledged)) = prior_by_id.get(&message.id) {
@@ -280,8 +305,72 @@ impl SessionContext {
                 }
                 message
             })
-            .collect();
+            .collect()
+    }
+
+    pub fn set_messages(&mut self, session_id: &str, messages: Vec<Message>) {
+        let prior: Vec<Message> = self.messages.get(session_id).cloned().unwrap_or_default();
+        let messages = Self::reconcile_message_snapshot(&prior, messages);
         self.messages.insert(session_id.to_string(), messages);
+    }
+
+    /// Replace the bounded loaded page and its paging state (FEAT-101). Queued
+    /// acknowledgement state is carried across page loads just like full syncs.
+    pub fn set_paged_messages(
+        &mut self,
+        session_id: &str,
+        messages: Vec<Message>,
+        before: Option<String>,
+        after: Option<String>,
+        has_older: bool,
+        has_newer: bool,
+        total_count: Option<u64>,
+    ) {
+        let prior: Vec<Message> = self.messages.get(session_id).cloned().unwrap_or_default();
+        let messages = Self::reconcile_message_snapshot(&prior, messages);
+        self.messages.insert(session_id.to_string(), messages);
+        self.transcript_windows.insert(
+            session_id.to_string(),
+            TranscriptWindowState {
+                before,
+                after,
+                has_older,
+                has_newer,
+                total_count,
+                loading: None,
+                error: None,
+            },
+        );
+    }
+
+    pub fn transcript_window(&self, session_id: &str) -> Option<&TranscriptWindowState> {
+        self.transcript_windows.get(session_id)
+    }
+
+    pub fn begin_transcript_load(&mut self, session_id: &str, kind: TranscriptLoadKind) -> bool {
+        let state = self
+            .transcript_windows
+            .entry(session_id.to_string())
+            .or_default();
+        if state.loading.is_some() {
+            return false;
+        }
+        state.loading = Some(kind);
+        state.error = None;
+        true
+    }
+
+    pub fn fail_transcript_load(&mut self, session_id: &str, error: String) {
+        let state = self
+            .transcript_windows
+            .entry(session_id.to_string())
+            .or_default();
+        state.loading = None;
+        state.error = Some(error);
+    }
+
+    pub fn clear_transcript_window(&mut self, session_id: &str) {
+        self.transcript_windows.remove(session_id);
     }
 
     pub fn add_message(&mut self, session_id: &str, message: Message) {
@@ -544,5 +633,54 @@ mod tests {
             MessagePart::Reasoning { text } => assert_eq!(text, "already thought"),
             other => panic!("unexpected part: {other:?}"),
         }
+    }
+
+    #[test]
+    fn paged_snapshot_tracks_cursors_and_loading_state() {
+        let mut ctx = SessionContext::new();
+        ctx.set_paged_messages(
+            "s",
+            vec![message("u3", MessageRole::User, "page two", false)],
+            Some("100:u3".to_string()),
+            Some("100:u3".to_string()),
+            true,
+            false,
+            Some(42),
+        );
+        let window = ctx.transcript_window("s").expect("window state");
+        assert_eq!(window.before.as_deref(), Some("100:u3"));
+        assert!(window.has_older);
+        assert!(!window.has_newer);
+        assert_eq!(window.total_count, Some(42));
+        assert_eq!(ctx.history_stats("s").message_count, 42);
+
+        assert!(ctx.begin_transcript_load("s", TranscriptLoadKind::Older));
+        assert!(
+            !ctx.begin_transcript_load("s", TranscriptLoadKind::Newer),
+            "a second load is ignored while one is in flight"
+        );
+        assert_eq!(
+            ctx.transcript_window("s").and_then(|w| w.loading),
+            Some(TranscriptLoadKind::Older)
+        );
+        ctx.fail_transcript_load("s", "boom".to_string());
+        let window = ctx.transcript_window("s").expect("window state");
+        assert!(window.loading.is_none());
+        assert_eq!(window.error.as_deref(), Some("boom"));
+
+        ctx.set_paged_messages(
+            "s",
+            vec![message("u4", MessageRole::User, "page one", false)],
+            None,
+            Some("200:u4".to_string()),
+            false,
+            true,
+            Some(42),
+        );
+        let window = ctx.transcript_window("s").expect("updated window");
+        assert!(!window.has_older);
+        assert!(window.has_newer);
+        assert!(window.error.is_none());
+        assert_eq!(ctx.messages["s"].len(), 1);
     }
 }

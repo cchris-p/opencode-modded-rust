@@ -239,3 +239,15 @@ Card left in `qa`.
   schema/capture extension is tracked as `FEAT-102`
   (`Extend performance telemetry with long-session history, memory, and paging
   dimensions`), which `FEAT-101` consumes for baseline/attribution.
+
+### FEAT-101 baseline/after memory evidence — 2026-12-16
+
+- Same isolated DB fixture (129 sessions, 11,972 messages, 34.1 MB estimated
+  history; plus one synthetic 2,000-message session) on current development:
+  - before FEAT-101: server startup `server_rss_mb=302`,
+    `loaded_message_count=11,972`, `loaded_history_bytes=34,136,562`;
+  - after FEAT-101 lazy startup/paging: `server_rss_mb=87` (earlier run 109),
+    `loaded_message_count=0`, `loaded_history_bytes=0`, with paged reads only
+    touching one 80-message/366 KB page at a time.
+- This removes the idle/startup history working-set growth; the hard per-session
+  cap and host-OOM containment remain on `BUG-103` (standards `OPS-007` wiring).

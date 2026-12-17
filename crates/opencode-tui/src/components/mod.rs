@@ -52,7 +52,7 @@ pub use memory_banner::{desired_height as memory_banner_height, render as render
 pub use permission::{PermissionAction, PermissionPrompt, PermissionRequest, PermissionType};
 pub use prompt::{Prompt, PromptStashEntry};
 pub use question::{QuestionOption, QuestionPrompt, QuestionRequest, QuestionType};
-pub use session::SessionView;
+pub use session::{PendingScroll, ScrollEdgeRequest, SessionView};
 pub use settings::{ollama_base_url_patch, SettingsInputMode, SettingsView};
 pub use sidebar::Sidebar;
 pub use slash_command::SlashCommandPopup;
