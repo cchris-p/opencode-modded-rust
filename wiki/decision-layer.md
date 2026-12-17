@@ -238,6 +238,12 @@ The decision log is the training set for Laya alignment:
 5. swap per class when the accuracy gap is acceptable and the cost saving is real;
 6. keep Jev as the preferred engine for classes where Laya is not yet competitive.
 
+Experimental alternative (2026-12-17): GPT-6 Astra access is confirmed, so
+Weight-Space Programming (standards `INFRA-010` / `INFRA-148`) may be tried on a
+Laya checkpoint for one named class alongside the fine-tune, scored on the same
+held-out/OOD splits. The fine-tune remains the baseline; never overwrite the base
+checkpoint; the `DECISION-014` gates still apply.
+
 The swap is a policy change. It must pass the swap test in
 `wiki/harness-substrate.md`.
 
