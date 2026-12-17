@@ -21,6 +21,7 @@ use crate::perplexity::PerplexityProvider;
 use crate::provider::{
     ModelInfo as RuntimeModelInfo, Provider as RuntimeProvider, ProviderRegistry,
 };
+use crate::sail::SailProvider;
 use crate::together::TogetherProvider;
 use crate::vercel::VercelProvider;
 use crate::vertex::GoogleVertexProvider;
@@ -266,7 +267,9 @@ fn sail_model_info(
 
 /// Model catalog for Sail Research, taken from the live
 /// `GET https://api.sailresearch.com/v1/models` listing (context/output limits
-/// and pricing per tier) so every model carries non-zero limits.
+/// and pricing per tier) so every model carries non-zero limits. Flex-only
+/// entries (currently `Qwen/Qwen3.6-35B-A3B`) are served by the Sail
+/// background Responses transport; the rest use Chat Completions.
 fn sail_models() -> Vec<ModelInfo> {
     vec![
         sail_model_info(
@@ -3085,9 +3088,7 @@ fn create_concrete_provider(
             let api_key = provider_secret(provider, SAIL_ENV_KEYS)?;
             let base_url =
                 provider_base_url(provider).unwrap_or_else(|| SAIL_DEFAULT_BASE_URL.to_string());
-            Some(Arc::new(OpenAIProvider::openai_compatible(
-                base_url, api_key,
-            )))
+            Some(Arc::new(SailProvider::new(api_key, base_url)))
         }
         "anthropic" => {
             let api_key = provider_secret(provider, &["ANTHROPIC_API_KEY"])?;

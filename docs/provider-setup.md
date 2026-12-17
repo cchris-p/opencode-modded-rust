@@ -81,7 +81,10 @@ fallback catalog.
   `deepseek-ai/DeepSeek-V4.1-Flash-1017`,
   `deepseek-ai/DeepSeek-V4-Flash-0731`, `google/gemma-4-31B-it`,
   `nvidia/Gemma-4-31B-IT-NVFP4`, `thinkingmachines/Inkling-2-Mini`, and the
-  flex-tier-only `Qwen/Qwen3.6-35B-A3B`.
+  flex-only `Qwen/Qwen3.6-35B-A3B`. Flex-only models run through Sail's
+  background Responses API (`background: true`, `service_tier: "flex"`) with
+  polling (`OPENCODE_SAIL_BACKGROUND_TIMEOUT_MS`, default 240000 ms); the other
+  Sail models use synchronous Chat Completions.
 
 Select a Sail model by id, for example:
 

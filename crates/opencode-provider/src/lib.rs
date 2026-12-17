@@ -25,6 +25,7 @@ pub mod provider;
 pub mod responses;
 pub mod responses_convert;
 pub mod retry;
+pub mod sail;
 pub mod stream;
 pub mod together;
 pub mod tools;
