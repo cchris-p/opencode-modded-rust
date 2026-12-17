@@ -31,8 +31,9 @@ The human no longer performs QA for this product. Do not ask the user to
 The convention is: **attach** a locally built server, drive it, **detach** it.
 
 - `scripts/scopemux-qa-server.sh` — attach. Sources the shared standards
-  aliases (`ollama-start-0`, `opencode-use-ollama-local`), pins the QA
-  workspace model to `ollama/qwen3:30b`, sets `RUST_LOG=info`, and serves the
+  config for `SAIL_RESEARCH_API_KEY`, writes the QA workspace model
+  `sail/Qwen/Qwen3.6-35B-A3B` and the `qwen-sail-experiment` ScopeMux profile
+  into the workspace `opencode.json`, sets `RUST_LOG=info`, and serves the
   product binary. Accepts `--binary`, `--workspace`, `--port`
   (env `SCOPEMUX_QA_*`).
 - `scripts/scopemux-qa-check.sh` — detach-style check. Creates a session,
@@ -101,12 +102,20 @@ rather than re-implementing curl flow inline.
 
 ## Scopemux provider activation scope
 
-The native provider is scoped to the **local Qwen-via-Ollama** model
-(`invariants/providers.md`). QA must assert both directions:
+ScopeMux QA uses **Sail Research Qwen3.6 35B A3B**
+(`sail/Qwen/Qwen3.6-35B-A3B`). Sail serves this model as a flex-only model
+through the background Responses API; the ORT Sail provider injects
+`service_tier: "flex"` and `background: true` and polls the response to
+completion. The QA workspace enables it with the `qwen-sail-experiment`
+capability profile in `opencode.json`. `SAIL_RESEARCH_API_KEY` must be present
+in `~/.config/opencode/.env` (loaded by standards `opencode-config`); no local
+Ollama server or model weights are required.
 
-- `ollama` + a `qwen*` model id + a supported file seed → `provider=scopemux`
+QA must assert both directions:
+
+- `sail` + `Qwen/Qwen3.6-35B-A3B` + a supported file seed → `provider=scopemux`
   with `candidates > 0`.
-- any other model → `provider=generic`.
+- any other model without a matching profile → `provider=generic`.
 
 The provider can be selected but still return zero candidates when
 scopemux-core fails to parse or index the workspace — treat
@@ -146,6 +155,10 @@ interactive TUI.
 - **Shared checkout.** Other sessions may hold the main checkout on another
   branch. Prefer a git worktree and the shared-target binary for QA, and do
   not disturb unrelated uncommitted work.
+- **macOS symlinked workspace path.** Use a real path under `$HOME` (the
+  default `~/worktrees/scopemux-qa`); a `/tmp` workspace on macOS maps to
+  `/private/tmp`, which can make the map and query paths disagree and report
+  `candidates=0`.
 
 ## Evidence template
 
