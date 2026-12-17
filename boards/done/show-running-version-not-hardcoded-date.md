@@ -5,9 +5,9 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "docs/opencode-tui.md"
-status: "qa"
+status: "done"
 created: "2026-12-06"
-updated: "2026-12-16"
+updated: "2026-12-17"
 ---
 
 # Show the running ORT version instead of the hardcoded 2026.02.23 date
@@ -124,3 +124,11 @@ The installed artifact on this host reports `opencode-modded-rust 0.1.9` from
 
 - Merged PR #261 into `development` (merge commit 3cd4284); feature branch deleted (local + remote).
 - QA the merged `development` build: run `ort-build` then `ort` and confirm the home footer shows `omr <version>` and the sidebar shows `opencode-modded-rust (omr) <version>`, matching `opencode-modded-rust --version` (currently `0.1.15`). Confirm no `2026.02.23` is rendered.
+
+## QA Closeout — 2026-12-17
+
+- Owner confirmed the running-version display works on the merged `development`
+  build (home footer `omr <version>`; sidebar `opencode-modded-rust (omr) <version>`,
+  no remaining hardcoded `2026.02.23` date) and directed promotion `qa -> done` on
+  2026-12-17. Implementation merged in PR #261 (`3cd4284`); unit test
+  `footer_shows_running_package_version_not_hardcoded_date` passes.

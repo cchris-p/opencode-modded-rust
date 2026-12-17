@@ -5,9 +5,9 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "qa"
+status: "done"
 created: "2026-12-16"
-updated: "2026-12-16"
+updated: "2026-12-17"
 ---
 
 # Remove decorative # prefix and markdown ** markers from the TUI session title header
@@ -71,3 +71,13 @@ Implemented on `bug/BUG-115-tui-title-clean` (temporary worktree).
   wide widths with a `**Track the bug**` title (asserts the title renders and no
   `**` or `# ` prefix appears).
 - Verification: `cargo test -p opencode-tui` — 329 passed.
+
+## QA Closeout — 2026-12-17
+
+- Owner confirmed the cleaned TUI session title display working on the merged
+  `development` build (PR #288, merge `4db62b7`; fix `f3cc5a5`) and directed
+  promotion `qa -> done` on 2026-12-17.
+- The separately reported token-consumption / `tok/s` header readout regression was
+  traced to `FEAT-101` paged message usage, not this title-display change; it is
+  recorded on `FEAT-091` and fixed on `development` by `539f9e9` (not yet in
+  `main`/v0.1.21).

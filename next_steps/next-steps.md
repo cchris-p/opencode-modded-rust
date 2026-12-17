@@ -1,26 +1,25 @@
-# Where We Left Off - 2026-12-17 14:10 EST
+# Where We Left Off - 2026-12-17 14:28 EST
 
 ## Where We Left Off
 
-`development` has the reconciled 2026-12-17 work: PR #290 (`BUG-119` Sail
-flex-only Qwen background Responses), PR #291 (`BUG-103`/`H-029`/`OPS-007`
-closeout), PR #292 (`BUG-121` Continue resumes the last exited session), and
-PR #293 (ScopeMux Sail QA docs/harness). Standards landed `OPS-007` live mb1
-verification (`fd2c56c`) and the `ort-sail` launcher alias/docs/profile
-(`6d82b53`, `STD-234` addendum). `main` remains `cd98299` (`v0.1.21`); a normal
-release/deploy is still needed to carry these fixes to stable daily drivers.
+`development` is clean at `221a799` (reconciled 2026-12-17 work); `main` remains
+`cd98299` (`v0.1.21`). Recent merged work includes `BUG-103`/`H-029`/`OPS-007`
+closeout (PR #291), `BUG-121` Continue last-exited fix (PR #292), `BUG-119` Sail
+flex-only Qwen background Responses (PR #290), ScopeMux Sail QA docs/harness
+(PR #293), `FEAT-099`/`H-031` closeout, `H-032` ScopeMux work (`BUG-116`/`BUG-112`),
+`FEAT-101` paged transcript loading (`61f8e7a`), and `FEAT-102` telemetry (`c79d37b`).
+`H-032`, `H-029`, and `H-031` are complete and archived.
 
-`doing` has 1 active card. Lane counts on `development`: `todo=61`,
-`refinement=8`, `doing=1`, `qa=97`, `hold=13`. `H-032` moved to
-`handoffs/archive/` (`complete`); `H-029` and `H-031` are also archived.
-`SCOPE-020` remains owner-gated: owner live QA on `mb1` with
-`sail/Qwen/Qwen3.6-35B-A3B` (`qwen-sail-experiment`) logged ScopeMux on the
-attached `@account.c` turn and filed `BUG-120` for no retrieval on text-only
-prompts (no attached file seed).
+Lane counts on `development`: `todo=61`, `refinement=7`, `doing=0`, `qa=88`,
+`hold=13`. `doing` is empty. This pass closed the approved merged-development QA
+batch: 8 cards promoted `qa -> done` with recorded evidence (`FEAT-101`,
+`BUG-113`, `BUG-115`, `BUG-117`, `DECISION-002`, `INFRA-013`, `INFRA-014`,
+`BUG-110`), refreshed `docs/decision-inventory.md` code references, and filed
+**BUG-122** for the post-update dialog/same-version offer.
 
 ## Needs Human Intervention
 
-- **SCOPE-020** (todo): `attention: "Owner-only gate: live ScopeMux usage + explicit owner QA sign-off; also blocks all DECISION-* implementation until passed"` — paused. Live-usefulness pass needs either text-only retrieval (`BUG-120`) or an explicit owner decision that ScopeMux is file-seeded only.
+- **SCOPE-020** (todo): `attention: "Owner-only gate: live ScopeMux usage + explicit owner QA sign-off; also blocks all DECISION-* implementation until passed"` — paused. Owner live QA on `mb1` with `sail/Qwen/Qwen3.6-35B-A3B` (`qwen-sail-experiment`) logged ScopeMux on the attached `@account.c` turn and filed **BUG-120** for no retrieval on text-only prompts (no attached file seed).
 - **DECISION-019** (todo): `attention: "Owner-only confirmation gate; blocked by SCOPE-020; blocks all DECISION-* implementation"` — paused.
 - **FEAT-082** (hold): §2/§3 need a refinement pass. Do not start §2.
 - **H-025** (handoff, `needs_human`): owner-only ScopeMux gate (`SCOPE-020` -> `DECISION-019`) — blocked.
@@ -38,31 +37,40 @@ prompts (no attached file seed).
 
 ## Doing Review
 
-- `doing`: 1 active card; inspect before starting new implementation work.
-- `qa`: **97** cards. Newest merged cards and remaining gates:
+- `doing`: empty.
+- `qa`: **88** cards. Newest merged cards and remaining gates:
   - **BUG-121** (P1, PR #292) — `ort --continue` skips live running sessions and
-    resumes the newest exited root session (local + remote paths); tests passed.
-    Remaining gate: live QA / promote from `qa`.
-  - **BUG-119** (P1, PR #290) — Sail flex-only Qwen background Responses
-    support; QA docs/profile/harness landed in PR #293 and `ort-sail` in
-    standards `6d82b53`. Remaining gate: QA promotion.
-  - **FEAT-101** (P1) — merged `61f8e7a`; live TUI QA recorded on the
-    2,000-message fixture; card still in `qa` for owner/QA promotion.
+    resumes the newest exited root session; tests passed. Remaining gate: live QA
+    / promote from `qa`.
+  - **BUG-119** (P1, PR #290) — Sail flex-only Qwen background Responses support;
+    QA docs/profile/harness landed in PR #293 and `ort-sail` in standards
+    `6d82b53`. Remaining gate: QA promotion.
   - **FEAT-102** (P2) — merged `c79d37b`; telemetry round-trip passed; remaining
     gate is `STD-238` CaveHouse deploy + fleet read check.
   - **BUG-116 / BUG-112** — merged with QA evidence; held in `qa` pending owner
     verification tied to `SCOPE-020`.
-  - **BUG-113** (#287), **BUG-115** (#288), **BUG-117** (#261) — merged;
-    merged-development QA pending.
+  - **FEAT-091** (P3) — footer session-id / header token + `tok/s` readout.
+    Owner QA found the header token-consumption and `tok/s` readout missing after
+    `FEAT-101` moved the TUI to paged messages; the regression is recorded on
+    **FEAT-091** in `qa` and fixed on `development` by `539f9e9`
+    (`fix(FEAT-101): preserve message usage across paged transcripts`).
+    That fix is **not yet in `main`/v0.1.21**.
   - **BUG-120** (todo) — ScopeMux retrieval skipped without an attached file;
-    blocks a clean owner `SCOPE-020` usefulness pass unless owner scopes
-    ScopeMux to file-seeded prompts.
-  - Quick wins: `INFRA-013`, `INFRA-014`, `BUG-110`, `DECISION-002`.
+    blocks a clean owner `SCOPE-020` usefulness pass unless owner scopes ScopeMux
+    to file-seeded prompts.
+  - **BUG-122** (todo) — update dialog remains open after updating and can still
+    offer download/install for the same version; card includes code pointers and
+    reproduction (`boards/todo/BUG-122-update-dialog-persists-after-update.md`).
+  - Quick wins `INFRA-013`, `INFRA-014`, `BUG-110`, `DECISION-002` are closed
+    (`done`) in this pass.
 - Cross-repo gates:
   - Standards **STD-238** — CaveHouse deployed archive + real fleet read check.
   - Fleet standards sync last run: **4 pass / 5 skip / 2 blockers**; `j8rsxy`
     dirty checkout clearable; `jasper` diverged (preserve WSL work, rebase,
     canonicalize aliases).
+  - `main` release/deploy still needed to carry development fixes (including
+    `BUG-121`, `BUG-119`, `FEAT-101` usage fix, `FEAT-102`, `BUG-103`/`OPS-007`)
+    to stable daily drivers.
 
 ## Recommended Order
 
@@ -70,23 +78,34 @@ prompts (no attached file seed).
    (text-only retrieval vs file-seeded-only) and complete owner ScopeMux live
    sign-off; then cascade ScopeMux cards and unblock `DECISION-*`. Paused for
    owner only.
-2. **Close newest merged `development` QA cards** — `BUG-121`, `BUG-119`,
-   `FEAT-101`, `BUG-113`, `BUG-115`, `BUG-117`; then quick wins `INFRA-013`,
-   `INFRA-014`, `BUG-110`, `DECISION-002`.
+2. **Close remaining merged `development` QA cards** — `BUG-121`, `BUG-119`,
+   `FEAT-102` (with `STD-238` CaveHouse gate), `BUG-116`/`BUG-112` (owner
+   verification under `SCOPE-020`), and verify/promote **FEAT-091** once owner
+   confirms the `539f9e9` tok/s fix on a development build.
 3. **Resolve cross-repo standards gates** — `STD-238` and `j8rsxy`/`jasper`
-   fleet-sync blockers; `main` release/deploy when owner wants stable updated.
+   fleet-sync blockers; release/deploy `main` when owner wants stable updated.
 4. **BUG-114** (P2) — context overflow after reactive compaction on a long
    current-turn tool tail.
-5. **BUG-098** (P3) — stop non-Ollama runs printing an Ollama probe failure.
+5. **BUG-122** (P2) — stale update dialog and same-version download/install offer.
+6. **BUG-098** (P3) — stop non-Ollama runs printing an Ollama probe failure [quick win].
 
 ## Best Next Step
 
-- **Owner human gate (`SCOPE-020` -> `DECISION-019`)**: all agent-side self-QA
-  and reconciliation is committed; only the owner decision/usage sign-off
-  remains before `DECISION-*` work.
+- **Owner human gate (`SCOPE-020` -> `DECISION-019`)**: decide `BUG-120`
+  scope and record owner ScopeMux sign-off. Agent-side meanwhile: close
+  `BUG-121`/`BUG-119` QA and confirm the `539f9e9` tok/s regression fix on
+  `FEAT-091`.
 
 ## Completed
 
+- **2026-12-17 QA closeout pass**: promoted `FEAT-101` (owner direction),
+  `BUG-115` and `BUG-117` (owner confirmed working; token regression traced to
+  `FEAT-101` usage path, tracked on `FEAT-091`), `BUG-113` (live queue-steer QA:
+  transcript once, provider marker once), `DECISION-002` (22 code refs resolve,
+  0 out-of-range, symbols refreshed, no invented class), `INFRA-013` (stable v*
+  vs preview channel dry-run and stable non-movement), `INFRA-014` (local failed
+  canary install rolled back to previous rev), `BUG-110` (30s two-server shared-DB
+  run, 566 prompts, zero sync errors) to `done`. Filed `BUG-122`.
 - **Reconciled 2026-12-17**: `BUG-103`/`H-029`/`OPS-007` (PR #291, standards
   `fd2c56c`); `BUG-121` Continue last-exited fix (PR #292); `BUG-119` Sail
   flex-only Qwen background Responses (PR #290); ScopeMux Sail QA docs/harness
@@ -101,5 +120,5 @@ prompts (no attached file seed).
 
 ## Offer
 
-- I can execute the merged-development QA promotion batch (step 2) once
-  approved. Owner gate step 1 stays paused for you.
+- Step 1 stays paused for you; I can take step 2 (`BUG-121`, `BUG-119`, FEAT-091
+  verification) and keep `next_steps/next-steps.md` trimmed as each clears.

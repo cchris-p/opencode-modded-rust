@@ -5,9 +5,9 @@ priority: "P1"
 type: "research"
 area: "DECISION"
 spec: "wiki/decision-layer.md"
-status: "qa"
+status: "done"
 created: "2026-10-24"
-updated: "2026-11-17"
+updated: "2026-12-17"
 ---
 
 # Inventory and baseline harness decision points
@@ -91,3 +91,15 @@ a baseline, "Jev is cheaper" is not measurable per class.
 - No behavior change; every baseline stays `unmeasured` until the measurement plan runs.
 
 QA gate: confirm the code locations still resolve and that no class was invented.
+
+## QA Pass — 2026-12-17
+
+- Verified `docs/decision-inventory.md` against `development` at `221a799`:
+  script check of all 22 backticked `crates/.../*.rs` path/line references found
+  **0 missing files / 0 out-of-range lines**; updated 13 drifted symbol line
+  references across rows 5, 6, 8, 10, 11, 12, 13, and 17 to their current lines.
+- Confirmed all 18 rows still map to real decision surfaces or are explicitly
+  recorded as `absent`/`generative` with a plan (rows 14–16, 18 absent; generation
+  rows 6–7 excluded); no class was invented. `assets`/baseline plans remain marked
+  `unmeasured` as recorded.
+- Passed the card's QA gate; promotion `qa -> done` recorded 2026-12-17.
