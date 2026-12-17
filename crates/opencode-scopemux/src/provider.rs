@@ -16,7 +16,7 @@ use crate::engine::{
     SearchRequest,
 };
 use crate::supervisor::MapHandle;
-use crate::{language_for_path, workspace_supported};
+use crate::{language_for_path, text_only_search_terms, workspace_supported};
 
 /// The native provider. See the module docs.
 #[derive(Clone)]
@@ -295,20 +295,67 @@ fn symbol_anchor_position(path: &str, symbol: &str) -> Option<(u32, u32)> {
 }
 
 /// Search over the canonical InfoBlock registry (`Search` representation).
+///
+/// File-seeded prompts keep the existing anchored query behavior. Text-only
+/// prompts (BUG-120) have no anchor file, so the prompt objective is reduced to
+/// a bounded set of meaningful terms and each term queries the whole workspace
+/// map; duplicate blocks are merged and the best hits are kept.
 fn search_candidates(
     map: &MapHandle,
     request: &RetrievalRequest,
     seeds: &[String],
 ) -> Result<Vec<opencode_types::RetrievalCandidate>, RetrievalError> {
     let anchor_file = seeds.first().cloned();
-    let hits = map
-        .search(SearchRequest {
-            query: request.objective.clone(),
-            anchor_file,
-            max_hits: SEARCH_MAX_HITS,
-        })
-        .map_err(|error| RetrievalError::Failed(error.to_string()))?;
-    Ok(hits.into_iter().filter_map(search_hit_candidate).collect())
+    if anchor_file.is_some() {
+        let hits = map
+            .search(SearchRequest {
+                query: request.objective.clone(),
+                anchor_file,
+                max_hits: SEARCH_MAX_HITS,
+            })
+            .map_err(|error| RetrievalError::Failed(error.to_string()))?;
+        return Ok(hits.into_iter().filter_map(search_hit_candidate).collect());
+    }
+
+    let terms = text_only_search_terms(&request.objective);
+    if terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut candidates = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for term in terms {
+        let hits = map
+            .search(SearchRequest {
+                query: term,
+                anchor_file: None,
+                max_hits: SEARCH_MAX_HITS,
+            })
+            .map_err(|error| RetrievalError::Failed(error.to_string()))?;
+        for hit in hits {
+            let Some(candidate) = search_hit_candidate(hit) else {
+                continue;
+            };
+            let key = format!(
+                "{}|{}|{}",
+                candidate.path,
+                candidate.symbol.as_deref().unwrap_or(""),
+                candidate.block_id.as_deref().unwrap_or("")
+            );
+            if seen.insert(key) {
+                candidates.push(candidate);
+            }
+        }
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .score
+            .partial_cmp(&left.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.path.cmp(&right.path))
+            .then_with(|| left.symbol.cmp(&right.symbol))
+    });
+    candidates.truncate(SEARCH_MAX_HITS);
+    Ok(candidates)
 }
 
 /// Delta between current (parsed) and target (planned) state (`Delta`).
@@ -785,6 +832,40 @@ mod tests {
                 .all(|candidate| candidate.origin == Some(opencode_types::RetrievalOrigin::Parsed)),
             "parsed facts should be labeled with parsed origin"
         );
+    }
+
+    #[cfg(feature = "native")]
+    #[tokio::test]
+    async fn native_text_only_search_uses_objective_without_seeds() {
+        use opencode_retrieval::RetrievalProvider;
+
+        let _guard = native_test_lock();
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "pub struct Account {\n    pub balance: i32,\n}\n\npub fn create_account() -> Account {\n    Account { balance: 0 }\n}\n",
+        )
+        .unwrap();
+
+        let mut req = request(&dir.path().to_string_lossy(), vec![]);
+        req.objective = "create_account Account".to_string();
+        let response = ScopemuxProvider::new()
+            .retrieve(&req)
+            .await
+            .expect("text-only scopemux retrieve should succeed");
+
+        assert_eq!(response.provider, "scopemux");
+        assert!(
+            !response.candidates.is_empty(),
+            "text-only prompt search should find workspace candidates: {:?}",
+            response
+        );
+        assert!(response
+            .candidates
+            .iter()
+            .all(|candidate| candidate.path.ends_with("lib.rs")));
+        assert!(response.fallback_reason.is_none());
     }
 
     #[cfg(feature = "native")]

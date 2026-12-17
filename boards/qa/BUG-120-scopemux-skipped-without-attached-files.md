@@ -5,8 +5,9 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/workspace-intelligence.md"
-status: "todo"
+status: "qa"
 created: "2026-12-17"
+updated: "2026-12-17"
 ---
 
 # ScopeMux retrieval is skipped for prompts without attached files
@@ -106,3 +107,59 @@ If implementing text-only retrieval:
 - `SCOPE-020` — ScopeMux live-usage and owner-QA gate.
 - `START-025` — retrieval-provider boundary for task context assembly.
 - `wiki/workspace-intelligence.md`, `invariants/workspace-intelligence.md`.
+
+## Dev Notes (2026-12-17)
+
+- Owner directed implementing text-only ScopeMux retrieval (not a
+  file-seeded-only product scope).
+- `crates/opencode-session/src/prompt.rs`: when the active capability profile
+  selects `scopemux`, a prompt with no `@file` seeds and non-empty text (or an
+  authoritative task) triggers retrieval; the prompt text is passed to the
+  retrieval request. Attached-file prompts keep the existing seed/objective
+  path.
+- `crates/opencode-session/src/retrieval.rs`: added `build_request_with_prompt`
+  and `retrieve_with_prompt`; a task-free request with no seed files uses the
+  trimmed prompt text as `RetrievalRequest.objective` (task objective wins when
+  a task exists), while seeded task-free requests keep the prior empty
+  objective. `profile_rejects_request` no longer pre-rejects text-only requests
+  on a language bound; `enforce_profile_languages` filters returned map
+  candidates to the profile's allowed languages (setting
+  `unsupported_language` if everything is filtered out). Budget/default and
+  generic fallback remain intact.
+- `crates/opencode-scopemux/src/lib.rs`: `workspace_supported` accepts a
+  text-only request with a non-empty workspace root (map discovery decides
+  parsed files). Added `text_only_search_terms` to reduce natural-language
+  prompt text to at most six ranked search terms (identifiers/file names/paths
+  first, prose stopwords skipped).
+- `crates/opencode-scopemux/src/provider.rs`: `search_candidates` keeps the
+  anchored query unchanged for file-seeded requests; text-only requests query
+  the whole persistent map with the derived terms, dedupe blocks, sort by score,
+  and cap at `SEARCH_MAX_HITS` (20). Added native regression test
+  `native_text_only_search_uses_objective_without_seeds`.
+- `scripts/scopemux-qa-check.sh`: added `--text-only` and `--prompt` options
+  and prints the observed `fallback_reason`.
+- Docs/criteria updated: `wiki/workspace-intelligence.md`,
+  `invariants/workspace-intelligence.md`, and `SCOPE-020` Scope criteria now
+  state text-only prompts must activate ScopeMux without requiring `@file`
+  seeds.
+
+### Verification (branch)
+
+- `cargo fmt --all --check` — pass.
+- `TMPDIR=<realpath> SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-session`
+  — full suite pass (retrieval `17/17`; text-only prompt metadata `2/2`).
+- `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-scopemux` — `9/9` pass
+  (includes `workspace_supported_allows_text_only_requests`,
+  `text_only_search_terms_prefer_identifiers_file_names_and_paths`).
+- `SCOPEMUX_PREBUILT_DIR=<cached> cargo test -p opencode-scopemux --features
+  native native_text_only_search_uses_objective_without_seeds` — pass.
+- `SCOPEMUX_PREBUILT_DIR=<cached> cargo build -p opencode-cli` — pass.
+- Live QA against the branch build with `scripts/scopemux-qa-server.sh` /
+  `scripts/scopemux-qa-check.sh` on `~/worktrees/scopemux-qa` (`sample.rs`):
+  - file-seeded positive: `provider=scopemux candidates=20 fallback_reason="none"` — PASS;
+  - text-only default prompt: `provider=scopemux candidates=20 fallback_reason="none"` — PASS;
+  - text-only identifier prompt (`Worker.count` / `helper`): `provider=scopemux candidates=16 fallback_reason="none"` — PASS;
+  - generic direction (`opencode-go/deepseek-v4.1-flash`): `provider=generic candidates=0 fallback_reason="no_matches"` — PASS;
+  - forced fallback (`OPENCODE_SCOPEMUX_BUILD_TIMEOUT_MS=0`): `provider=generic fallback_reason="provider_unavailable"` — PASS;
+  - text-only answerability prompt on `sample.rs` produced a ScopeMux-backed answer referencing `Worker`, `helper`, `run`, `bump` from workspace context.
+- Merged-development `ort-qa.sh all` and post-merge ScopeMux QA: pending PR merge.

@@ -41,6 +41,9 @@ implemented and unit-tested" into "it actually helps in the daily driver".
 
 - Owner runs ORT as the real daily driver for a meaningful window with the
   ScopeMux / workspace-intelligence capability profile active.
+- QA covers text-only workspace prompts (no `@file` seed) as well as
+  file-seeded prompts: a matching ScopeMux profile must drive retrieval from the
+  prompt/task objective without requiring attachments (`BUG-120`).
 - Deterministic checks green: `scripts/qa/ort-qa.sh all` plus any ScopeMux
   self-QA (`scopemux-self-qa` skill).
 - Quality/latency/cost acceptable vs the generic provider; no wedges, no
