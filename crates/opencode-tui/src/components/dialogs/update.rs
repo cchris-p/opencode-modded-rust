@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use crate::theme::Theme;
-use opencode_util::update::{short_rev, AvailableUpdate, Channel};
+use opencode_util::update::{display_version, short_rev, AvailableUpdate, Channel};
 
 pub struct UpdateDialog {
     current_version: String,
@@ -85,6 +85,16 @@ impl UpdateDialog {
         self.status = status;
     }
 
+    /// Record a completed install: keep the dialog visible with the restart
+    /// status, but clear the installable update so the Install action cannot be
+    /// shown or triggered again for the revision just installed.
+    pub fn set_installed(&mut self, message: impl Into<String>) {
+        self.available = None;
+        self.checking = false;
+        self.installing = false;
+        self.status = Some(message.into());
+    }
+
     pub fn available(&self) -> Option<&AvailableUpdate> {
         self.available.as_ref()
     }
@@ -121,19 +131,20 @@ impl UpdateDialog {
         let current = match self.current_rev.as_deref() {
             Some(rev) => format!(
                 "Current:   {} ({}) - {}",
-                self.current_version,
+                display_version(&self.current_version),
                 short_rev(rev),
                 channel
             ),
             None => format!(
                 "Current:   {} - {} (not managed by ort-install)",
-                self.current_version, channel
+                display_version(&self.current_version),
+                channel
             ),
         };
         let available = match self.available.as_ref() {
             Some(update) => format!(
                 "Available: {} ({}) - {}",
-                update.version,
+                display_version(&update.version),
                 short_rev(&update.rev),
                 update.channel.as_str()
             ),
@@ -243,6 +254,63 @@ mod tests {
         assert!(dialog.can_install());
 
         dialog.set_installing(true);
+        assert!(!dialog.can_install());
+    }
+
+    #[test]
+    fn successful_install_clears_available_and_install_action() {
+        let mut dialog = UpdateDialog::new();
+        dialog.open(
+            "0.1.4",
+            Some("cc9befa1"),
+            Channel::Stable,
+            Some(update("bbbb2222")),
+            false,
+        );
+        assert!(dialog.can_install());
+
+        dialog.set_installed("Installed 0.1.5 (bbbb222). Restart the session to apply.");
+        assert!(dialog.is_open());
+        assert!(dialog.available().is_none());
+        assert!(!dialog.can_install());
+        assert!(dialog.status.as_deref().unwrap_or("").contains("Installed"));
+    }
+
+    #[test]
+    fn failed_install_keeps_available_for_retry() {
+        let mut dialog = UpdateDialog::new();
+        dialog.open(
+            "0.1.4",
+            Some("cc9befa1"),
+            Channel::Stable,
+            Some(update("bbbb2222")),
+            false,
+        );
+        dialog.set_installing(true);
+        assert!(!dialog.can_install());
+
+        dialog.set_status(Some("Update failed: network".to_string()));
+        assert!(dialog.available().is_some());
+        assert!(dialog.can_install());
+        assert!(dialog.status.as_deref().unwrap_or("").contains("failed"));
+    }
+
+    #[test]
+    fn reopening_after_install_has_no_available_update() {
+        let mut dialog = UpdateDialog::new();
+        dialog.open(
+            "0.1.4",
+            Some("oldrev"),
+            Channel::Stable,
+            Some(update("newrev")),
+            false,
+        );
+        dialog.set_installed("Installed 0.1.5 (newrev). Restart the session to apply.");
+        dialog.close();
+
+        dialog.open("0.1.5", Some("newrev"), Channel::Stable, None, false);
+        assert!(dialog.is_open());
+        assert!(dialog.available().is_none());
         assert!(!dialog.can_install());
     }
 }
