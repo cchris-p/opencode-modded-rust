@@ -1,9 +1,9 @@
 ---
 id: "H-029"
 title: "Session resource containment: plugin-host reaping + per-session memory bound - Handoff"
-status: "partial"
+status: "complete"
 created: "2026-12-12"
-updated: "2026-12-15"
+updated: "2026-12-17"
 owner: ""
 target: "development"
 blocked_reason: ""
@@ -229,3 +229,18 @@ standards launcher supplies the per-host value.
 **Gates:** owner/live TUI check on mb1; no further code gate.
 **Do not:** mark BUG-103 done from unit tests alone; do not touch `main`.
 **References:** H-029, `invariants/qa/README.md`, PR #265/#266, `BUG-102`.
+
+## Closeout — 2026-12-17
+
+- `BUG-103` live bound-breach QA passed on `matrillobase1` (stable v0.1.21,
+  rev `cd98299`): `OPENCODE_SESSION_MEMORY_MAX_MB=8192` from
+  `opencode-config`/`host-limits.json`; server ran under
+  `ort-session-3189.scope` with `MemoryMax=8589934592` and `MemorySwapMax=0`;
+  a controlled >8 GiB server allocation triggered `CONSTRAINT_MEMCG` OOM
+  (`oom_memcg=.../ort-session-3189.scope`, pid `3946710`) with no global OOM;
+  `redis-server` and the other ORT sessions survived; TUI printed
+  `ort --session ses_ae2dfe8ac078427caa3005bfdaa3916b`; transcript remained
+  persisted; no orphan `plugin-host.ts` remained.
+- `BUG-103` promoted `qa` -> `done` and moved to `boards/done/`. Standards
+  `OPS-007` updated with the same live evidence and moved to its `done` lane.
+- Handoff complete; moved to `handoffs/archive/`. H-029 has no remaining gate.
