@@ -251,3 +251,12 @@ Card left in `qa`.
     touching one 80-message/366 KB page at a time.
 - This removes the idle/startup history working-set growth; the hard per-session
   cap and host-OOM containment remain on `BUG-103` (standards `OPS-007` wiring).
+
+### OPS-007 wiring landed — 2026-12-16
+
+- Standards commit `219a726` (`OPS-007`) adds optional `session_memory_max_mb` to
+  `opencode/host-limits.json`, declares `8192` MB for `matrillobase1`, and wires
+  `opencode-config` to export/clear `OPENCODE_SESSION_MEMORY_MAX_MB` and
+  `opencode-host-limits` to display it. Local shell verification passed.
+- Remaining gate is live mb1 scope/breach verification after fleet standards sync;
+  product-side lazy startup/paging evidence is separate and recorded above.

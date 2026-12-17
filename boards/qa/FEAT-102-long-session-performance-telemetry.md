@@ -289,4 +289,6 @@ attribution:
 - Standards archive compatibility is implemented and unit-tested as `STD-238`
   (collector allowlist, additive `perf_samples` migration/columns, `runtime`
   record type and query support); CaveHouse deploy/fleet read check remains on
-  `STD-238`.
+  `STD-238`. Local round-trip of the real live sample through
+  collector -> index -> query succeeded (28 records: 26 runtime, 1 tui, 1 turn;
+  TUI paging/timeline fields preserved). Standards commit `4088e89`.
