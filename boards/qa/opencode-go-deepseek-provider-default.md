@@ -7,7 +7,7 @@ area: "FEAT"
 spec: "invariants/providers.md"
 status: "qa"
 created: "2026-11-13"
-updated: "2026-11-13"
+updated: "2026-12-16"
 ---
 
 # Support OpenCode Go DeepSeek And Make It The Product Default
@@ -115,7 +115,8 @@ selectable, and this machine keeps landing on `deepseek/deepseek-flash`.
 
 The repeated "mb1 still defaults to novita" report was a host-local shell
 override, not this feature or config precedence: `~/.bashrc` redefined `ort()`
-to run `ort-deepseek-novita` after sourcing `opencode-config`, forcing
+to run `ort-deepseek-novita` (a launcher profile later removed by standards
+`STD-234`) after sourcing `opencode-config`, forcing
 `novita-ai/deepseek/deepseek-r1-0528` on every bare `ort`/`opencode`. Removed;
 see `BUG-081` "Root cause of the recurring ... on mb1" for evidence and the
 backup. On `v0.1.7`, `opencode-go` is present in `/provider`,

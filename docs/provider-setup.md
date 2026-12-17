@@ -47,8 +47,8 @@ the configured tag is added to the provider catalog. The host and model from
 `ollama.json` are provider details, not launch defaults: a bare `ort` keeps the
 product/tracked workspace default (`opencode-go/deepseek-v4.1-flash` unless config or
 `--model` says otherwise). Select an Ollama model explicitly with `--model ollama/<tag>`
-or a workspace config naming it; the standards `ortq` wrapper passes `--model`
-for you. Ollama is always reached over HTTP; the `ollama` binary is never
+or a workspace config naming it; a launcher that pins a model passes `--model`
+explicitly. Ollama is always reached over HTTP; the `ollama` binary is never
 required or invoked.
 
 When an endpoint is explicitly configured, startup probes `/v1/models` (falling

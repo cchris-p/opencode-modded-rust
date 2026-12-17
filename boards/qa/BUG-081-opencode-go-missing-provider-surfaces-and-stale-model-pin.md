@@ -11,6 +11,13 @@ created: "2026-12-04"
 
 # opencode-go Missing From Selectable Provider Surfaces And Workspace Pins Stale DeepSeek Model
 
+> **Historical note (`STD-234`, 2026-12-16):** the launcher profiles named
+> below (`odn`/`ort-deepseek-novita`, `ortsel`) were removed. Only `ort`
+> (cloud/fleet default), `orti` (Jasper local Qwen4 Uncensored), and `ortii`
+> (OIZG local Qwen4 Uncensored) exist; use `--model <provider>/<model>` for
+> other models. See standards `invariants/launcher-aliases.md`. QA evidence
+> below is historical.
+
 ## Intake
 
 - Source: owner report (2026-12-04): on this machine `opencode` keeps using the

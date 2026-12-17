@@ -1755,7 +1755,7 @@ async fn wait_for_server_ready(
 ///
 /// Only the host is exported. The `model` key in `ollama.json` is a provider
 /// detail, never a default: a bare launch keeps the product/workspace default
-/// model, and the standards `ortq` wrapper passes `--model` explicitly.
+/// model, and a launcher that pins a model passes `--model` explicitly.
 fn resolve_ollama_startup(cli_model: Option<&str>) -> opencode_provider::ollama::OllamaResolution {
     let resolution = opencode_provider::ollama::resolve(cli_model);
     if resolution.explicitly_configured() {
