@@ -216,9 +216,43 @@ response text is ever present.
   busy→idle turn window; the archive joins it to the `turn` record by
   `session_id` + time. Counters are always collected, independent of
   `OPENCODE_TUI_TRACE`.
+- Frame/scroll/sync separation (FEAT-102, additive): `tui_draw_count`,
+  `tui_draw_max_ms`, `tui_draw_p95_ms` (bounded histogram approximation),
+  `tui_sync_count`, `tui_sync_messages`, `tui_sync_bytes`, `tui_scroll_events`,
+  `tui_scroll_draw_ms`. TUI records also carry the known tag set (build
+  version/commit, workspace repo/directory, model/provider, agent role/plan
+  mode, endpoint kind, hostname/harness).
+- History dimensions (FEAT-102, additive on `turn`, `tui`, and `runtime`
+  records): `history_message_count`, `history_part_count`, `history_bytes`
+  (estimated), `history_timeline_count`.
+- Server runtime/lifecycle samples (`record_type = "runtime"`, emitted every
+  bounded interval while `serve` runs, plus lifecycle events; additive):
+  `runtime_event` (`sample` | `cap_breach` | `server_lost` | `resume` |
+  `memory_pressure_warning` | `memory_pressure_critical`), `server_pid`,
+  `server_rss_mb`, `server_peak_rss_mb`, `server_swap_mb`,
+  `plugin_child_count`, `plugin_child_rss_mb`, `session_memory_max_mb`,
+  `loaded_session_count`, `loaded_message_count`, `loaded_part_count`,
+  `loaded_history_bytes`, `active_session_count`, `active_session_id`. Linux
+  reads `/proc/self/status` (`VmRSS`/`VmHWM`/`VmSwap`); other platforms are
+  best-effort (`ps` RSS only). The sampler interval is bounded
+  (`OPENCODE_PERF_RUNTIME_INTERVAL_MS`, default 15s, min 100ms, max 1h) and
+  uses `try_lock` so it stays off the turn hot path.
+- Paging/load counters (FEAT-102 additive fields, now populated by the
+  FEAT-101 paged transcript path; `paging_loaded_pages`/`paging_cache_entries`
+  reflect the TUI's bounded single-page working set): `paging_page_requests`,
+  `paging_bytes_fetched`, `paging_load_ms_sum`, `paging_load_ms_max`,
+  `paging_load_errors`, `paging_load_cancelled`, `paging_loaded_pages`,
+  `paging_cache_entries`, `paging_cache_bytes`, `paging_timeline_jumps`,
+  `paging_timeline_jump_ms_sum`, `paging_timeline_jump_ms_max`,
+  `paging_loading_wait_ms`.
 - GPU host (best-effort, local endpoints only, sampled off-thread after the
   turn): `gpu_vram_used_mb`, `gpu_vram_total_mb`, `gpu_util_pct`,
   `cold_prefill`.
+
+All FEAT-102 fields are optional/additive; `PERF_SCHEMA_VERSION` stays `1`.
+The standards archive ingest/schema/rollup/query update for the new `runtime`
+record type and fields remains a linked standards follow-up (`STD-199`); ORT
+never writes into the archive directly.
 
 **TUI readout.** The prompt footer shows an approximate decode tok/s next to
 the context/token usage. The footer value is derived from the last assistant

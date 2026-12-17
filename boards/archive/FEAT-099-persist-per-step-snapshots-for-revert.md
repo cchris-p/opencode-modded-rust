@@ -5,9 +5,9 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "wiki/v1.md"
-status: "qa"
+status: "archived"
 created: "2026-12-13"
-updated: "2026-12-13"
+updated: "2026-12-16"
 ---
 
 > **Withdrawn 2026-12-13 (owner):** This card existed only to enable `FEAT-098`
@@ -15,6 +15,11 @@ updated: "2026-12-13"
 > was removed from the live loop. Kept as history only.
 
 # Persist per-step worktree snapshots (FEAT-098 prerequisite)
+
+> **ID note:** originally `FEAT-099` (real-revert snapshot persistence); archived
+> when the feature was withdrawn. The active `FEAT-099` ID was later reused by
+> `Align fleet-default model and per-session selection with the centralized
+> config convention.md` (H-031, `STD-235`). Retained as history.
 
 ## Summary
 

@@ -125,7 +125,14 @@ pub struct ServerState {
     /// workspace is configured, so an unconfigured product starts no LSP server.
     pub lsp_registry: Arc<opencode_lsp::LspClientRegistry>,
     session_repo: Option<SessionRepository>,
-    message_repo: Option<MessageRepository>,
+    pub(crate) message_repo: Option<MessageRepository>,
+    /// Sessions loaded from storage with metadata only, whose full `messages`
+    /// have not been hydrated yet. Sessions created in this process are never
+    /// in this set. Startup loads metadata only (FEAT-101).
+    pub(crate) unhydrated_sessions: Mutex<HashSet<String>>,
+    /// Serializes first-load hydration so an on-demand read cannot race an
+    /// active prompt's first append.
+    pub(crate) hydration_lock: Mutex<()>,
 }
 
 /// Reconcile persisted queued markers at startup (BUG-079). The volatile queue
@@ -160,6 +167,8 @@ impl ServerState {
             lsp_registry: Arc::new(opencode_lsp::LspClientRegistry::new()),
             session_repo: None,
             message_repo: None,
+            unhydrated_sessions: Mutex::new(HashSet::new()),
+            hydration_lock: Mutex::new(()),
         }
     }
 
@@ -211,16 +220,61 @@ impl ServerState {
         let stored_sessions = session_repo.list(None, 100_000).await?;
         let mut manager = self.sessions.lock().await;
 
-        for mut stored in stored_sessions {
-            let stored_messages = message_repo.list_for_session(&stored.id).await?;
-            stored.messages = stored_messages;
+        // FEAT-101: startup loads session metadata only. Message histories are
+        // hydrated lazily on the legacy full/prompt paths and served page-by-
+        // page for transcript navigation, so startup/idle RSS no longer scales
+        // with total stored transcript bytes.
+        let _ = message_repo;
+        let mut unhydrated = self.unhydrated_sessions.lock().await;
+        unhydrated.clear();
+        for stored in stored_sessions {
+            let stored_id = stored.id.clone();
             let mut session: opencode_session::Session =
                 serde_json::from_value(serde_json::to_value(stored)?)?;
-            reconcile_queued_markers(&mut session);
+            session.messages.clear();
             manager.update(session);
+            unhydrated.insert(stored_id);
         }
 
         Ok(())
+    }
+
+    /// Ensure a session's full message history is present in memory.
+    ///
+    /// Idle/paged reads must not call this; callers that still need whole-history
+    /// semantics (legacy `/message`, prompt/context execution, compaction, and
+    /// mutating message routes) do so explicitly.
+    pub(crate) async fn ensure_session_loaded(&self, session_id: &str) -> anyhow::Result<()> {
+        if !self.unhydrated_sessions.lock().await.contains(session_id) {
+            return Ok(());
+        }
+        let _guard = self.hydration_lock.lock().await;
+        if !self.unhydrated_sessions.lock().await.contains(session_id) {
+            return Ok(());
+        }
+        let Some(message_repo) = &self.message_repo else {
+            self.unhydrated_sessions.lock().await.remove(session_id);
+            return Ok(());
+        };
+        let stored_messages = message_repo.list_for_session(session_id).await?;
+        let messages: Vec<opencode_session::SessionMessage> =
+            serde_json::from_value(serde_json::to_value(stored_messages)?)?;
+        {
+            let mut manager = self.sessions.lock().await;
+            if let Some(session) = manager.get_mut(session_id) {
+                if session.messages.is_empty() {
+                    session.messages = messages;
+                }
+                reconcile_queued_markers(session);
+            }
+        }
+        self.unhydrated_sessions.lock().await.remove(session_id);
+        Ok(())
+    }
+
+    /// Mark a session as hydrated by removing it from the lazy-load set.
+    pub(crate) async fn mark_session_hydrated(&self, session_id: &str) {
+        self.unhydrated_sessions.lock().await.remove(session_id);
     }
 
     pub async fn sync_sessions_to_storage(&self) -> anyhow::Result<()> {
@@ -233,6 +287,7 @@ impl ServerState {
             let manager = self.sessions.lock().await;
             manager.list().into_iter().cloned().collect()
         };
+        let unhydrated: HashSet<String> = self.unhydrated_sessions.lock().await.clone();
 
         // A running server only knows the sessions it loaded at startup plus the
         // ones it created, so its snapshot may be stale relative to another live
@@ -264,9 +319,14 @@ impl ServerState {
                 None => session_repo.create(&stored_session).await?,
             }
 
-            message_repo
-                .sync_for_session(&stored_session.id, &stored_messages)
-                .await?;
+            // Startup metadata sessions have empty `messages` until hydrated;
+            // syncing them would delete durable history. Only hydrated sessions
+            // own live message state.
+            if !unhydrated.contains(&stored_session.id) {
+                message_repo
+                    .sync_for_session(&stored_session.id, &stored_messages)
+                    .await?;
+            }
         }
 
         Ok(())
@@ -617,6 +677,8 @@ pub async fn run_server_with_model(
     let mut state = ServerState::new_with_storage_for_url(format!("http://{}", addr)).await?;
     state.launch_model = launch_model;
     let state = Arc::new(state);
+    crate::runtime_perf::configure_from_current_dir();
+    crate::runtime_perf::spawn_runtime_sampler(state.clone());
     spawn_models_dev_refresh(state.clone());
     let cwd = std::env::current_dir().unwrap_or_default();
     routes::configure_lsp_for_directory(&state.lsp_registry, &cwd).await;
@@ -639,6 +701,8 @@ pub async fn run_server_with_state(
     addr: SocketAddr,
     state: Arc<ServerState>,
 ) -> anyhow::Result<()> {
+    crate::runtime_perf::configure_from_current_dir();
+    crate::runtime_perf::spawn_runtime_sampler(state.clone());
     spawn_models_dev_refresh(state.clone());
     let cwd = std::env::current_dir().unwrap_or_default();
     routes::configure_lsp_for_directory(&state.lsp_registry, &cwd).await;
@@ -755,6 +819,23 @@ mod tests {
             .await
             .expect("sessions should reload from storage");
 
+        {
+            let manager = reloaded.sessions.lock().await;
+            let session = manager
+                .get(&session_id)
+                .expect("session should exist after reload");
+            assert!(
+                session.messages.is_empty(),
+                "FEAT-101: startup loads metadata only, histories lazy-load"
+            );
+            let task = session.task.as_ref().expect("task should round-trip");
+            assert_eq!(task.verification_status, TaskVerificationStatus::Passed);
+            assert_eq!(task.review_status, TaskReviewStatus::Approved);
+        }
+        reloaded
+            .ensure_session_loaded(&session_id)
+            .await
+            .expect("history should hydrate on demand");
         let manager = reloaded.sessions.lock().await;
         let session = manager
             .get(&session_id)
@@ -764,9 +845,6 @@ mod tests {
         assert_eq!(session.messages[1].created_at, assistant_created_at);
         assert_eq!(session.messages[0].get_text(), "hello");
         assert_eq!(session.messages[1].get_text(), "world");
-        let task = session.task.as_ref().expect("task should round-trip");
-        assert_eq!(task.verification_status, TaskVerificationStatus::Passed);
-        assert_eq!(task.review_status, TaskReviewStatus::Approved);
     }
 
     #[tokio::test]
@@ -927,6 +1005,10 @@ mod tests {
             .load_sessions_from_storage()
             .await
             .expect("new state should load stored sessions");
+        state_new
+            .ensure_session_loaded(&session_id)
+            .await
+            .expect("history should hydrate before mutating");
         {
             let mut manager = state_new.sessions.lock().await;
             let session = manager.get_mut(&session_id).expect("session should exist");

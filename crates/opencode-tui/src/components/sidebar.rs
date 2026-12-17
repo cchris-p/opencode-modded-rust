@@ -14,6 +14,7 @@ use super::context_usage;
 use crate::branding::{APP_NAME, APP_SHORT_NAME, APP_VERSION};
 use crate::context::{AppContext, LspConnectionStatus, McpConnectionStatus, TodoStatus};
 use crate::theme::Theme;
+use crate::ui::session_title_display;
 
 pub struct Sidebar {
     context: Arc<AppContext>,
@@ -219,6 +220,7 @@ impl Sidebar {
         let title = session
             .map(|s| s.title.clone())
             .unwrap_or_else(|| "New Session".to_string());
+        let title = session_title_display(&title);
         let mut sections: Vec<SidebarSection> = vec![SidebarSection {
             key: "session",
             title: "Session",

@@ -179,6 +179,15 @@ impl PluginLoader {
         self.clients.read().await.clone()
     }
 
+    /// Best-effort pids of loaded plugin host children. Uses `try_read` so a
+    /// background telemetry sampler never blocks on the loader lock.
+    pub fn child_pids(&self) -> Vec<u32> {
+        self.clients
+            .try_read()
+            .map(|clients| clients.iter().filter_map(|client| client.pid()).collect())
+            .unwrap_or_default()
+    }
+
     /// Get the hook system this loader registers bridge hooks into.
     pub fn hook_system(&self) -> Arc<PluginSystem> {
         Arc::clone(&self.hook_system)

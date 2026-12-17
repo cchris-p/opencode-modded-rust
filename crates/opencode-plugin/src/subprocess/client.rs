@@ -129,6 +129,8 @@ pub struct PluginContext {
 pub struct PluginSubprocess {
     /// Human-readable plugin name (from initialize response).
     name: String,
+    /// OS pid of the child process, captured at spawn for telemetry.
+    pid: Option<u32>,
     stdin: Arc<Mutex<ChildStdin>>,
     stdout: Arc<Mutex<BufReader<ChildStdout>>>,
     rpc_lock: Arc<Mutex<()>>,
@@ -208,6 +210,7 @@ impl PluginSubprocess {
         }
 
         let mut child = cmd.spawn()?;
+        let pid = child.id();
 
         let stdin = child
             .stdin
@@ -220,6 +223,7 @@ impl PluginSubprocess {
 
         let mut this = Self {
             name: String::new(),
+            pid,
             stdin: Arc::new(Mutex::new(stdin)),
             stdout: Arc::new(Mutex::new(BufReader::new(stdout))),
             rpc_lock: Arc::new(Mutex::new(())),
@@ -252,6 +256,11 @@ impl PluginSubprocess {
 
     pub fn hooks(&self) -> &[String] {
         &self.hooks
+    }
+
+    /// OS pid of the plugin host child, when known.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     pub fn auth_meta(&self) -> Option<&AuthMeta> {

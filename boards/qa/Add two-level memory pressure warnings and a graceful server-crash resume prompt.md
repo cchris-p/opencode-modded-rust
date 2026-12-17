@@ -97,3 +97,12 @@ the less reliable `--continue` heuristic.
 - PR #236 merged into `development` as `973157b` (2026-12-07).
 - Remaining gate: owner QA of the warning/critical banner and the server-loss
   resume message; not promoted to `done`.
+
+## Related follow-up — 2026-12-16
+
+- `FEAT-101` (`Paginate long-session transcript loading with bounded server and
+  TUI history memory`) is the permanent working-set reduction for long
+  sessions; this card remains the advisory pressure-warning and server-lost
+  resume surface, which `FEAT-101` should preserve and reduce the need to hit.
+- Hard per-session memory cap and host-OOM containment remain `BUG-103` (`qa`,
+  bound wiring pending standards `OPS-007`).

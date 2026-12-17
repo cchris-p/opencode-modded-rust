@@ -7,7 +7,7 @@ area: "BUG"
 spec: "wiki/v1.md"
 status: "done"
 created: "2026-09-26"
-updated: "2026-12-13"
+updated: "2026-12-16"
 ---
 
 # Fix long-session lag with a bounded render window that still allows timeline jumps to old messages
@@ -270,3 +270,37 @@ Implemented on branch `bug/BUG-049-windowed-session-render` (PR into `developmen
   in ~3 ms and frames draw in tens of ms.
 - Disposition: **Fixed** per explicit owner direction; refile if long-session lag
   recurs.
+
+## Follow-up — 2026-12-16 (owner long-session report; paged-history card)
+
+- Owner reports that scrolling far up a very long conversation still gets very
+  slow and that long sessions feel progressively heavier; this needs measurement
+  on the current shipped build before treating it as a `BUG-049` render
+  regression.
+- Code review for this report found the render window is still surrounded by
+  O(total messages) per-frame work: `render_messages`
+  (`crates/opencode-tui/src/components/session.rs:679-980`) scans all messages
+  in pass 1 for signatures/heights and again for the window walk, allocates a
+  full `heights` vector, and the TUI still holds the full message vector in
+  `SessionContext::messages` (`context/session_context.rs:100`).
+- The structural follow-up is now tracked as `FEAT-101`
+  (`Paginate long-session transcript loading with bounded server and TUI history
+  memory`): paged/lazy server reads, bounded TUI page cache and loading state,
+  timeline jumps by cursor/page, and removal of total-history per-frame scans
+  where the page model eliminates them. This card remains the predecessor
+  render-window record; `FEAT-101` owns the permanent paged-history direction.
+- Related memory/host-OOM cap remains `BUG-103` (`qa`); pressure warnings and
+  resume remain `FEAT-090` (`qa`).
+
+### Telemetry check — 2026-12-16
+
+- Fleet perf archive (`STD-199`, 706 samples through 2026-12-16) shows high
+  per-turn accumulated TUI work: `tui_draw_ms` p95 217.2 s / max 1,320.0 s,
+  `tui_sync_ms` p95 3.15 s, `tui_starvation_ms` p95 82.7 s. These are turn-window
+  sums, not per-frame timings, so they are a signal for `FEAT-101` rather than
+  proof of a `BUG-049` regression.
+- Local trace cross-check: sync latency grows with message count (6-msg median
+  ≈ 1.1 ms, 244-msg median ≈ 21.8 ms), consistent with whole-transcript fetch.
+- Telemetry schema/capture gaps identified here (history size, Rust/RSS, per-frame
+  draw, paging dimensions, TUI tags) are carded as `FEAT-102`; `FEAT-101`
+  consumes them.

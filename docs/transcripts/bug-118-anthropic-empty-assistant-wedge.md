@@ -1,4 +1,6 @@
-# BUG-067 evidence: Anthropic session wedges on empty assistant turn
+# BUG-118 evidence: Anthropic session wedges on empty assistant turn
+
+> Formerly `BUG-067`; renumbered `BUG-118` 2026-12-16.
 
 > **Disposition (2026-12-04):** Not pursued. Caused by incorrect model selection — the
 > session ran on `anthropic` / `claude-fable-5`, which is not a provider the owner uses

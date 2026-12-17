@@ -18,10 +18,12 @@ scores coding agents on playing a RuneScape emulator through the
 [`rs-sdk`](https://github.com/MaxBittker/rs-sdk) TypeScript SDK — with the **Rust
 `ort` harness** as the agent runtime, on two model arms:
 
-- **Arm Q** — the local Qwen the `ort-qwen` profile resolves (host primary Ollama
-  model; on Jasper currently `ollama/qwen2.5-coder:14b-instruct-q4_K_M`).
+- **Arm Q** — a local Qwen served by Ollama (launch with
+  `ort --model ollama/<tag>`; on Jasper currently
+  `ollama/qwen2.5-coder:14b-instruct-q4_K_M`).
 - **Arm D** — the DeepSeek model already used through Novita:
-  `novita-ai/deepseek/deepseek-r1-0528` (`ort-deepseek-novita` / `odn`).
+  `novita-ai/deepseek/deepseek-r1-0528` (`ort --model
+  novita-ai/deepseek/deepseek-r1-0528`).
 
 The point is not a model leaderboard. It is an outside, adversarial evaluation of
 the **harness itself** (tool-call reliability, long-horizon loop stability, MCP
@@ -84,8 +86,9 @@ report it as a failure.
   (engine, webclient bundler, gateway on `ws://localhost:7780`) or the headless
   lite runner per bot.
 - **Arm Q needs a reachable Ollama.** Jasper has no Ollama installed today, so
-  either point `ort-qwen` at a host that serves the model
-  (`OPENCODE_MODEL_ORT_QWEN`) or install Ollama locally; record which was used.
+  either point ORT at a host that serves the model (configure the Ollama host in
+  `~/.config/opencode/ollama.json` or `OLLAMA_HOST`) and pass
+  `--model ollama/<tag>`, or install Ollama locally; record which was used.
 - **Arm D needs `NOVITA_API_KEY`** in the OpenBao-rendered env consumed by
   `_opencode_rust_exec`.
 - Build the binary first (`ort-build`) and record the commit under test.

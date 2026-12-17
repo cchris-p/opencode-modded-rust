@@ -8,6 +8,7 @@ use ratatui::{
 };
 
 use crate::theme::Theme;
+use crate::ui::session_title_display;
 
 use super::text_input::{DialogTextInput, TextEdit};
 
@@ -320,7 +321,7 @@ impl SessionListDialog {
                 let title = if is_pending_delete {
                     "Press ctrl+d again to confirm delete".to_string()
                 } else {
-                    session.title.clone()
+                    session_title_display(&session.title)
                 };
                 let title_style = if is_pending_delete {
                     Style::default()

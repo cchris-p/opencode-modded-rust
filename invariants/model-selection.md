@@ -25,8 +25,8 @@ config.
   - Standards `docs/opencode-machine-config.md`,
     `invariants/opencode-config-centralized.md`
 
-This document records the implemented policy after `FEAT-099` and notes the few
-remaining cross-repo/standards follow-ups.
+This document records the implemented policy after `FEAT-099`, including the
+standards launcher cleanup (`STD-235`).
 
 ## Current Invariants (implemented)
 
@@ -45,8 +45,8 @@ remaining cross-repo/standards follow-ups.
   `product_default_model_matches_centralized_base_config` test; `BUG-081`
   correction; `FEAT-099` PR 1.
 - Exceptions: none.
-- Drift: none. Optionally mirror the parity check in standards
-  `opencode-config-drift` (`FEAT-099` PR 5).
+- Drift: none. Mirrored in standards `opencode-config-drift`, which
+  parity-checks an ORT checkout's `DEFAULT_MODEL` when present (`STD-235`).
 
 ### Resolution order is fixed
 - Rule: the effective model is resolved in this order: (1) an explicit launch
@@ -145,8 +145,7 @@ for the noted standards follow-up.
   `$OPENCODE_STANDARDS_DIR` or `~/standards/opencode/opencode.base.json` and
   skips cleanly when absent, so builds do not depend on a standards checkout.
 - Why: avoids a hand-synced duplicate and a silent split between ORT and vanilla.
-- Status: implemented (PR 1 test). Optional standards-side mirror in
-  `opencode-config-drift` remains.
+- Status: implemented (PR 1 test; standards-side mirror in `STD-235`).
 
 ### T2 — Only a tracked workspace config may pin the default
 - Rule: a model override that changes the default for a workspace must live in
@@ -181,8 +180,8 @@ for the noted standards follow-up.
   `effective_provider_setup`. `OPENCODE_CONFIG` / `OPENCODE_CONFIG_CONTENT`
   remain provider/permission inputs, but their `model` is ignored (D1=A).
 - Status: implemented in ORT (PRs 2 and 3; closes `BUG-077`). The standards
-  `_opencode_rust_exec` still exports `OPENCODE_TUI_MODEL`; removing that export
-  is deferred until PR 2 is deployed to the fleet (PR 5).
+  `_opencode_rust_exec` `OPENCODE_TUI_MODEL` export was removed in `STD-235`
+  after release v0.1.20 (`6634276`) was deployed to the fleet.
 
 ### T5 — Per-session resolution survives in-TUI switching
 - Rule: switching to an existing session resolves that session's recorded model
@@ -197,11 +196,10 @@ for the noted standards follow-up.
   workspace-level. The owner approved T3 (session-scoped picker + explicit
   tracked-config default, D2=A repointed reset) on 2026-12-15; the supersession
   note is recorded on `FEAT-015` without changing its lane.
-- **Standards export removal (PR 5).** ORT explicit-arg plumbing has landed;
-  the standards `_opencode_rust_exec` `OPENCODE_TUI_MODEL` export must only be
-  removed after PR 2 is deployed to the machine running the launcher.
-- **Standards parity mirror.** `DEFAULT_MODEL` parity is covered by an ORT test;
-  mirroring it in `opencode-config-drift` is optional follow-up.
+- **Standards follow-ups (resolved in `STD-235`).** After v0.1.20 `6634276`
+  was deployed, `_opencode_rust_exec` stopped exporting `OPENCODE_TUI_MODEL` and
+  `opencode-config-drift` gained ORT `DEFAULT_MODEL` parity checking against
+  `opencode.base.json`.
 
 ## Source Index
 

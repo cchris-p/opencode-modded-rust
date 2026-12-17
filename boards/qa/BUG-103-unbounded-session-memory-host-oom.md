@@ -7,7 +7,7 @@ area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
 status: "qa"
 created: "2026-12-12"
-updated: "2026-12-12"
+updated: "2026-12-16"
 ---
 
 # One ORT session can consume ~30 GB and OOM the whole host
@@ -203,3 +203,60 @@ Card left in `qa`.
   `0b5830c` (`opencode-reap-suspended-ort`).
 - Card remains in `qa`: the live bound verification gate is still open and now
   depends on `OPS-007` wiring the bound on mb1.
+
+
+## Work note — 2026-12-16 (owner symptom report; permanent working-set follow-up)
+
+- Owner reports long sessions progressively slow down while scrolling up through
+  large history, token output slows, the session feels likely to crash, and
+  other sessions on the machine may be affected. Some of this may be host memory
+  pressure; attribution is not yet measured on the current build.
+- A permanent working-set follow-up is now filed as `FEAT-101`
+  (`Paginate long-session transcript loading with bounded server and TUI history
+  memory`): server/storage lazy+paged message loading, bounded TUI page cache
+  with loading state, and page/timeline jumps that do not require full-history
+  residence.
+- `BUG-103` remains the **hard per-session memory cap and host-OOM containment**
+  card (the bound is still not wired on mb1 pending standards `OPS-007`). It is
+  not the full fix for long-session history memory growth; `FEAT-101` owns that
+  working-set reduction.
+- Related symptom dimensions routed by owner report (2026-12-16):
+  - long-history scroll/render regression or residual O(total messages) per-frame
+    scan → `BUG-049` follow-up note and `FEAT-101`;
+  - token-output slowdown → measure context/compaction vs memory pressure before
+    filing separately;
+  - disk/WAL growth → already addressed by `BUG-093` (`done`).
+
+### Telemetry signal added — 2026-12-16
+
+- Fleet perf archive (`STD-199`, 706 samples through 2026-12-16) shows high
+  accumulated per-turn TUI work on long sessions/turns: `tui_draw_ms` p95
+  217.2 s / max 1,320.0 s, `tui_sync_ms` p95 3.15 s / max 16.96 s,
+  `tui_starvation_ms` p95 82.7 s. These are turn-window sums, not RSS, so they
+  do not prove the memory cause; they support the long-session working-set
+  investigation in `FEAT-101`.
+- Current telemetry has no server RSS or message/history-size fields; the
+  schema/capture extension is tracked as `FEAT-102`
+  (`Extend performance telemetry with long-session history, memory, and paging
+  dimensions`), which `FEAT-101` consumes for baseline/attribution.
+
+### FEAT-101 baseline/after memory evidence — 2026-12-16
+
+- Same isolated DB fixture (129 sessions, 11,972 messages, 34.1 MB estimated
+  history; plus one synthetic 2,000-message session) on current development:
+  - before FEAT-101: server startup `server_rss_mb=302`,
+    `loaded_message_count=11,972`, `loaded_history_bytes=34,136,562`;
+  - after FEAT-101 lazy startup/paging: `server_rss_mb=87` (earlier run 109),
+    `loaded_message_count=0`, `loaded_history_bytes=0`, with paged reads only
+    touching one 80-message/366 KB page at a time.
+- This removes the idle/startup history working-set growth; the hard per-session
+  cap and host-OOM containment remain on `BUG-103` (standards `OPS-007` wiring).
+
+### OPS-007 wiring landed — 2026-12-16
+
+- Standards commit `219a726` (`OPS-007`) adds optional `session_memory_max_mb` to
+  `opencode/host-limits.json`, declares `8192` MB for `matrillobase1`, and wires
+  `opencode-config` to export/clear `OPENCODE_SESSION_MEMORY_MAX_MB` and
+  `opencode-host-limits` to display it. Local shell verification passed.
+- Remaining gate is live mb1 scope/breach verification after fleet standards sync;
+  product-side lazy startup/paging evidence is separate and recorded above.

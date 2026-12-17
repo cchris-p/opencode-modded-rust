@@ -17,8 +17,10 @@ use ratatui::{
 use super::message_palette;
 use super::sidebar::SidebarState;
 use crate::components::{Prompt, Sidebar};
-use crate::context::{AppContext, Message, MessagePart, MessageRole, SessionStatus, SidebarMode};
-use crate::ui::{workspace_location_label, CopyRow};
+use crate::context::{
+    AppContext, Message, MessagePart, MessageRole, SessionStatus, SidebarMode, TranscriptLoadKind,
+};
+use crate::ui::{session_title_display, workspace_location_label, CopyRow};
 
 const SIDEBAR_WIDTH: u16 = 42;
 const HEADER_NARROW_THRESHOLD: u16 = 80;
@@ -101,6 +103,19 @@ struct MessageRenderCtx<'a> {
     awaiting_input: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollEdgeRequest {
+    Older,
+    Newer,
+}
+
+#[derive(Clone, Debug)]
+pub enum PendingScroll {
+    Top,
+    Bottom,
+    Message(String),
+}
+
 pub struct SessionView {
     context: Arc<AppContext>,
     session_id: String,
@@ -138,6 +153,10 @@ pub struct SessionView {
     sidebar_state: SidebarState,
     sidebar_close_button_area: Option<Rect>,
     sidebar_open_button_area: Option<Rect>,
+    /// User scroll hit a page edge; App turns this into a paged load.
+    scroll_edge_request: Option<ScrollEdgeRequest>,
+    /// Anchor to apply once the next page's line heights are measured.
+    pending_scroll: Option<PendingScroll>,
 }
 
 impl SessionView {
@@ -167,6 +186,8 @@ impl SessionView {
             sidebar_state: SidebarState::default(),
             sidebar_close_button_area: None,
             sidebar_open_button_area: None,
+            scroll_edge_request: None,
+            pending_scroll: None,
         }
     }
 
@@ -400,6 +421,7 @@ impl SessionView {
             .get(&self.session_id)
             .map(|s| s.title.as_str())
             .unwrap_or("New Session");
+        let display_title = session_title_display(title);
 
         let messages = session_ctx
             .messages
@@ -436,19 +458,19 @@ impl SessionView {
 
         let content = if is_narrow {
             let mut lines = vec![Line::from(vec![Span::styled(
-                format!(" # {}", title),
+                format!(" {}", display_title),
                 Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
             )])];
             if let Some(info) = context_and_cost {
                 lines.push(Line::from(Span::styled(
-                    format!("   {}", info),
+                    format!(" {}", info),
                     Style::default().fg(theme.text_muted),
                 )));
             }
             lines
         } else {
             let title_span = Span::styled(
-                format!(" # {}", title),
+                format!(" {}", display_title),
                 Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
             );
 
@@ -456,7 +478,7 @@ impl SessionView {
             if let Some(right_text) = context_and_cost {
                 let right_text_len = right_text.len();
                 let available = area.width as usize;
-                let title_display_len = title.len() + 3; // " # " prefix
+                let title_display_len = display_title.len() + 1; // leading space
                 if available > title_display_len + right_text_len + 2 {
                     let padding = available.saturating_sub(title_display_len + right_text_len + 2);
                     title_line_spans.push(Span::raw(" ".repeat(padding)));
@@ -842,6 +864,31 @@ impl SessionView {
         if was_near_bottom || self.scroll_offset > max_scroll {
             self.scroll_offset = max_scroll;
         }
+        let mut pending_focus: Option<String> = None;
+        if let Some(pending) = self.pending_scroll.take() {
+            self.scroll_offset = match pending {
+                PendingScroll::Top => 0,
+                PendingScroll::Bottom => max_scroll,
+                PendingScroll::Message(target_id) => {
+                    let mut line = 0usize;
+                    let mut found = None;
+                    for (pos, &idx) in order.iter().enumerate() {
+                        let spacing = ordered_spacing(messages, &order, pos);
+                        if messages[idx].id == target_id {
+                            found = Some(line + spacing);
+                            break;
+                        }
+                        line += spacing + heights[idx];
+                    }
+                    if let Some(line) = found {
+                        pending_focus = Some(target_id);
+                        line.min(max_scroll)
+                    } else {
+                        self.scroll_offset.min(max_scroll)
+                    }
+                }
+            };
+        }
 
         // Bounded render window around the viewport (plus overscan) so the
         // Paragraph only ever wraps window-relative lines.
@@ -926,6 +973,9 @@ impl SessionView {
             cursor = body_end;
         }
 
+        if let Some(id) = pending_focus {
+            self.focused_message = Some(id);
+        }
         // A selected message paints an orange bar at its left frame. Derive the
         // per-line flag from the same message mapping the click/hover paths use,
         // so the bar always marks the message Message Actions will act on.
@@ -972,6 +1022,42 @@ impl SessionView {
             .scroll((window_scroll, 0));
 
         frame.render_widget(paragraph, messages_area);
+        if let Some(window) = session_ctx.transcript_window(&self.session_id) {
+            if let Some(loading) = window.loading {
+                let (label, at_top) = match loading {
+                    TranscriptLoadKind::Older => (" Loading older messages… ", true),
+                    TranscriptLoadKind::Newer => (" Loading newer messages… ", false),
+                    TranscriptLoadKind::Jump => (" Loading message… ", true),
+                };
+                let y = if at_top {
+                    messages_area.y
+                } else {
+                    messages_area
+                        .y
+                        .saturating_add(messages_area.height.saturating_sub(1))
+                };
+                let indicator = Rect {
+                    x: messages_area.x.saturating_add(1),
+                    y,
+                    width: messages_area
+                        .width
+                        .saturating_sub(2)
+                        .min(label.chars().count() as u16 + 2),
+                    height: 1,
+                };
+                if indicator.width > 0 && indicator.height > 0 {
+                    frame.render_widget(
+                        Paragraph::new(label).style(
+                            Style::default()
+                                .fg(theme.primary)
+                                .bg(theme.background_element)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        indicator,
+                    );
+                }
+            }
+        }
         if let Some(scroll_area) = scrollbar_area {
             let mut scrollbar_state = ScrollbarState::new(self.rendered_line_count)
                 .position(self.scroll_offset)
@@ -1182,9 +1268,21 @@ impl SessionView {
         self.sidebar_state.scroll_down_at(col, row)
     }
 
+    /// Return and clear a page-edge request produced by user scrolling.
+    pub fn take_scroll_edge_request(&mut self) -> Option<ScrollEdgeRequest> {
+        self.scroll_edge_request.take()
+    }
+
+    /// Queue an anchor to apply after the next page's layout is measured.
+    pub fn set_pending_scroll(&mut self, pending: PendingScroll) {
+        self.pending_scroll = Some(pending);
+    }
+
     pub fn scroll_up(&mut self) {
         if self.scroll_offset > 0 {
             self.scroll_offset -= 1;
+        } else {
+            self.scroll_edge_request = Some(ScrollEdgeRequest::Older);
         }
     }
 
@@ -1192,18 +1290,30 @@ impl SessionView {
         let max_scroll = self.max_scroll_offset();
         if self.scroll_offset < max_scroll {
             self.scroll_offset += 1;
+        } else {
+            self.scroll_edge_request = Some(ScrollEdgeRequest::Newer);
         }
     }
 
     pub fn scroll_up_by(&mut self, lines: usize) {
         let lines = lines.max(1);
-        self.scroll_offset = self.scroll_offset.saturating_sub(lines);
+        if lines >= self.scroll_offset {
+            self.scroll_offset = 0;
+            self.scroll_edge_request = Some(ScrollEdgeRequest::Older);
+        } else {
+            self.scroll_offset -= lines;
+        }
     }
 
     pub fn scroll_down_by(&mut self, lines: usize) {
         let lines = lines.max(1);
         let max_scroll = self.max_scroll_offset();
-        self.scroll_offset = self.scroll_offset.saturating_add(lines).min(max_scroll);
+        if self.scroll_offset.saturating_add(lines) >= max_scroll {
+            self.scroll_offset = max_scroll;
+            self.scroll_edge_request = Some(ScrollEdgeRequest::Newer);
+        } else {
+            self.scroll_offset += lines;
+        }
     }
 
     pub fn scroll_up_mouse(&mut self) {
@@ -1216,13 +1326,12 @@ impl SessionView {
 
     pub fn scroll_page_up(&mut self) {
         let step = self.messages_viewport_height.saturating_sub(1).max(1);
-        self.scroll_offset = self.scroll_offset.saturating_sub(step);
+        self.scroll_up_by(step);
     }
 
     pub fn scroll_page_down(&mut self) {
         let step = self.messages_viewport_height.saturating_sub(1).max(1);
-        let max_scroll = self.max_scroll_offset();
-        self.scroll_offset = (self.scroll_offset + step).min(max_scroll);
+        self.scroll_down_by(step);
     }
 
     /// Jump the transcript to the newest content and resume following so
@@ -3180,6 +3289,37 @@ mod tests {
         assert_eq!(draft, "pending draft");
     }
 
+    #[test]
+    fn header_title_strips_hash_prefix_and_markdown_emphasis() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        for width in [60u16, 100u16] {
+            let context = Arc::new(AppContext::new());
+            let session_id = context
+                .session
+                .write()
+                .create_session(Some("**Track the bug**".to_string()));
+            let prompt = Prompt::new(context.clone());
+            let mut session = SessionView::new(context.clone(), session_id);
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).expect("terminal");
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), &prompt);
+                })
+                .expect("draw");
+            assert!(
+                row_containing(&terminal, "Track the bug").len() == 1,
+                "width {width}: cleaned title must render in the header"
+            );
+            assert!(
+                row_containing(&terminal, "**").is_empty()
+                    && row_containing(&terminal, "# Track").is_empty(),
+                "width {width}: header must not show markdown emphasis or a # prefix"
+            );
+        }
+    }
+
     fn message(id: &str, role: MessageRole, text: &str, completed: bool) -> Message {
         Message {
             id: id.to_string(),
@@ -4590,5 +4730,88 @@ mod tests {
         let mut session = SessionView::new(context.clone(), session_id.clone());
         session.scroll_to_message("m2");
         assert_eq!(session.focused_message(), Some("m2"));
+    }
+
+    #[test]
+    fn page_edge_and_loading_indicator_are_bounded_to_loaded_page() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        *context.show_header.write() = false;
+        let session_id = "paged-view".to_string();
+        let messages: Vec<Message> = (0..20)
+            .map(|i| {
+                message(
+                    &format!("p{i}"),
+                    if i % 2 == 0 {
+                        MessageRole::User
+                    } else {
+                        MessageRole::Assistant
+                    },
+                    &format!("page body line {i}"),
+                    true,
+                )
+            })
+            .collect();
+        {
+            let mut session_ctx = context.session.write();
+            session_ctx.set_paged_messages(
+                &session_id,
+                messages,
+                Some("100:p0".to_string()),
+                Some("119:p19".to_string()),
+                true,
+                false,
+                Some(200),
+            );
+            session_ctx.begin_transcript_load(&session_id, TranscriptLoadKind::Older);
+        }
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id.clone());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                session.render(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+        assert!(
+            !row_containing(&terminal, "Loading older messages").is_empty(),
+            "page load must show a visible loading indicator"
+        );
+
+        session.scroll_up_by(1);
+        session.scroll_up_by(1000);
+        assert_eq!(
+            session.take_scroll_edge_request(),
+            Some(ScrollEdgeRequest::Older),
+            "scrolling past the top asks for an older page"
+        );
+
+        // Replacing the page and queuing Bottom must anchor after measuring
+        // the new page instead of using the old page's line total.
+        {
+            let mut session_ctx = context.session.write();
+            session_ctx.set_paged_messages(
+                &session_id,
+                vec![
+                    message("old0", MessageRole::User, "old page line 0", true),
+                    message("old1", MessageRole::Assistant, "old page line 1", true),
+                ],
+                None,
+                Some("99:old1".to_string()),
+                false,
+                true,
+                Some(200),
+            );
+        }
+        session.set_pending_scroll(PendingScroll::Bottom);
+        terminal
+            .draw(|frame| {
+                session.render(frame, frame.size(), &prompt);
+            })
+            .expect("draw");
+        assert!(session.scroll_offset() <= session.max_scroll_offset());
+        assert!(session.rendered_line_count > 0);
     }
 }

@@ -103,7 +103,7 @@ impl RetrievalProvider for ScopemuxProvider {
             .collect();
 
         // SCOPE-019: use the persistent per-workspace map instead of creating a
-        // context per retrieval. BUG-111: never wait unbounded on a Tokio
+        // context per retrieval. BUG-116: never wait unbounded on a Tokio
         // worker; acquire off-runtime through spawn_blocking with a bounded
         // readiness timeout so an unready map degrades to generic retrieval
         // while the worker keeps building in the background.

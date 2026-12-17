@@ -135,6 +135,28 @@ pub struct MessageInfo {
     pub parts: Vec<MessagePart>,
 }
 
+/// Bounded transcript page response (FEAT-101).
+#[derive(Debug, Clone, Deserialize)]
+pub struct MessagePageResponse {
+    pub messages: Vec<MessageInfo>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    #[serde(default)]
+    pub has_older: bool,
+    #[serde(default)]
+    pub has_newer: bool,
+    #[serde(default)]
+    pub total_count: Option<u64>,
+}
+
+/// Lightweight user-prompt timeline entry (FEAT-101).
+#[derive(Debug, Clone, Deserialize)]
+pub struct TimelinePromptInfo {
+    pub id: String,
+    pub created_at: i64,
+    pub preview: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MessageTokensInfo {
     #[serde(default)]
@@ -1122,6 +1144,15 @@ impl ApiClient {
     }
 
     pub fn get_messages(&self, session_id: &str) -> anyhow::Result<Vec<MessageInfo>> {
+        Ok(self.get_messages_with_size(session_id)?.0)
+    }
+
+    /// Fetch messages and report the serialized response byte size for the
+    /// FEAT-102 sync-bytes dimension.
+    pub fn get_messages_with_size(
+        &self,
+        session_id: &str,
+    ) -> anyhow::Result<(Vec<MessageInfo>, usize)> {
         let url = format!("{}/session/{}/message", self.base_url, session_id);
 
         let response = self.client.get(&url).send()?;
@@ -1132,8 +1163,60 @@ impl ApiClient {
             anyhow::bail!("Failed to get messages: {} - {}", status, text);
         }
 
-        let messages: Vec<MessageInfo> = response.json()?;
-        Ok(messages)
+        let body = response.bytes()?;
+        let bytes = body.len();
+        let messages: Vec<MessageInfo> = serde_json::from_slice(&body)?;
+        Ok((messages, bytes))
+    }
+
+    /// Fetch one bounded transcript page (FEAT-101).
+    pub fn get_message_page_with_size(
+        &self,
+        session_id: &str,
+        limit: usize,
+        before: Option<&str>,
+        after: Option<&str>,
+        around: Option<&str>,
+    ) -> anyhow::Result<(MessagePageResponse, usize)> {
+        let url = format!("{}/session/{}/messages", self.base_url, session_id);
+        let mut params: Vec<(&str, String)> = vec![("limit", limit.to_string())];
+        if let Some(before) = before {
+            params.push(("before", before.to_string()));
+        }
+        if let Some(after) = after {
+            params.push(("after", after.to_string()));
+        }
+        if let Some(around) = around {
+            params.push(("around", around.to_string()));
+        }
+        let response = self.client.get(&url).query(&params).send()?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().unwrap_or_default();
+            anyhow::bail!("Failed to get message page: {} - {}", status, text);
+        }
+        let body = response.bytes()?;
+        let bytes = body.len();
+        let page: MessagePageResponse = serde_json::from_slice(&body)?;
+        Ok((page, bytes))
+    }
+
+    /// Fetch the lightweight user-prompt timeline for timeline jumps.
+    pub fn get_message_timeline_with_size(
+        &self,
+        session_id: &str,
+    ) -> anyhow::Result<(Vec<TimelinePromptInfo>, usize)> {
+        let url = format!("{}/session/{}/timeline", self.base_url, session_id);
+        let response = self.client.get(&url).send()?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().unwrap_or_default();
+            anyhow::bail!("Failed to get session timeline: {} - {}", status, text);
+        }
+        let body = response.bytes()?;
+        let bytes = body.len();
+        let entries: Vec<TimelinePromptInfo> = serde_json::from_slice(&body)?;
+        Ok((entries, bytes))
     }
 
     pub fn get_lsp_servers(&self) -> anyhow::Result<Vec<LspServerStatusInfo>> {

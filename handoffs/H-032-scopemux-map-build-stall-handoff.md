@@ -1,6 +1,6 @@
 ---
 id: "H-032"
-title: "BUG-111 + BUG-112: ScopeMux map-build stall and log flood - Handoff"
+title: "BUG-116 + BUG-112: ScopeMux map-build stall and log flood - Handoff"
 status: "complete"
 created: "2026-12-15"
 updated: "2026-12-16"
@@ -8,10 +8,14 @@ owner: ""
 target: "development"
 blocked_reason: ""
 needs_human: ""
-items: ["BUG-111", "BUG-112"]
+items: ["BUG-116", "BUG-112"]
 ---
 
-# BUG-111 + BUG-112: ScopeMux map-build stall and log flood - Handoff
+# BUG-116 + BUG-112: ScopeMux map-build stall and log flood - Handoff
+
+> **ID correction (2026-12-16):** the ScopeMux map-build card is now
+> `BUG-116` (originally filed/merged as `BUG-111`); `BUG-111` is the earlier
+> child-task permission card. PR/commit history may retain the old id.
 
 ## Objective
 
@@ -19,7 +23,7 @@ A ScopeMux-enabled ORT session stalls with no assistant output when a file-seed
 prompt is sent on a workspace that contains a large vendored tree. Two coupled
 defects cause it:
 
-- **BUG-111 (P1):** the initial workspace map build runs synchronously inside the
+- **BUG-116 (P1):** the initial workspace map build runs synchronously inside the
   async prompt retrieval path, with no timeout and no degrade-to-generic, so the
   turn blocks indefinitely. Map discovery also indexes `vendor/` trees.
 - **BUG-112 (P2):** the shipped native `scopemux-core` artifact emits unbounded
@@ -35,7 +39,7 @@ flooding stderr.
 
 ## Included Board Items
 
-- `BUG-111` ScopeMux initial map build blocks the prompt turn with no timeout or
+- `BUG-116` ScopeMux initial map build blocks the prompt turn with no timeout or
   generic fallback (session appears stalled)
 - `BUG-112` scopemux-core native artifact emits unbounded debug logging during
   map build
@@ -47,11 +51,11 @@ One incident, two independently fixable surfaces:
 - `BUG-112` is the native core build/packaging + Rust adapter logging surface
   (`scripts/package-native-artifacts.sh`, `crates/opencode-scopemux/build.rs`,
   the pinned `third_party/scopemux-core`, adapter log routing).
-- `BUG-111` is the Rust runtime surface (`opencode-scopemux` supervisor/provider,
+- `BUG-116` is the Rust runtime surface (`opencode-scopemux` supervisor/provider,
   `opencode-session` retrieval fallback, `opencode-types` discovery exclusions).
 
 They are separable, independently reviewable PRs. They compose in one handoff
-because they are the same failure and `BUG-111`'s latency/QA measurement is much
+because they are the same failure and `BUG-116`'s latency/QA measurement is much
 cleaner once `BUG-112`'s log flood is gone. Both block a clean `SCOPE-020` pass
 ("no wedges").
 
@@ -93,9 +97,9 @@ Root-cause pointers:
 ## Dependency Order
 
 - Explicit dependencies: none (neither card names the other as a hard blocker).
-- Inferred: **BUG-112 → BUG-111** for sequencing/measurement. The log flood
+- Inferred: **BUG-112 → BUG-116** for sequencing/measurement. The log flood
   dominates map-build time and stderr; fixing `BUG-112` first gives clean
-  latency numbers and QA logs. `BUG-111` can be developed in parallel but should
+  latency numbers and QA logs. `BUG-116` can be developed in parallel but should
   merge after (or together with) `BUG-112`.
 - `SCOPE-020` (owner-QA gate) remains blocked by these defects; do not move
   ScopeMux cards or `DECISION-*` forward in this handoff.
@@ -105,10 +109,10 @@ Root-cause pointers:
 | PR | Board Items | Branch | Why this grouping | Merge rule |
 |---|---|---|---|---|
 | 1 | `BUG-112` | `bug/BUG-112-scopemux-core-logging` | Native artifact/build + adapter logging is one coherent surface; no runtime behavior change | Merge first (or batch with PR 2 if both green) |
-| 2 | `BUG-111` | `bug/BUG-111-scopemux-map-build-nonblocking` | Supervisor + retrieval fallback + discovery exclusion must land together to satisfy "turn completes" + "vendor excluded" | Merge after PR 1, or same batch when PR 1 is merged |
+| 2 | `BUG-116` | `bug/BUG-116-scopemux-map-build-nonblocking` | Supervisor + retrieval fallback + discovery exclusion must land together to satisfy "turn completes" + "vendor excluded" | Merge after PR 1, or same batch when PR 1 is merged |
 
 Every PR title/body must reference its board item ID (PR 1: `BUG-112`; PR 2:
-`BUG-111`). Branch from `development`.
+`BUG-116`). Branch from `development`.
 
 ## Merge Target
 
@@ -119,12 +123,12 @@ not define deployment to `main`.
 ## Merge Strategy
 
 - PR 1 (`BUG-112`) may merge independently once its checks pass.
-- PR 2 (`BUG-111`) may merge once PR 1 has merged (recommended) or may stay open
+- PR 2 (`BUG-116`) may merge once PR 1 has merged (recommended) or may stay open
   and batch-merge with PR 1 if both are green and reviewed together.
 - Conditions for separate merges: each PR still passes its own tests plus
   `cargo fmt --all --check` and the relevant crate tests.
 - Conditions for batch merge: both PRs touch `crates/opencode-scopemux` and
-  `BUG-111`'s QA must be measured without the log flood; merge as a batch into
+  `BUG-116`'s QA must be measured without the log flood; merge as a batch into
   `development`, then run QA once on the merged result.
 
 ## Implementation Requirements (summary; full detail on the cards)
@@ -142,7 +146,7 @@ not define deployment to `main`.
 4. Bound/rotate server stderr.
 5. Verify from the packaged binary, not just `cargo run`.
 
-### BUG-111
+### BUG-116
 
 1. Never block the prompt turn on initial map build. Run `acquire`/
    `build_initial` via `spawn_blocking` (or make the supervisor async); wait at
@@ -172,7 +176,7 @@ the owner to click through the TUI):
   deepseek profile, use a workspace `opencode.jsonc` with the
   `deepseek-experiment` profile and prompt with
   `model: opencode-go/deepseek-v4.1-flash`.
-- **Regression for BUG-111:** create a workspace with a small vendored tree
+- **Regression for BUG-116:** create a workspace with a small vendored tree
   (e.g. copy `c-alpha-bank/src/account.c` plus a `vendor/` dir of `.c` files and
   `vendor/curl`-like files), send a file-seeded prompt, and assert:
   - the `retrieval provider selected` line appears within the bounded timeout
@@ -194,21 +198,21 @@ the owner to click through the TUI):
 After all PRs in this handoff are merged into `development`:
 
 - Delete local branches: `bug/BUG-112-scopemux-core-logging`,
-  `bug/BUG-111-scopemux-map-build-nonblocking`.
+  `bug/BUG-116-scopemux-map-build-nonblocking`.
 - Delete the corresponding remote branches.
 - Do not delete branches for still-open PRs or unrelated branches.
 
 ## Execution Sequence
 
 1. Confirm `git branch --show-current` is `development` and worktree clean.
-2. Read `BUG-111` and `BUG-112` in full plus
+2. Read `BUG-116` and `BUG-112` in full plus
    `invariants/workspace-intelligence.md` and `wiki/workspace-intelligence.md`.
 3. **PR 1 (`BUG-112`):** branch `bug/BUG-112-scopemux-core-logging`; inspect the
    pinned core + artifact build, silence production logging, add the default-off
    adapter log control, resolve the `untracked memory` warning, rebuild the native
    artifact, verify from the packaged binary. Commit, open PR to `development`,
    merge when green.
-4. **PR 2 (`BUG-111`):** branch `bug/BUG-111-scopemux-map-build-nonblocking`;
+4. **PR 2 (`BUG-116`):** branch `bug/BUG-116-scopemux-map-build-nonblocking`;
    implement the non-blocking bounded build + generic fallback + `vendor`
    exclusion + tests. Commit, open PR to `development`, merge when green (or
    batch with PR 1 when both are ready).
@@ -224,7 +228,7 @@ After all PRs in this handoff are merged into `development`:
 Stopped before implementation for handoff (`status` remains `open`; no PRs
 opened, neither card changed lane):
 
-- Read this handoff, `BUG-111`, `BUG-112`,
+- Read this handoff, `BUG-116`, `BUG-112`,
   `invariants/workspace-intelligence.md`, and `wiki/workspace-intelligence.md`
   in full.
 - Completed source inspection for `BUG-112` (findings recorded on the card):
@@ -232,7 +236,7 @@ opened, neither card changed lane):
   `log_info` straight to stderr; `memory_debug` is uninitialized in the Rust
   native path, causing benign per-free `Attempt to free untracked memory`
   warnings; server stderr goes to `server.log` with no cap/rotation.
-- Confirmed the `BUG-111` blocking path in
+- Confirmed the `BUG-116` blocking path in
   `crates/opencode-scopemux/src/{provider,supervisor}.rs`,
   `crates/opencode-session/src/{prompt,retrieval}.rs`,
   `crates/opencode-types/src/workspace.rs`, and the QA scripts.
@@ -240,12 +244,12 @@ opened, neither card changed lane):
   committed.
 - Next action: start PR 1 on `bug/BUG-112-scopemux-core-logging` from
   `development` in a fresh worktree (the main checkout may be occupied by
-  another session), then PR 2 on `bug/BUG-111-scopemux-map-build-nonblocking`.
+  another session), then PR 2 on `bug/BUG-116-scopemux-map-build-nonblocking`.
 
 ## Closeout (2026-12-16)
 
 - PR 1 `BUG-112`: merged as #282 (`38fc29d`), branch deleted.
-- PR 2 `BUG-111`: merged as #283 (`dc162fe`), branch deleted.
+- PR 2 `BUG-116`: merged as #283 (`dc162fe`), branch deleted.
 - Upstream `scopemux-core` fixes merged (#38 logging/memory-debug, #39 direct
   debug prints, #40 C compliance return code); pinned revision bumped to
   `b116e1e876088958128b07d23f3822ae7a8b1f5c`.
@@ -253,21 +257,21 @@ opened, neither card changed lane):
   timeout fallback both completed turns; `provider=scopemux profile="deepseek-experiment"
   ... candidates=18` and `provider=generic ... fallback_reason="provider_unavailable"`
   were observed; vendor/ excluded; server log bounded at ~5 KB with zero core
-  debug/warning spam. Full evidence is recorded on `BUG-111` and `BUG-112`.
-- `BUG-111` and `BUG-112` moved to `qa`; `SCOPE-020` updated and remains
+  debug/warning spam. Full evidence is recorded on `BUG-116` and `BUG-112`.
+- `BUG-116` and `BUG-112` moved to `qa`; `SCOPE-020` updated and remains
   owner-gated in `todo`; no other ScopeMux/`DECISION-*` cards advanced; no
   deployment to `main`.
 - Local and remote `bug/BUG-112-scopemux-core-logging` and
-  `bug/BUG-111-scopemux-map-build-nonblocking` branches removed.
+  `bug/BUG-116-scopemux-map-build-nonblocking` branches removed.
 
 ## Next Agent Instructions
 
 **Current state:** H-032 is complete on `development` (`5d99ea2`): PR #282
-(`38fc29d`, BUG-112) and PR #283 (`dc162fe`, BUG-111) are merged; upstream
+(`38fc29d`, BUG-112) and PR #283 (`dc162fe`, BUG-116) are merged; upstream
 `scopemux-core` pin is `b116e1e876088958128b07d23f3822ae7a8b1f5c`. Both cards
 are in `boards/qa`; `SCOPE-020` is still `todo` and owner-gated.
 
-**Start here:** read `boards/qa/BUG-111-...md`, `boards/qa/BUG-112-...md`, and
+**Start here:** read `boards/qa/BUG-116-...md`, `boards/qa/BUG-112-...md`, and
 `boards/todo/ScopeMux live-usage and owner-QA gate.md`.
 
 **Verify:** use the merged development packaged binary, not a stale worktree
@@ -302,13 +306,13 @@ passes. Generic fallback returns no retrieval candidate for `file://` seed
 URLs (the attached file part still reaches the model and the turn completes).
 
 **Gates:** `SCOPE-020` remains owner-gated (owner live daily-driver usage,
-`scripts/qa/ort-qa.sh all` on shipped artifact, explicit sign-off). BUG-111 and
+`scripts/qa/ort-qa.sh all` on shipped artifact, explicit sign-off). BUG-116 and
 BUG-112 wait in `qa` until that owner verification; do not advance
 `DECISION-*` or other ScopeMux cards.
 
 **Do not:** deploy to `main`, move cards to `done` without QA/owner direction,
 or claim QA from a stale shared build tree.
 
-**References:** `boards/qa/BUG-111-scopemux-map-build-blocks-prompt-turn.md`,
+**References:** `boards/qa/BUG-116-scopemux-map-build-blocks-prompt-turn.md`,
 `boards/qa/BUG-112-scopemux-core-unbounded-debug-logging.md`,
 `boards/todo/ScopeMux live-usage and owner-QA gate.md`, `wiki/workspace-intelligence.md`.

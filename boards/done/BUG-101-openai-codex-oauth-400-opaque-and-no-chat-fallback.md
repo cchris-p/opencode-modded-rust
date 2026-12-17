@@ -7,7 +7,7 @@ area: "BUG"
 spec: "docs/provider-setup.md"
 status: "done"
 created: "2026-12-12"
-updated: "2026-12-12"
+updated: "2026-12-16"
 ---
 
 # OpenAI Codex OAuth path returns an opaque 400 for non-Codex model ids and skips the chat-completions fallback
@@ -23,7 +23,7 @@ updated: "2026-12-12"
   custom-fetch proxy + transport selection).
 - Related: `START-029` (Codex 5.5 compatibility, still in refinement),
   `BUG-091` (provider stream silently treated as complete),
-  `BUG-067` (empty-assistant-turn 400 wedge), archived
+  `BUG-118` (empty-assistant-turn 400 wedge; formerly BUG-067), held
   `match-vanilla-codex-authentication-parity`.
 
 ## Symptoms

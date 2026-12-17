@@ -10,7 +10,7 @@ for `BUG-060`.
 
 ## Background
 
-On the `odn` profile (`novita-ai/deepseek/deepseek-r1-0528`), the model sometimes
+On the Novita DeepSeek R1 profile (`ort --model novita-ai/deepseek/deepseek-r1-0528`), the model sometimes
 returns a tool call as DeepSeek's native special-token text inside `content`
 instead of an OpenAI `tool_calls` array:
 

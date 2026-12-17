@@ -7,7 +7,7 @@ area: "START"
 spec: ""
 status: "qa"
 created: "2026-11-05"
-updated: "2026-12-04"
+updated: "2026-12-16"
 ---
 
 # Image/file attachments dropped in the prompt loop
@@ -20,7 +20,7 @@ the user message but **never reach the provider request**. The model receives
 only the text part, so it reports that no image was attached.
 
 Found while building image support for the VaM `image-interpretation` skill
-(ORT profile `ort-novita-ai`, model `novita-ai/deepseek/deepseek-v4.1-flash`).
+(ORT, model `novita-ai/deepseek/deepseek-v4.1-flash`).
 
 ## Root causes
 

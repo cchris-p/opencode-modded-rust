@@ -13,7 +13,10 @@
 
 use std::time::Instant;
 
-use opencode_util::perf::{self, PerfSample, PERF_SCHEMA_VERSION};
+use opencode_util::perf::{self, HistoryStats, PerfSample, PERF_SCHEMA_VERSION};
+
+use crate::message::{MessageRole, PartType, SessionMessage};
+use crate::Session;
 
 /// Which terminal state a turn reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +59,7 @@ pub struct TurnPerf {
     outcome: TurnOutcome,
     error: Option<String>,
     retry_count: u32,
+    history: Option<HistoryStats>,
 
     step_start: Option<Instant>,
     step_first_token: Option<Instant>,
@@ -92,6 +96,7 @@ impl TurnPerf {
             outcome: TurnOutcome::Running,
             error: None,
             retry_count: 0,
+            history: None,
             step_start: None,
             step_first_token: None,
             step_last_token: None,
@@ -167,6 +172,11 @@ impl TurnPerf {
         }
     }
 
+    /// Attach the session-history dimensions measured at turn start/end.
+    pub fn set_history(&mut self, history: HistoryStats) {
+        self.history = Some(history);
+    }
+
     pub fn mark_completed(&mut self) {
         self.outcome = TurnOutcome::Completed;
     }
@@ -206,12 +216,7 @@ impl TurnPerf {
     }
 
     fn is_local_endpoint(&self) -> bool {
-        let provider = self.provider_id.to_ascii_lowercase();
-        provider.contains("ollama")
-            || provider.contains("llama")
-            || provider.contains("local")
-            || provider.contains("lmstudio")
-            || provider.contains("vllm")
+        perf::endpoint_kind_for_provider(&self.provider_id) == "local"
     }
 
     fn build_sample(&self) -> PerfSample {
@@ -220,11 +225,10 @@ impl TurnPerf {
         } else {
             None
         };
-        let workspace_repo = self.directory.as_deref().and_then(|dir| {
-            std::path::Path::new(dir)
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-        });
+        let workspace_repo = self
+            .directory
+            .as_deref()
+            .and_then(perf::repo_name_from_directory);
         PerfSample {
             schema_version: PERF_SCHEMA_VERSION,
             record_type: "turn".to_string(),
@@ -242,14 +246,7 @@ impl TurnPerf {
             agent_role: self.agent.clone(),
             plan_mode: self.agent.as_deref().map(|agent| agent == "plan"),
             thinking: None,
-            endpoint_kind: Some(
-                if self.is_local_endpoint() {
-                    "local"
-                } else {
-                    "hosted"
-                }
-                .to_string(),
-            ),
+            endpoint_kind: Some(perf::endpoint_kind_for_provider(&self.provider_id).to_string()),
             target_endpoint_host: None,
             tokens_input: Some(self.input_tokens),
             tokens_output: Some(self.output_tokens),
@@ -260,7 +257,7 @@ impl TurnPerf {
             ttft_ms: self.ttft_ms,
             decode_ms: Some(self.decode_ms),
             decode_tokens: Some(self.output_tokens),
-            decode_tok_s,
+            decode_tok_s: decode_tok_s,
             turn_latency_ms: Some(self.start.elapsed().as_secs_f64() * 1000.0),
             step_count: Some(self.steps),
             step_latency_ms: Some(self.step_latency_ms.clone()),
@@ -270,6 +267,10 @@ impl TurnPerf {
             quota_402_count: Some(0),
             finish_reason: self.finish_reason.clone(),
             outcome: Some(self.outcome.as_str().to_string()),
+            history_message_count: self.history.map(|history| history.message_count),
+            history_part_count: self.history.map(|history| history.part_count),
+            history_bytes: self.history.map(|history| history.bytes),
+            history_timeline_count: self.history.map(|history| history.prompt_count),
             tui_draw_ms: None,
             tui_sync_ms: None,
             tui_starvation_events: None,
@@ -278,6 +279,7 @@ impl TurnPerf {
             gpu_vram_total_mb: None,
             gpu_util_pct: None,
             cold_prefill: None,
+            ..Default::default()
         }
     }
 
@@ -310,6 +312,103 @@ impl TurnPerf {
 impl Drop for TurnPerf {
     fn drop(&mut self) {
         self.emit();
+    }
+}
+
+/// Estimate session-history dimensions from the in-memory session.
+pub fn session_history_stats(session: &Session) -> HistoryStats {
+    messages_history_stats(&session.messages)
+}
+
+/// Estimate message/part/byte/prompt counts without serializing the transcript.
+pub fn messages_history_stats(messages: &[SessionMessage]) -> HistoryStats {
+    let mut stats = HistoryStats {
+        message_count: messages.len() as u64,
+        ..Default::default()
+    };
+    for message in messages {
+        stats.part_count = stats.part_count.saturating_add(message.parts.len() as u64);
+        if message.role == MessageRole::User {
+            stats.prompt_count = stats.prompt_count.saturating_add(1);
+        }
+        let mut bytes = 128u64;
+        for (key, value) in &message.metadata {
+            bytes = bytes
+                .saturating_add(key.len() as u64)
+                .saturating_add(json_estimate_bytes(value));
+        }
+        for part in &message.parts {
+            bytes = bytes
+                .saturating_add(64)
+                .saturating_add(part_bytes(&part.part_type));
+        }
+        stats.bytes = stats.bytes.saturating_add(bytes);
+    }
+    stats
+}
+
+fn part_bytes(part: &PartType) -> u64 {
+    match part {
+        PartType::Text { text, .. } => text.len() as u64,
+        PartType::ToolCall { id, name, input } => (id.len() as u64)
+            .saturating_add(name.len() as u64)
+            .saturating_add(json_estimate_bytes(input)),
+        PartType::ToolResult { content, .. } => content.len() as u64,
+        PartType::Reasoning { text } => text.len() as u64,
+        PartType::File {
+            url,
+            filename,
+            mime,
+        } => (url.len() as u64)
+            .saturating_add(filename.len() as u64)
+            .saturating_add(mime.len() as u64),
+        PartType::StepStart { id, name } => (id.len() as u64).saturating_add(name.len() as u64),
+        PartType::StepFinish { output, .. } => {
+            output.as_deref().map(|s| s.len() as u64).unwrap_or(0)
+        }
+        PartType::Snapshot { content } => content.len() as u64,
+        PartType::Patch {
+            old_string,
+            new_string,
+            filepath,
+        } => (old_string.len() as u64)
+            .saturating_add(new_string.len() as u64)
+            .saturating_add(filepath.len() as u64),
+        PartType::Agent { name, status } => (name.len() as u64).saturating_add(status.len() as u64),
+        PartType::Subtask {
+            id,
+            description,
+            status,
+        } => (id.len() as u64)
+            .saturating_add(description.len() as u64)
+            .saturating_add(status.len() as u64),
+        PartType::Retry { reason, .. } => reason.len() as u64,
+        PartType::Compaction { summary } => summary.len() as u64,
+    }
+}
+
+fn json_estimate_bytes(value: &serde_json::Value) -> u64 {
+    match value {
+        serde_json::Value::Null => 4,
+        serde_json::Value::Bool(value) => {
+            if *value {
+                4
+            } else {
+                5
+            }
+        }
+        serde_json::Value::Number(number) => number.to_string().len() as u64,
+        serde_json::Value::String(text) => text.len() as u64 + 2,
+        serde_json::Value::Array(items) => items.iter().fold(2u64, |acc, item| {
+            acc.saturating_add(json_estimate_bytes(item))
+                .saturating_add(1)
+        }),
+        serde_json::Value::Object(map) => map.iter().fold(2u64, |acc, (key, value)| {
+            acc.saturating_add(key.len() as u64)
+                .saturating_add(3)
+                .saturating_add(json_estimate_bytes(value))
+                .saturating_add(1)
+        }),
     }
 }
 
@@ -356,6 +455,30 @@ mod tests {
         assert_eq!(TurnOutcome::Completed.as_str(), "completed");
         assert_eq!(TurnOutcome::Aborted.as_str(), "aborted");
         assert_eq!(TurnOutcome::Error.as_str(), "error");
+    }
+
+    #[test]
+    fn history_stats_count_messages_parts_and_bytes() {
+        let mut session = Session::new("project", "/tmp/workspace");
+        let user = crate::message::SessionMessage::user(&session.id, "hello world");
+        let mut assistant = crate::message::SessionMessage::assistant(&session.id);
+        assistant.add_text("answer");
+        assistant.add_tool_call("call_1", "read", serde_json::json!({"path": "a.rs"}));
+        session.messages.push(user);
+        session.messages.push(assistant);
+        let stats = session_history_stats(&session);
+        assert_eq!(stats.message_count, 2);
+        assert_eq!(stats.part_count, 3);
+        assert_eq!(stats.prompt_count, 1);
+        assert!(stats.bytes > 0);
+        let sample = PerfSample {
+            schema_version: PERF_SCHEMA_VERSION,
+            record_type: "turn".to_string(),
+            created_at: 0,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&sample).unwrap();
+        assert!(!json.contains("hello world"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 ---
-id: "BUG-090"
+id: "BUG-117"
 title: "Show the running ORT version instead of the hardcoded 2026.02.23 date"
 priority: "P2"
 type: "bug"
@@ -7,10 +7,15 @@ area: "BUG"
 spec: "docs/opencode-tui.md"
 status: "qa"
 created: "2026-12-06"
-updated: "2026-12-06"
+updated: "2026-12-16"
 ---
 
 # Show the running ORT version instead of the hardcoded 2026.02.23 date
+
+> **ID correction (2026-12-16):** originally filed as `BUG-090`; renumbered
+> `BUG-117` to remove the collision with the slow-startup Ollama-probe card,
+> which owns `BUG-090` in code comments and QA records. The historical branch
+> name below is unchanged.
 
 ## Summary
 

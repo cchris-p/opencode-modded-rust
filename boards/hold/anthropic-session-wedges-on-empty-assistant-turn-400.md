@@ -1,5 +1,5 @@
 ---
-id: "BUG-067"
+id: "BUG-118"
 title: "Anthropic session wedges on empty assistant turn: 400 text content blocks must be non-empty"
 priority: "P1"
 type: "bug"
@@ -7,9 +7,15 @@ area: "BUG"
 spec: "invariants/coding-session-behavior.md"
 status: "hold"
 created: "2026-12-04"
+updated: "2026-12-16"
 ---
 
 # Anthropic session wedges on empty assistant turn: 400 text content blocks must be non-empty
+
+> **ID correction (2026-12-16):** originally filed as `BUG-067`; renumbered
+> `BUG-118` because `BUG-067` belongs to the edit-replacer panic card
+> (`boards/done/BUG-067-edit-replacer-panic-on-truncating-edit.md`). This card
+> remains held/not pursued.
 
 ## Summary
 
@@ -42,7 +48,7 @@ enabled; it is not queued work. Held rather than fixed or investigated further.
 
 Session `ses_5568af9df70b4316bd0bf98a8e87c5d8` ("# Analyzing the TikTok Profile:
 @staticbetweenstations"), provider `anthropic`, model `claude-fable-5`.
-Full transcript: [`docs/transcripts/bug-067-anthropic-empty-assistant-wedge.md`](../../docs/transcripts/bug-067-anthropic-empty-assistant-wedge.md).
+Full transcript: [`docs/transcripts/bug-118-anthropic-empty-assistant-wedge.md`](../../docs/transcripts/bug-118-anthropic-empty-assistant-wedge.md).
 
 1. User prompt: `staticbetweenstations\n\ndocument tiktok profile ` (`prompt_tokens: 19743`).
 2. Assistant turn `msg_dc1b7d6a2ffeChMLuKHUISONmH` completes with
@@ -176,7 +182,7 @@ prompt re-sends it and fails forever.
 
 ## Notes
 
-- Evidence transcript: `docs/transcripts/bug-067-anthropic-empty-assistant-wedge.md`.
+- Evidence transcript: `docs/transcripts/bug-118-anthropic-empty-assistant-wedge.md`.
 - Primary files: `crates/opencode-provider/src/anthropic.rs`,
   `crates/opencode-session/src/llm.rs`, `crates/opencode-session/src/message_v2.rs`.
 - Observed on the deployed ORT binary (`88e050209e5ba587c15e761d8b7183f066acd2d7`)

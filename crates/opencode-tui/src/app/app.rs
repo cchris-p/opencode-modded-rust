@@ -24,17 +24,18 @@ use crate::components::{memory_banner_height, render_memory_banner};
 use crate::components::{
     Agent, AgentSelectDialog, AlertDialog, CommandPalette, ForkDialog, ForkEntry, HelpDialog,
     HomeView, McpDialog, McpItem, MessageAction, MessageActionItem, MessageActionsDialog, Model,
-    ModelSelectDialog, PermissionAction, PermissionPrompt, Prompt, PromptStashDialog,
-    ProviderDialog, QuestionOption, QuestionPrompt, QuestionRequest, QuestionType,
-    SessionDeleteState, SessionExportDialog, SessionItem, SessionListDialog, SessionRenameDialog,
-    SessionView, SettingsInputMode, SettingsView, SkillListDialog, SlashCommandPopup, StashItem,
-    StatusDialog, StatusLine, TagDialog, TaskKind, TextEdit, ThemeListDialog, ThemeOption,
-    TimelineDialog, TimelineEntry, Toast, ToastVariant, UpdateDialog,
+    ModelSelectDialog, PendingScroll, PermissionAction, PermissionPrompt, Prompt,
+    PromptStashDialog, ProviderDialog, QuestionOption, QuestionPrompt, QuestionRequest,
+    QuestionType, ScrollEdgeRequest, SessionDeleteState, SessionExportDialog, SessionItem,
+    SessionListDialog, SessionRenameDialog, SessionView, SettingsInputMode, SettingsView,
+    SkillListDialog, SlashCommandPopup, StashItem, StatusDialog, StatusLine, TagDialog, TaskKind,
+    TextEdit, ThemeListDialog, ThemeOption, TimelineDialog, TimelineEntry, Toast, ToastVariant,
+    UpdateDialog,
 };
 use crate::context::keybind::LeaderKeyState;
 use crate::context::{
     AppContext, McpConnectionStatus, McpServerStatus, Message, MessagePart as ContextMessagePart,
-    MessageRole, Session, SessionStatus, TokenUsage, UpdateNotice,
+    MessageRole, Session, SessionStatus, TokenUsage, TranscriptLoadKind, UpdateNotice,
 };
 use crate::event::{CustomEvent, Event, StateChange};
 use crate::memory::{MemoryLevel, MemoryMonitor};
@@ -49,6 +50,10 @@ use opencode_util::update::{
 // TS parity: renderer targetFps is 60, ~16ms frame budget.
 const TICK_RATE_MS: u64 = 16;
 const MAX_EVENTS_PER_FRAME: usize = 256;
+/// Bounded messages per transcript page (FEAT-101). A single page is the
+/// TUI's full working set for rendering/scrolling; older/newer pages replace it
+/// on demand instead of retaining the whole session.
+const TRANSCRIPT_PAGE_LIMIT: usize = 80;
 
 /// BUG-092: total budget for the synchronous startup refresh below. Each call
 /// already has a short auxiliary timeout; this additionally stops the sequence
@@ -97,6 +102,21 @@ struct TranscriptOptions {
     include_thinking: bool,
     include_tool_details: bool,
     include_assistant_metadata: bool,
+}
+
+#[derive(Clone, Debug)]
+enum PageLoadKind {
+    Latest,
+    Older,
+    Newer,
+    Jump(String),
+}
+
+#[derive(Clone, Debug)]
+struct PendingPageLoad {
+    session_id: String,
+    kind: PageLoadKind,
+    queued_at: Instant,
 }
 
 #[derive(Clone, Debug)]
@@ -214,6 +234,7 @@ pub struct App {
     pending_question_flow: Option<PendingQuestionFlow>,
     pending_initial_submit: bool,
     pending_session_sync: Option<String>,
+    pending_page_load: Option<PendingPageLoad>,
     last_session_sync: Instant,
     last_aux_sync: Instant,
     event_caused_change: bool,
@@ -231,6 +252,9 @@ impl App {
         // capability, resolved the same way the server does (env or project config).
         let config =
             opencode_config::load_config(std::path::Path::new(&workspace_dir)).unwrap_or_default();
+        opencode_util::perf::configure(
+            config.perf_telemetry.as_ref().and_then(|perf| perf.enabled),
+        );
         let context = Arc::new(AppContext::new_with_config(&config));
         *context.directory.write() = workspace_dir.clone();
         *context.git_branch.write() = detect_git_branch(&workspace_dir);
@@ -400,6 +424,7 @@ impl App {
             pending_question_flow: None,
             pending_initial_submit,
             pending_session_sync: None,
+            pending_page_load: None,
             last_session_sync: Instant::now(),
             last_aux_sync: Instant::now(),
             event_caused_change: true,
@@ -461,6 +486,7 @@ impl App {
             // The messages are already loaded, so restore the session's model
             // before the first draw instead of waiting for the next sync tick.
             app.apply_session_model(&session_id);
+            app.emit_perf_event("resume", Some(&session_id));
         }
         app.sync_prompt_spinner_style();
         app.sync_prompt_spinner_state();
@@ -483,6 +509,7 @@ impl App {
             }
 
             let mut should_draw = false;
+            let mut frame_scrolled = false;
 
             let first_event = match self
                 .event_rx
@@ -494,6 +521,10 @@ impl App {
             };
 
             if let Some(event) = first_event {
+                if event_is_scroll(&event) {
+                    frame_scrolled = true;
+                    trace::record_scroll_event();
+                }
                 self.handle_event(&event)?;
                 should_draw |= self.event_caused_change;
 
@@ -526,6 +557,10 @@ impl App {
                         should_draw |= self.event_caused_change;
                     }
 
+                    if event_is_scroll(&next) {
+                        frame_scrolled = true;
+                        trace::record_scroll_event();
+                    }
                     self.handle_event(&next)?;
                     should_draw |= self.event_caused_change;
                 }
@@ -536,7 +571,18 @@ impl App {
                 }
             }
 
+            self.capture_scroll_edge_page_request();
+            should_draw |= self.event_caused_change;
             if should_draw {
+                let draw_started = Instant::now();
+                self.draw()?;
+                let draw_elapsed = draw_started.elapsed();
+                trace::record_draw(draw_elapsed);
+                if frame_scrolled {
+                    trace::record_scroll_draw(draw_elapsed);
+                }
+            }
+            if self.pending_page_load.is_some() && self.process_pending_page_load() {
                 let draw_started = Instant::now();
                 self.draw()?;
                 trace::record_draw(draw_started.elapsed());
@@ -1182,6 +1228,8 @@ impl App {
                     // connection. Leave the loop so the terminal is restored and
                     // the CLI can print the exact resume command instead of
                     // leaving the TUI frozen on a dead backend.
+                    let lost_session = self.current_perf_session_id();
+                    self.emit_perf_event("server_lost", lost_session.as_deref());
                     self.server_lost = true;
                     self.state = AppState::Exiting;
                     self.event_caused_change = true;
@@ -1259,7 +1307,6 @@ impl App {
                     self.sync_prompt_spinner_state();
                 }
                 CustomEvent::StateChanged(StateChange::SessionStatusIdle(session_id)) => {
-                    trace::perf_turn_end(&session_id);
                     self.set_session_status(session_id, SessionStatus::Idle);
                     // The turn ended; pull the final transcript immediately so the
                     // completed content appears without waiting for the periodic
@@ -1270,6 +1317,8 @@ impl App {
                             self.pending_session_sync = None;
                         }
                     }
+                    let ctx = self.perf_context(Some(&session_id));
+                    trace::perf_turn_end(&session_id, &ctx);
                     self.sync_prompt_spinner_state();
                 }
                 CustomEvent::StateChanged(StateChange::SessionStatusRetrying {
@@ -1368,6 +1417,15 @@ impl App {
                 tick_changed |= self.sync_prompt_spinner_state();
                 if let Some(level) = self.memory.maybe_sample(Instant::now()) {
                     tick_changed = true;
+                    match level {
+                        MemoryLevel::Warning => {
+                            self.emit_perf_event("memory_pressure_warning", None)
+                        }
+                        MemoryLevel::Critical => {
+                            self.emit_perf_event("memory_pressure_critical", None)
+                        }
+                        MemoryLevel::Normal => {}
+                    }
                     if let Some(banner) = self.memory.banner() {
                         let toast_variant = match level {
                             MemoryLevel::Warning => ToastVariant::Warning,
@@ -2362,9 +2420,7 @@ impl App {
                     if let Some(msg_id) = self.timeline_dialog.selected_message_id() {
                         let msg_id = msg_id.to_string();
                         self.timeline_dialog.close();
-                        if let Some(ref mut sv) = self.session_view {
-                            sv.scroll_to_message(&msg_id);
-                        }
+                        self.jump_to_message(&msg_id);
                     }
                 }
                 _ => {}
@@ -2438,7 +2494,20 @@ impl App {
             CommandAction::ToggleHeader => self.context.toggle_header(),
             CommandAction::ToggleScrollbar => self.context.toggle_scrollbar(),
             CommandAction::ScrollToBottom => {
-                if let Some(sv) = self.session_view.as_mut() {
+                let older_page = self
+                    .current_session_id()
+                    .and_then(|id| {
+                        self.context
+                            .session
+                            .read()
+                            .transcript_window(&id)
+                            .map(|window| (id, window.has_newer))
+                    })
+                    .filter(|(_, has_newer)| *has_newer)
+                    .map(|(id, _)| id);
+                if let Some(session_id) = older_page {
+                    let _ = self.request_page_load(&session_id, PageLoadKind::Latest);
+                } else if let Some(sv) = self.session_view.as_mut() {
                     sv.scroll_to_bottom();
                 }
             }
@@ -3237,13 +3306,34 @@ impl App {
             self.alert_dialog.open();
             return;
         };
-        let session_ctx = self.context.session.read();
-        let entries = session_ctx
-            .messages
-            .get(&session_id)
-            .map(|msgs| timeline_entries_from_messages(msgs))
-            .unwrap_or_default();
-        drop(session_ctx);
+        let remote = self.context.get_api_client().and_then(|client| {
+            client
+                .get_message_timeline_with_size(&session_id)
+                .ok()
+                .map(|(entries, _bytes)| entries)
+        });
+        let entries = if let Some(entries) = remote {
+            entries
+                .into_iter()
+                .map(|entry| TimelineEntry {
+                    message_id: entry.id,
+                    role: "user".to_string(),
+                    preview: entry.preview,
+                    timestamp: Utc
+                        .timestamp_millis_opt(entry.created_at)
+                        .single()
+                        .map(|dt| dt.format("%H:%M:%S").to_string())
+                        .unwrap_or_default(),
+                })
+                .collect()
+        } else {
+            let session_ctx = self.context.session.read();
+            session_ctx
+                .messages
+                .get(&session_id)
+                .map(|msgs| timeline_entries_from_messages(msgs))
+                .unwrap_or_default()
+        };
         self.timeline_dialog.open(entries);
     }
 
@@ -3260,29 +3350,48 @@ impl App {
             self.alert_dialog.open();
             return;
         };
-        let session_ctx = self.context.session.read();
-        let mut entries = Vec::new();
-        if let Some(msgs) = session_ctx.messages.get(&session_id) {
-            entries.push(ForkEntry {
-                boundary: ForkBoundary::FullSession,
-                preview: "Full session".to_string(),
-                timestamp: String::new(),
-            });
-            for message in msgs.iter().rev().filter(|m| m.role == MessageRole::User) {
-                let preview = message
-                    .content
-                    .chars()
-                    .take(60)
-                    .collect::<String>()
-                    .replace('\n', " ");
+        let mut entries = vec![ForkEntry {
+            boundary: ForkBoundary::FullSession,
+            preview: "Full session".to_string(),
+            timestamp: String::new(),
+        }];
+        let remote = self.context.get_api_client().and_then(|client| {
+            client
+                .get_message_timeline_with_size(&session_id)
+                .ok()
+                .map(|(entries, _bytes)| entries)
+        });
+        if let Some(timeline) = remote {
+            for entry in timeline.iter().rev() {
+                let preview = entry.preview.chars().take(60).collect::<String>();
                 entries.push(ForkEntry {
-                    boundary: ForkBoundary::Before(message.id.clone()),
+                    boundary: ForkBoundary::Before(entry.id.clone()),
                     preview,
-                    timestamp: message.created_at.format("%H:%M:%S").to_string(),
+                    timestamp: Utc
+                        .timestamp_millis_opt(entry.created_at)
+                        .single()
+                        .map(|dt| dt.format("%H:%M:%S").to_string())
+                        .unwrap_or_default(),
                 });
             }
+        } else {
+            let session_ctx = self.context.session.read();
+            if let Some(msgs) = session_ctx.messages.get(&session_id) {
+                for message in msgs.iter().rev().filter(|m| m.role == MessageRole::User) {
+                    let preview = message
+                        .content
+                        .chars()
+                        .take(60)
+                        .collect::<String>()
+                        .replace('\n', " ");
+                    entries.push(ForkEntry {
+                        boundary: ForkBoundary::Before(message.id.clone()),
+                        preview,
+                        timestamp: message.created_at.format("%H:%M:%S").to_string(),
+                    });
+                }
+            }
         }
-        drop(session_ctx);
         self.fork_dialog.open(session_id, entries, preselect);
     }
 
@@ -3385,11 +3494,7 @@ impl App {
         message_id: String,
     ) {
         match action {
-            MessageAction::JumpTo => {
-                if let Some(ref mut sv) = self.session_view {
-                    sv.scroll_to_message(&message_id);
-                }
-            }
+            MessageAction::JumpTo => self.jump_to_message(&message_id),
             MessageAction::Copy => self.handle_copy_message(&session_id, &message_id),
             MessageAction::Fork => self.open_fork_dialog(Some(&message_id)),
         }
@@ -3499,9 +3604,36 @@ impl App {
         session_id: &str,
         options: TranscriptOptions,
     ) -> Option<String> {
+        let messages = self.full_messages_for_transcript(session_id)?;
+        self.build_session_transcript_from_messages(session_id, &messages, options)
+    }
+
+    /// Explicit copy/export actions still need the complete transcript; fetch
+    /// it on demand instead of keeping full histories resident. Falls back to
+    /// the loaded page when no API client is available (tests/local callers).
+    fn full_messages_for_transcript(&self, session_id: &str) -> Option<Vec<Message>> {
+        if let Some(client) = self.context.get_api_client() {
+            if let Ok((messages, bytes)) = client.get_messages_with_size(session_id) {
+                trace::record_sync(Duration::ZERO, Duration::ZERO, messages.len(), bytes);
+                return Some(messages.iter().map(map_api_message).collect());
+            }
+        }
+        self.context
+            .session
+            .read()
+            .messages
+            .get(session_id)
+            .cloned()
+    }
+
+    fn build_session_transcript_from_messages(
+        &self,
+        session_id: &str,
+        messages: &[Message],
+        options: TranscriptOptions,
+    ) -> Option<String> {
         let session_ctx = self.context.session.read();
         let session = session_ctx.sessions.get(session_id)?;
-        let messages = session_ctx.messages.get(session_id)?;
 
         let mut output = String::new();
         output.push_str(&format!("# {}\n\n", session.title));
@@ -3697,6 +3829,15 @@ impl App {
                         .set_message(&format!("Failed to send prompt:\n{}", err));
                     self.alert_dialog.open();
                     return Ok(());
+                }
+                let viewing_older = self
+                    .context
+                    .session
+                    .read()
+                    .transcript_window(&session_id)
+                    .is_some_and(|window| window.has_newer);
+                if viewing_older {
+                    let _ = self.request_page_load(&session_id, PageLoadKind::Latest);
                 }
             }
             _ => {}
@@ -5228,6 +5369,7 @@ impl App {
         let mut session_ctx = self.context.session.write();
         session_ctx.sessions.remove(session_id);
         session_ctx.messages.remove(session_id);
+        session_ctx.clear_transcript_window(session_id);
         session_ctx.session_status.remove(session_id);
         session_ctx.session_diff.remove(session_id);
         session_ctx.todos.remove(session_id);
@@ -5327,26 +5469,343 @@ impl App {
         let get_session_started = Instant::now();
         let session = client.get_session(session_id)?;
         let get_session_elapsed = get_session_started.elapsed();
-        let get_messages_started = Instant::now();
-        let messages = client.get_messages(session_id)?;
-        let get_messages_elapsed = get_messages_started.elapsed();
-        trace::record_sync(get_session_elapsed, get_messages_elapsed, messages.len());
-
-        let mut session_ctx = self.context.session.write();
-        session_ctx.upsert_session(map_api_session(&session));
-        session_ctx.set_messages(
-            session_id,
-            messages
-                .iter()
-                .map(map_api_message)
-                .collect::<Vec<Message>>(),
-        );
-        drop(session_ctx);
+        let viewing_older_page = self
+            .context
+            .session
+            .read()
+            .transcript_window(session_id)
+            .is_some_and(|window| window.has_newer);
+        if viewing_older_page {
+            // The user is reading an older page. Refresh session metadata
+            // without replacing the page under them; newer pages load when
+            // they scroll down or jump via the timeline.
+            let mut session_ctx = self.context.session.write();
+            session_ctx.upsert_session(map_api_session(&session));
+            drop(session_ctx);
+            trace::record_sync(get_session_elapsed, Duration::ZERO, 0, 0);
+        } else {
+            let get_messages_started = Instant::now();
+            match client.get_message_page_with_size(
+                session_id,
+                TRANSCRIPT_PAGE_LIMIT,
+                None,
+                None,
+                None,
+            ) {
+                Ok((page, bytes)) => {
+                    let get_messages_elapsed = get_messages_started.elapsed();
+                    trace::record_sync(
+                        get_session_elapsed,
+                        get_messages_elapsed,
+                        page.messages.len(),
+                        bytes,
+                    );
+                    trace::set_loaded_pages(if page.messages.is_empty() { 0 } else { 1 });
+                    trace::set_cache_entries(
+                        if page.messages.is_empty() { 0 } else { 1 },
+                        bytes as u64,
+                    );
+                    let mapped: Vec<Message> = page.messages.iter().map(map_api_message).collect();
+                    let mut session_ctx = self.context.session.write();
+                    session_ctx.upsert_session(map_api_session(&session));
+                    session_ctx.set_paged_messages(
+                        session_id,
+                        mapped,
+                        page.before,
+                        page.after,
+                        page.has_older,
+                        page.has_newer,
+                        page.total_count,
+                    );
+                }
+                Err(_) => {
+                    // Compatibility fallback for an older server without the
+                    // paged endpoint: this still works, but loads full history.
+                    let (messages, bytes) = client.get_messages_with_size(session_id)?;
+                    let get_messages_elapsed = get_messages_started.elapsed();
+                    trace::record_sync(
+                        get_session_elapsed,
+                        get_messages_elapsed,
+                        messages.len(),
+                        bytes,
+                    );
+                    let mut session_ctx = self.context.session.write();
+                    session_ctx.upsert_session(map_api_session(&session));
+                    session_ctx.clear_transcript_window(session_id);
+                    session_ctx.set_messages(
+                        session_id,
+                        messages
+                            .iter()
+                            .map(map_api_message)
+                            .collect::<Vec<Message>>(),
+                    );
+                }
+            }
+        }
 
         self.sync_pending_interactions(session_id)?;
 
         self.last_session_sync = Instant::now();
         Ok(())
+    }
+
+    fn request_page_load(&mut self, session_id: &str, kind: PageLoadKind) -> bool {
+        if self.pending_page_load.is_some() {
+            return false;
+        }
+        let load_kind = match &kind {
+            PageLoadKind::Latest => TranscriptLoadKind::Newer,
+            PageLoadKind::Older => TranscriptLoadKind::Older,
+            PageLoadKind::Newer => TranscriptLoadKind::Newer,
+            PageLoadKind::Jump(_) => TranscriptLoadKind::Jump,
+        };
+        let started = {
+            let mut session_ctx = self.context.session.write();
+            if !session_ctx.begin_transcript_load(session_id, load_kind) {
+                return false;
+            }
+            true
+        };
+        if started {
+            self.pending_page_load = Some(PendingPageLoad {
+                session_id: session_id.to_string(),
+                kind,
+                queued_at: Instant::now(),
+            });
+            self.event_caused_change = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn capture_scroll_edge_page_request(&mut self) {
+        let Some(edge) = self
+            .session_view
+            .as_mut()
+            .and_then(|view| view.take_scroll_edge_request())
+        else {
+            return;
+        };
+        let Some(session_id) = self.current_session_id() else {
+            return;
+        };
+        let allowed = {
+            let session_ctx = self.context.session.read();
+            session_ctx
+                .transcript_window(&session_id)
+                .is_some_and(|window| match edge {
+                    ScrollEdgeRequest::Older => window.has_older,
+                    ScrollEdgeRequest::Newer => window.has_newer,
+                })
+        };
+        if !allowed {
+            return;
+        }
+        let kind = match edge {
+            ScrollEdgeRequest::Older => PageLoadKind::Older,
+            ScrollEdgeRequest::Newer => PageLoadKind::Newer,
+        };
+        let _ = self.request_page_load(&session_id, kind);
+    }
+
+    fn jump_to_message(&mut self, message_id: &str) {
+        let Some(session_id) = self.current_session_id() else {
+            return;
+        };
+        let already_loaded = {
+            let session_ctx = self.context.session.read();
+            session_ctx
+                .messages
+                .get(&session_id)
+                .is_some_and(|messages| messages.iter().any(|m| m.id == message_id))
+        };
+        if already_loaded {
+            if let Some(ref mut view) = self.session_view {
+                view.scroll_to_message(message_id);
+            }
+            self.event_caused_change = true;
+            return;
+        }
+        if self.pending_page_load.is_none() {
+            let _ = self.request_page_load(&session_id, PageLoadKind::Jump(message_id.to_string()));
+        }
+    }
+
+    fn process_pending_page_load(&mut self) -> bool {
+        let Some(request) = self.pending_page_load.take() else {
+            return false;
+        };
+        let Some(client) = self.context.get_api_client() else {
+            let mut session_ctx = self.context.session.write();
+            session_ctx
+                .fail_transcript_load(&request.session_id, "no server connection".to_string());
+            return true;
+        };
+        let window = {
+            let session_ctx = self.context.session.read();
+            session_ctx.transcript_window(&request.session_id).cloned()
+        };
+        let (before, after, around) = match &request.kind {
+            PageLoadKind::Latest => (None, None, None),
+            PageLoadKind::Older => (
+                window.as_ref().and_then(|state| state.before.clone()),
+                None,
+                None,
+            ),
+            PageLoadKind::Newer => (
+                None,
+                window.as_ref().and_then(|state| state.after.clone()),
+                None,
+            ),
+            PageLoadKind::Jump(message_id) => (None, None, Some(message_id.clone())),
+        };
+        if matches!(request.kind, PageLoadKind::Older) && before.is_none() {
+            let mut session_ctx = self.context.session.write();
+            session_ctx.fail_transcript_load(
+                &request.session_id,
+                "older page cursor unavailable".to_string(),
+            );
+            return true;
+        }
+        if matches!(request.kind, PageLoadKind::Newer) && after.is_none() {
+            let mut session_ctx = self.context.session.write();
+            session_ctx.fail_transcript_load(
+                &request.session_id,
+                "newer page cursor unavailable".to_string(),
+            );
+            return true;
+        }
+
+        trace::record_page_request();
+        let load_started = Instant::now();
+        let result = client.get_message_page_with_size(
+            &request.session_id,
+            TRANSCRIPT_PAGE_LIMIT,
+            before.as_deref(),
+            after.as_deref(),
+            around.as_deref(),
+        );
+        match result {
+            Ok((page, bytes)) => {
+                let elapsed = load_started.elapsed();
+                trace::record_page_loaded(bytes, elapsed);
+                trace::record_loading_wait(request.queued_at.elapsed());
+                if matches!(request.kind, PageLoadKind::Jump(_)) {
+                    trace::record_timeline_jump(request.queued_at.elapsed());
+                }
+                let pages = if page.messages.is_empty() { 0 } else { 1 };
+                trace::set_loaded_pages(pages);
+                trace::set_cache_entries(pages, bytes as u64);
+                let mapped: Vec<Message> = page.messages.iter().map(map_api_message).collect();
+                {
+                    let mut session_ctx = self.context.session.write();
+                    session_ctx.set_paged_messages(
+                        &request.session_id,
+                        mapped,
+                        page.before,
+                        page.after,
+                        page.has_older,
+                        page.has_newer,
+                        page.total_count,
+                    );
+                }
+                if self.current_session_id().as_deref() == Some(request.session_id.as_str()) {
+                    if let Some(ref mut view) = self.session_view {
+                        match &request.kind {
+                            PageLoadKind::Latest => view.set_pending_scroll(PendingScroll::Bottom),
+                            PageLoadKind::Older => view.set_pending_scroll(PendingScroll::Bottom),
+                            PageLoadKind::Newer => view.set_pending_scroll(PendingScroll::Top),
+                            PageLoadKind::Jump(message_id) => {
+                                view.set_pending_scroll(PendingScroll::Message(message_id.clone()))
+                            }
+                        }
+                    }
+                }
+                self.event_caused_change = true;
+            }
+            Err(err) => {
+                trace::record_load_error();
+                trace::record_loading_wait(request.queued_at.elapsed());
+                {
+                    let mut session_ctx = self.context.session.write();
+                    session_ctx.fail_transcript_load(&request.session_id, err.to_string());
+                }
+                self.toast.show(
+                    ToastVariant::Error,
+                    &format!("Failed to load transcript page: {}", err),
+                    3000,
+                );
+                self.event_caused_change = true;
+            }
+        }
+        true
+    }
+
+    fn current_perf_session_id(&self) -> Option<String> {
+        match self.context.current_route() {
+            Route::Session { session_id } => Some(session_id),
+            _ => self
+                .last_session_id
+                .clone()
+                .or_else(|| self.active_session_id.clone()),
+        }
+    }
+
+    fn perf_context(&self, session_id: Option<&str>) -> trace::PerfTurnContext {
+        use opencode_util::perf::{endpoint_kind_for_provider, repo_name_from_directory, PerfTags};
+        let session_ctx = self.context.session.read();
+        let history = session_id
+            .map(|id| session_ctx.history_stats(id))
+            .unwrap_or_default();
+        let messages_model = session_id
+            .and_then(|id| session_ctx.messages.get(id))
+            .and_then(|messages| session_model_from_messages(messages));
+        drop(session_ctx);
+
+        let directory = self.context.directory.read().clone();
+        let workspace_repo = repo_name_from_directory(&directory);
+        let model_ref = self.context.current_model.read().clone().or(messages_model);
+        let provider = self
+            .context
+            .current_provider
+            .read()
+            .clone()
+            .or_else(|| model_ref.as_deref().and_then(provider_from_model));
+        let model_id = model_ref.map(|model| {
+            model
+                .split_once('/')
+                .or_else(|| model.split_once(':'))
+                .map(|(_, id)| id.to_string())
+                .unwrap_or(model)
+        });
+        let agent = self.context.current_agent.read().clone();
+        let tags = PerfTags {
+            hostname: Some(opencode_util::perf::hostname()),
+            harness: Some("ort".to_string()),
+            build_version: Some(opencode_util::perf::build_version()),
+            build_commit: opencode_util::perf::build_commit(),
+            model_id,
+            provider_id: provider.clone(),
+            workspace_repo,
+            directory: (!directory.is_empty()).then_some(directory),
+            agent_role: (!agent.is_empty()).then(|| agent.clone()),
+            plan_mode: (!agent.is_empty()).then(|| agent == "plan"),
+            thinking: None,
+            endpoint_kind: provider
+                .as_deref()
+                .map(|provider| endpoint_kind_for_provider(provider).to_string()),
+            target_endpoint_host: None,
+        };
+        trace::PerfTurnContext { tags, history }
+    }
+
+    fn emit_perf_event(&self, event: &str, session_id: Option<&str>) {
+        let session_id = session_id
+            .map(str::to_string)
+            .or_else(|| self.current_perf_session_id());
+        let ctx = self.perf_context(session_id.as_deref());
+        trace::perf_event(event, session_id.as_deref(), &ctx);
     }
 
     fn set_session_status(&mut self, session_id: &str, status: SessionStatus) {
@@ -6340,6 +6799,21 @@ fn agent_color_from_name(theme: &crate::theme::Theme, agent_name: &str) -> ratat
     agent_name.hash(&mut hasher);
     let idx = (hasher.finish() as usize) % theme.agent_colors.len();
     theme.agent_colors[idx]
+}
+
+fn event_is_scroll(event: &Event) -> bool {
+    match event {
+        Event::Mouse(mouse) => matches!(
+            mouse.kind,
+            crossterm::event::MouseEventKind::ScrollUp
+                | crossterm::event::MouseEventKind::ScrollDown
+        ),
+        Event::Key(key) => matches!(
+            key.code,
+            KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End
+        ),
+        _ => false,
+    }
 }
 
 fn provider_from_model(model: &str) -> Option<String> {

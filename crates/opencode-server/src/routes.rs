@@ -132,6 +132,8 @@ fn session_routes() -> Router<Arc<ServerState>> {
         .route("/{id}/command", post(execute_command))
         .route("/{id}/shell", post(execute_shell))
         .route("/{id}/message", post(send_message).get(list_messages))
+        .route("/{id}/messages", get(list_message_page))
+        .route("/{id}/timeline", get(list_timeline))
         .route(
             "/{id}/message/{msgID}",
             get(get_message).delete(delete_message),
@@ -617,6 +619,7 @@ async fn create_session(
     } else {
         state.sessions.lock().await.create("default", directory)
     };
+    state.mark_session_hydrated(&session.id).await;
     persist_sessions_if_enabled(&state).await;
     Ok(Json(session_to_info(&session)))
 }
@@ -652,6 +655,12 @@ async fn delete_session(
         .delete_sessions_from_storage(&deleted_ids)
         .await
         .map_err(|err| ApiError::InternalError(err.to_string()))?;
+    {
+        let mut unhydrated = state.unhydrated_sessions.lock().await;
+        for id in &deleted_ids {
+            unhydrated.remove(id);
+        }
+    }
 
     SESSION_RUN_STATUS.write().await.remove(&id);
     SESSION_QUEUES.lock().await.remove(&id);
@@ -738,12 +747,17 @@ async fn fork_session(
         Some("before") => req.message_id.clone(),
         _ => req.message_id.clone(),
     };
+    state
+        .ensure_session_loaded(&id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let forked = state
         .sessions
         .lock()
         .await
         .fork(&id, message_id.as_deref())
         .ok_or_else(|| ApiError::SessionNotFound(id))?;
+    state.mark_session_hydrated(&forked.id).await;
     persist_sessions_if_enabled(&state).await;
     Ok(Json(session_to_info(&forked)))
 }
@@ -899,6 +913,10 @@ async fn start_compaction(
     // for proactive/reactive auto-compaction. Previously this only flipped the
     // session status to `compacting` and never compacted anything, while the TUI
     // called a different (non-existent) route, so the command looked broken.
+    state
+        .ensure_session_loaded(&id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let summary = {
         let mut sessions = state.sessions.lock().await;
         let session = sessions
@@ -923,6 +941,31 @@ async fn start_compaction(
         "compacted": compacted,
         "summary": summary,
     })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MessagePageQuery {
+    pub limit: Option<usize>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub around: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MessagePageInfo {
+    pub messages: Vec<MessageInfo>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub has_older: bool,
+    pub has_newer: bool,
+    pub total_count: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TimelineEntryInfo {
+    pub id: String,
+    pub created_at: i64,
+    pub preview: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2761,6 +2804,10 @@ async fn send_message(
     Path(session_id): Path<String>,
     Json(req): Json<SendMessageRequest>,
 ) -> Result<Json<MessageInfo>> {
+    state
+        .ensure_session_loaded(&session_id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let mut sessions = state.sessions.lock().await;
     let session = sessions
         .get_mut(&session_id)
@@ -2782,6 +2829,10 @@ async fn list_messages(
     State(state): State<Arc<ServerState>>,
     Path(session_id): Path<String>,
 ) -> Result<Json<Vec<MessageInfo>>> {
+    state
+        .ensure_session_loaded(&session_id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let sessions = state.sessions.lock().await;
     let session = sessions
         .get(&session_id)
@@ -2795,10 +2846,230 @@ async fn list_messages(
     ))
 }
 
+/// Bounded transcript page for TUI paging/timeline jumps (FEAT-101).
+///
+/// Query: `limit` (default 80, clamped 1..=500), optional `before`/`after`
+/// message cursor, or `around=<message_id>` for a timeline jump. Unhydrated
+/// sessions read the page directly from SQLite without loading full history.
+async fn list_message_page(
+    State(state): State<Arc<ServerState>>,
+    Path(session_id): Path<String>,
+    Query(query): Query<MessagePageQuery>,
+) -> Result<Json<MessagePageInfo>> {
+    let limit = query.limit.unwrap_or(80).clamp(1, 500);
+    {
+        let sessions = state.sessions.lock().await;
+        if sessions.get(&session_id).is_none() {
+            return Err(ApiError::SessionNotFound(session_id.clone()));
+        }
+    }
+    if query.before.is_some() && query.after.is_some() {
+        return Err(ApiError::BadRequest(
+            "before and after cursors are mutually exclusive".to_string(),
+        ));
+    }
+    let unhydrated = state.unhydrated_sessions.lock().await.contains(&session_id);
+
+    let (messages, before, after, has_older, has_newer, total_count) =
+        if !unhydrated || state.message_repo.is_none() {
+            let sessions = state.sessions.lock().await;
+            let session = sessions
+                .get(&session_id)
+                .ok_or_else(|| ApiError::SessionNotFound(session_id.clone()))?;
+            page_messages_in_memory(
+                &session.messages,
+                limit,
+                query.before.as_deref(),
+                query.after.as_deref(),
+                query.around.as_deref(),
+            )?
+        } else {
+            let repo = state.message_repo.as_ref().expect("checked above");
+            let page = if let Some(around) = query.around.as_deref() {
+                repo.list_page_around_message(&session_id, around, limit)
+                    .await
+                    .map_err(|err| ApiError::InternalError(err.to_string()))?
+                    .ok_or_else(|| ApiError::NotFound(format!("Message not found: {around}")))?
+            } else {
+                repo.list_page_for_session(
+                    &session_id,
+                    limit,
+                    query.before.as_deref(),
+                    query.after.as_deref(),
+                )
+                .await
+                .map_err(|err| ApiError::InternalError(err.to_string()))?
+            };
+            (
+                page.messages,
+                page.before,
+                page.after,
+                page.has_older,
+                page.has_newer,
+                page.total_count,
+            )
+        };
+    Ok(Json(MessagePageInfo {
+        messages: messages
+            .iter()
+            .map(|m| {
+                let converted: opencode_session::SessionMessage =
+                    serde_json::from_value(serde_json::to_value(m).unwrap_or_default())
+                        .unwrap_or_else(|_| {
+                            opencode_session::SessionMessage::assistant(&session_id)
+                        });
+                message_to_info(&session_id, &converted)
+            })
+            .collect(),
+        before,
+        after,
+        has_older,
+        has_newer,
+        total_count,
+    }))
+}
+
+fn page_messages_in_memory(
+    messages: &[opencode_session::SessionMessage],
+    limit: usize,
+    before: Option<&str>,
+    after: Option<&str>,
+    around: Option<&str>,
+) -> std::result::Result<
+    (
+        Vec<opencode_types::SessionMessage>,
+        Option<String>,
+        Option<String>,
+        bool,
+        bool,
+        u64,
+    ),
+    ApiError,
+> {
+    let converted: Vec<opencode_types::SessionMessage> = messages
+        .iter()
+        .filter_map(|m| serde_json::from_value(serde_json::to_value(m).ok()?).ok())
+        .collect();
+    let total = converted.len() as u64;
+    let cursor_key = |m: &opencode_types::SessionMessage| -> String {
+        format!("{}:{}", m.created_at.timestamp_millis(), m.id)
+    };
+    let matches_cursor = |m: &opencode_types::SessionMessage, raw: &str| -> bool {
+        raw.split_once(':').is_some_and(|(ts, id)| {
+            ts.parse::<i64>()
+                .ok()
+                .is_some_and(|ts| ts == m.created_at.timestamp_millis() && id == m.id)
+        })
+    };
+    let page: Vec<opencode_types::SessionMessage>;
+    let has_older;
+    let has_newer;
+    if let Some(around_id) = around {
+        let Some(idx) = converted.iter().position(|m| m.id == around_id) else {
+            return Err(ApiError::NotFound(format!(
+                "Message not found: {around_id}"
+            )));
+        };
+        let target_before = limit / 2;
+        let start = idx.saturating_sub(target_before);
+        let end = (start + limit).min(converted.len());
+        let start = end.saturating_sub(limit);
+        has_older = start > 0;
+        has_newer = end < converted.len();
+        page = converted[start..end].to_vec();
+    } else if let Some(raw) = before {
+        let Some(idx) = converted.iter().position(|m| matches_cursor(m, raw)) else {
+            return Err(ApiError::BadRequest(format!(
+                "invalid message cursor: {raw}"
+            )));
+        };
+        let end = idx;
+        let start = end.saturating_sub(limit);
+        has_older = start > 0;
+        has_newer = end > 0;
+        page = converted[start..end].to_vec();
+    } else if let Some(raw) = after {
+        let Some(idx) = converted.iter().position(|m| matches_cursor(m, raw)) else {
+            return Err(ApiError::BadRequest(format!(
+                "invalid message cursor: {raw}"
+            )));
+        };
+        let start = idx.saturating_add(1);
+        let end = (start + limit).min(converted.len());
+        has_older = end > 0;
+        has_newer = end < converted.len();
+        page = converted[start..end].to_vec();
+    } else {
+        let start = converted.len().saturating_sub(limit);
+        has_older = start > 0;
+        has_newer = false;
+        page = converted[start..].to_vec();
+    }
+    if page.is_empty() {
+        return Ok((page, None, None, false, false, total));
+    }
+    let before = page.first().map(cursor_key);
+    let after = page.last().map(cursor_key);
+    Ok((page, before, after, has_older, has_newer, total))
+}
+
+async fn list_timeline(
+    State(state): State<Arc<ServerState>>,
+    Path(session_id): Path<String>,
+) -> Result<Json<Vec<TimelineEntryInfo>>> {
+    {
+        let sessions = state.sessions.lock().await;
+        if sessions.get(&session_id).is_none() {
+            return Err(ApiError::SessionNotFound(session_id.clone()));
+        }
+    }
+    let unhydrated = state.unhydrated_sessions.lock().await.contains(&session_id);
+    if !unhydrated || state.message_repo.is_none() {
+        let sessions = state.sessions.lock().await;
+        let session = sessions
+            .get(&session_id)
+            .ok_or_else(|| ApiError::SessionNotFound(session_id.clone()))?;
+        return Ok(Json(
+            session
+                .messages
+                .iter()
+                .filter(|m| m.role == opencode_session::MessageRole::User)
+                .map(|m| {
+                    let raw: String = m.get_text().chars().take(160).collect();
+                    TimelineEntryInfo {
+                        id: m.id.clone(),
+                        created_at: m.created_at.timestamp_millis(),
+                        preview: raw.replace('\n', " "),
+                    }
+                })
+                .collect(),
+        ));
+    }
+    let repo = state.message_repo.as_ref().expect("checked above");
+    let entries = repo
+        .list_user_prompt_index(&session_id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
+    Ok(Json(
+        entries
+            .into_iter()
+            .map(|entry| TimelineEntryInfo {
+                id: entry.id,
+                created_at: entry.created_at,
+                preview: entry.preview,
+            })
+            .collect(),
+    ))
+}
+
 async fn delete_message(
     State(state): State<Arc<ServerState>>,
     Path((session_id, msg_id)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>> {
+    state
+        .ensure_session_loaded(&session_id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let mut sessions = state.sessions.lock().await;
     let session = sessions
         .get_mut(&session_id)
@@ -2882,6 +3153,10 @@ async fn add_message_part(
     Path((session_id, msg_id)): Path<(String, String)>,
     Json(req): Json<AddPartRequest>,
 ) -> Result<Json<serde_json::Value>> {
+    state
+        .ensure_session_loaded(&session_id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let mut sessions = state.sessions.lock().await;
     let session = sessions
         .get_mut(&session_id)
@@ -2909,6 +3184,10 @@ async fn delete_part(
     State(state): State<Arc<ServerState>>,
     Path((session_id, msg_id, part_id)): Path<(String, String, String)>,
 ) -> Result<Json<serde_json::Value>> {
+    state
+        .ensure_session_loaded(&session_id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let mut sessions = state.sessions.lock().await;
     let session = sessions
         .get_mut(&session_id)
@@ -2986,6 +3265,10 @@ async fn stream_message(
             .await?;
     drop(config);
 
+    state
+        .ensure_session_loaded(&session_id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let (history, msg_id, selected_variant, title_source, session_directory) = {
         let mut sessions = state.sessions.lock().await;
         let session = sessions
@@ -3393,6 +3676,10 @@ async fn session_prompt(
         joined
     };
 
+    state
+        .ensure_session_loaded(&id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let recorded_model = {
         let sessions = state.sessions.lock().await;
         let Some(session) = sessions.get(&id) else {
@@ -3491,6 +3778,10 @@ async fn accept_prompt_with_parts(
     agent: Option<String>,
     parts: Vec<opencode_session::PartInput>,
 ) -> Result<AcceptedPrompt> {
+    state
+        .ensure_session_loaded(session_id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let message_id = format!("msg_{}", Uuid::new_v4());
     let (position, depth, started) = {
         let mut queues = SESSION_QUEUES.lock().await;
@@ -4343,6 +4634,7 @@ async fn create_child_subagent_session(
         }
     }
     drop(sessions);
+    state.mark_session_hydrated(&child_id).await;
     persist_sessions_if_enabled(&state).await;
     Ok(child_id)
 }
@@ -4853,6 +5145,28 @@ async fn inspect_session_for_tool(
         SessionInspectRequest, SessionInspectResponse, SessionSummaryData, SessionTranscriptData,
         SessionTranscriptMessageData,
     };
+
+    // Cross-session inspect reads live messages; hydrate the resolved target
+    // when it was metadata-only from lazy startup (FEAT-101).
+    if let SessionInspectRequest::Read { id, .. } = &request {
+        let target_id = {
+            let manager = state.sessions.lock().await;
+            let visible: Vec<&opencode_session::Session> = manager
+                .list()
+                .into_iter()
+                .filter(|session| session.workspace_identity == current_workspace)
+                .collect();
+            resolve_inspectable_session(&visible, id)
+                .ok()
+                .map(|session| session.id.clone())
+        };
+        if let Some(target_id) = target_id {
+            state
+                .ensure_session_loaded(&target_id)
+                .await
+                .map_err(|err| opencode_tool::ToolError::ExecutionError(err.to_string()))?;
+        }
+    }
 
     let manager = state.sessions.lock().await;
     let visible: Vec<&opencode_session::Session> = manager
@@ -5953,6 +6267,10 @@ async fn get_message(
     State(state): State<Arc<ServerState>>,
     Path((session_id, msg_id)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>> {
+    state
+        .ensure_session_loaded(&session_id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let sessions = state.sessions.lock().await;
     let session = sessions
         .get(&session_id)
@@ -5983,6 +6301,10 @@ async fn update_part(
     Path((session_id, msg_id, part_id)): Path<(String, String, String)>,
     Json(req): Json<UpdatePartRequest>,
 ) -> Result<Json<serde_json::Value>> {
+    state
+        .ensure_session_loaded(&session_id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let mut sessions = state.sessions.lock().await;
     let session = sessions
         .get_mut(&session_id)
@@ -6031,6 +6353,10 @@ async fn execute_shell(
     Path(id): Path<String>,
     Json(req): Json<ExecuteShellRequest>,
 ) -> Result<Json<serde_json::Value>> {
+    state
+        .ensure_session_loaded(&id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let mut sessions = state.sessions.lock().await;
     let session = sessions
         .get_mut(&id)
@@ -6175,6 +6501,10 @@ async fn execute_command(
     Path(id): Path<String>,
     Json(req): Json<ExecuteCommandRequest>,
 ) -> Result<Json<serde_json::Value>> {
+    state
+        .ensure_session_loaded(&id)
+        .await
+        .map_err(|err| ApiError::InternalError(err.to_string()))?;
     let mut sessions = state.sessions.lock().await;
     let session = sessions
         .get_mut(&id)
@@ -10449,6 +10779,22 @@ pub async fn shutdown_plugins() {
 
 fn get_plugin_loader() -> Option<&'static Arc<PluginLoader>> {
     PLUGIN_LOADER.get()
+}
+
+/// Best-effort plugin-host child pids for FEAT-102 runtime telemetry.
+pub(crate) fn plugin_child_pids() -> Vec<u32> {
+    get_plugin_loader()
+        .map(|loader| loader.child_pids())
+        .unwrap_or_default()
+}
+
+/// Best-effort active prompt session ids. `try_read` keeps the periodic
+/// telemetry sampler off the prompt hot path.
+pub(crate) fn active_prompt_sessions() -> Option<Vec<String>> {
+    ACTIVE_PROMPTS
+        .try_read()
+        .ok()
+        .map(|prompts| prompts.keys().cloned().collect())
 }
 
 fn plugin_auth_routes() -> Router<Arc<ServerState>> {
