@@ -330,9 +330,11 @@ durable and every timeline point remains reachable.
       on long sessions without full-history memory growth or persistence
       regression. (Lazy hydration hooks + hydrated-only message persistence; server
       storage/queue/compaction tests pass.)
-- [ ] A measured long-session regression record captures peak RSS, paged request
+- [x] A measured long-session regression record captures peak RSS, paged request
       count/payload sizes, scroll/load latency, and timeline-jump latency before
-      and after.
+      and after. (Server/API baseline/after plus completed-turn TUI records:
+      paging load max 9.13–9.08 ms, timeline jump max 13.87 ms, payload ~47 KB —
+      see FEAT-102 notes; server-side after RSS 87–109 MB vs 302 MB.)
 
 ## Verification
 
@@ -398,9 +400,11 @@ durable and every timeline point remains reachable.
   unit test `page_edge_and_loading_indicator_are_bounded_to_loaded_page`; page
   fetch completed in ~25 ms so the transient indicator was not captured in a
   live screenshot.
-- No completed model turn was run on the synthetic session, so a `tui` perf
-  record with populated `paging_*` fields was not emitted in this pass; the
-  final long-session TUI telemetry sample remains a QA follow-up.
+- Follow-up completed-turn TUI sample (local mock provider, 400-message
+  isolated fixture) captured `tui` records with populated paging fields:
+  `paging_page_requests=1`, `paging_bytes_fetched=47,303`,
+  `paging_load_ms_max=9.13`, `paging_timeline_jumps=1` /
+  `paging_timeline_jump_ms_max=13.87` on the jump-during-busy turn.
 
 ## Implementation notes — 2026-12-16
 

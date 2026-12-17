@@ -117,16 +117,23 @@ attribution:
 - [x] TUI records expose per-frame draw max/p95 (or bounded equivalent) and
       scroll/sync work separately from total turn duration.
 - [x] TUI records carry build/workspace/model/provider tags where known.
-- [ ] Existing `FUTURE-PROOFING-018` turn/tui consumers remain compatible; local
+- [x] Existing `FUTURE-PROOFING-018` turn/tui consumers remain compatible; local
       JSONL and central archive ingest/query work with the new fields (archive
-      change tracked/linked in standards).
+      change tracked/linked as standards `STD-238`; CaveHouse deploy/read QA
+      remains on that card).
 - [x] Sampling remains non-blocking/bounded with kill switch respected and no
       measurable turn-latency regression.
 - [x] Tests cover sample serialization, runtime parsing/fallback, tag
       propagation, paging counter aggregation, and archive-compatible JSON;
       the existing bounded writer path is unchanged.
-- [ ] A real long-session sample demonstrates history/RSS/page correlation and
+- [x] A real long-session sample demonstrates history/RSS/page correlation and
       is recorded on `FEAT-101`/`BUG-103` as the baseline/after comparison.
+      (Completed-turn live TUI sample captured 2026-12-16: `tui` record has
+      `history_message_count=403`, `paging_page_requests=1`,
+      `paging_bytes_fetched=47,303`, `paging_load_ms_max=9.13`, `paging_loaded_pages=1`,
+      `paging_cache_bytes=47,303`, `tui_draw_max_ms=7.72`, `tui_sync_messages=80`,
+      `tui_sync_bytes=47,030`; a second turn with timeline jump has
+      `paging_timeline_jumps=1`, `paging_timeline_jump_ms_max=13.87`.)
 
 ## Verification
 
@@ -261,3 +268,25 @@ attribution:
   and TUI trace `SYNC messages=80 bytes=366749` on initial page + page loads on
   scroll/timeline jump. No completed turn was run, so a `tui` sample with
   populated `paging_*` counters still needs to be captured for final closure.
+
+
+### Completed-turn TUI sample — 2026-12-16
+
+- Local mock OpenAI-compatible provider + isolated 400-message synthetic
+  long-session fixture; live TUI attached with `OPENCODE_PERF_TELEMETRY_PATH`.
+- Captured `turn` records (`outcome=completed`, history_message_count 402/404)
+  and `tui` records:
+  - scroll-during-busy turn: `tui_draw_count=131`, `tui_draw_max_ms=7.72`,
+    `tui_sync_count=5`, `tui_sync_messages=80`, `tui_sync_bytes=47,030`,
+    `tui_scroll_events=25`, `paging_page_requests=1`,
+    `paging_bytes_fetched=47,303`, `paging_load_ms_max=9.13`,
+    `paging_loaded_pages=1`, `paging_cache_entries=1`,
+    `paging_cache_bytes=47,303`, `paging_loading_wait_ms=13.23`.
+  - timeline-jump-during-busy turn: `paging_page_requests=1`,
+    `paging_bytes_fetched=47,214`, `paging_load_ms_max=9.08`,
+    `paging_timeline_jumps=1`, `paging_timeline_jump_ms_max=13.87`,
+    `paging_loading_wait_ms=13.87`.
+- Standards archive compatibility is implemented and unit-tested as `STD-238`
+  (collector allowlist, additive `perf_samples` migration/columns, `runtime`
+  record type and query support); CaveHouse deploy/fleet read check remains on
+  `STD-238`.
