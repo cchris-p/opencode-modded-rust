@@ -1,0 +1,157 @@
+---
+id: "FEAT-105"
+title: "Close active ORT TUI session via server close event (Ctrl-D equivalent)"
+priority: "P1"
+type: "feature"
+area: "FEAT"
+spec: ""
+status: "todo"
+created: "2026-12-19"
+updated: "2026-12-19"
+---
+
+# Close active ORT TUI session via server close event (Ctrl-D equivalent)
+
+## Summary
+
+Add a controlled force-close path for a live ORT session so Watchdog can offer
+a `Close session` button that ends the owning ORT TUI like Ctrl-D. A server
+endpoint validates the root session, stops active work, asks the attached TUI to
+exit through its existing clean exit path, and guarantees server teardown even
+if the TUI event is missed.
+
+This is required for Watchdog `CP-125`. The existing abort endpoint
+(`POST /session/{id}/prompt/abort`) already implements Stop/abort and is not
+changed by this card.
+
+## Context / Evidence (2026-12-19)
+
+- Mobile TestFlight live chat session
+  `ses_2c4f1e3ddb5d4e83a88690f5ba56a378` on `matrillobase1` finished with
+  `finish: stop` after the standards close helper failed to resolve an OpenCode
+  ancestor; the ORT TUI/server stayed alive and Watchdog kept showing an
+  editable composer.
+- ORT currently has no external way to end the running TUI: Ctrl-D in
+  `crates/opencode-tui/src/app/app.rs` sets `AppState::Exiting`, the run loop
+  returns `TuiExit::Exit`, and `crates/opencode-cli/src/main.rs` tears down the
+  local server scope/children. `POST /session/{id}/abort` only cancels the
+  active run; it does not exit the TUI.
+- The server already broadcasts events on `/event`, and the TUI already
+  consumes that stream (`spawn_server_event_listener` /
+  `forward_server_event` in `app.rs`) and exits on `CustomEvent::ServerLost`.
+
+## Refined Design (2026-12-19)
+
+### ORT server endpoint
+
+- Add `POST /session/{id}/close` to `session_routes()` in
+  `crates/opencode-server/src/routes.rs`.
+- Validation:
+  - unknown session id -> existing `ApiError::SessionNotFound(id)` (404);
+  - child/subagent session (`parent_id`/`parentID` set) -> reject with 409/400
+    (only the active root TUI session may be force-closed);
+  - repeated close for the same session is idempotent while shrinking/closing:
+    return `ok: true, closing: true` rather than corrupting state.
+- Handler behavior:
+  - Stop active work using the existing internal abort path
+    (`abort_active_session_prompt`) so an in-flight run/tool and queued prompts
+    are cancelled and pending questions are rejected before exit; do not delete
+    or archive persisted session/transcript data.
+  - Broadcast on the existing server event channel:
+    `{ "type": "tui.exit", "sessionID": "<id>" }`.
+  - Return JSON `{ "ok": true, "closing": true, "session_id": "<id>" }` with
+    HTTP 200.
+- Guarantee teardown even if the TUI event is missed:
+  - After the response is sent, schedule a bounded fallback close
+    (`ORT_TUI_CLOSE_GRACE_MS`, default e.g. `1500` ms). If the server is still
+    running when it fires, invoke the existing graceful server shutdown cleanup
+    (shutdown plugins/children, stop accepting work) and terminate the server
+    process so the TUI's existing `ServerLost` listener also exits the TUI.
+  - Factor the fallback behind a testable shutdown seam so unit tests do not
+    terminate the test process; cancel the timer when the server stops normally.
+- Do not expose the endpoint off-loopback; it remains an ORT local HTTP route
+  reached only through the existing Watchdog SSH relay.
+
+### TUI exit on event
+
+- Extend `crates/opencode-tui/src/event.rs` with a custom/state change such as
+  `StateChange::SessionCloseRequested { session_id: String }`.
+- In `forward_server_event` (`app.rs`), parse `type: "tui.exit"` plus
+  `sessionID` and emit that state change. Ignore malformed/missing ids.
+- In `handle_event`, when `SessionCloseRequested` matches the TUI's active
+  session (`self.active_session_id` / current session route), set
+  `self.state = AppState::Exiting` exactly like the Ctrl-D branch, so the
+  existing `TuiExit::Exit` cleanup stops the local server scope and children and
+  prints the normal resume hint. Ignore events for a different session so one
+  session's close request can never close another session's TUI.
+- Keep existing Ctrl-D, detach, and server-lost behavior unchanged.
+
+## Scope
+
+- `crates/opencode-server/src/routes.rs` close route, event broadcast, abort
+  cleanup, fallback shutdown seam, and tests.
+- `crates/opencode-tui/src/event.rs` and `crates/opencode-tui/src/app/app.rs`
+  event parsing/state handling/tests.
+- Docs describing the close endpoint semantics and that session data is
+  preserved/resumable.
+
+## Non-Goals
+
+- Changing or replacing the abort endpoint or its cancellation semantics (Stop/
+  abort stays `POST /session/{id}/prompt/abort` per `CP-125`).
+- Deleting, archiving, or modifying persisted transcripts.
+- Adding SSE/WebSocket streaming or a Watchdog direct-to-ORT port path.
+- Killing arbitrary non-ORT host processes; this only tears down the exact ORT
+  TUI/server serving the validated session.
+
+## Acceptance Criteria
+
+- [ ] `POST /session/{id}/close` rejects unknown/child sessions and returns
+      `{ok:true, closing:true, session_id}` for an existing root session.
+- [ ] Close cancels active run/tool work and queued prompts via the existing
+      abort path without deleting session data.
+- [ ] Server broadcasts `tui.exit` with the exact session id; the TUI exits via
+      the same clean path as Ctrl-D only when that session is its active
+      session, and ignores mismatched ids.
+- [ ] If the TUI does not exit from the event, the fallback terminates the
+      server after the bounded grace so the TUI's existing server-lost path ends
+      the session; no server/plugin-host/bash children remain.
+- [ ] `cargo test -p opencode-server --lib`, `cargo test -p opencode-tui --lib`,
+      and relevant CLI tests pass; formatting/clippy pass for touched crates.
+
+## Verification
+
+- Rust tests:
+  - `cargo test -p opencode-server --lib`
+  - `cargo test -p opencode-tui --lib`
+  - `cargo test -p opencode-cli`
+  - `cargo fmt --all -- --check`
+- Live QA on `matrillobase1` with a disposable live ORT TUI session:
+  - `curl -X POST http://127.0.0.1:<port>/session/<id>/close` returns
+    `{ok:true, closing:true}`;
+  - TUI exits cleanly, local server + plugin-host/tool children exit, persisted
+    session remains and can be resumed in ORT;
+  - confirm a mismatched/non-active session id does not close the TUI.
+
+## Dependencies
+
+- Existing server event broadcast (`/event`), TUI event listener, and
+  `TuiExit::Exit` local-server cleanup in `opencode-cli`.
+- Watchdog `CP-125` consumes this route over the SSH relay.
+- Standards `STD-243` fixes the separate agent-invoked close helper.
+
+## Overlap / Coordination
+
+- ORT `FEAT-104` (H-030) also edits
+  `crates/opencode-server/src/routes.rs`. Implement/merge `FEAT-104` and
+  `FEAT-105` sequentially on `development` (or rebase cleanly) instead of
+  parallel uncoordinated edits to the same file.
+- Tracking/coordination: standards `STD-244`; Watchdog `CP-125`.
+
+## Related Items
+
+- Watchdog `CP-125` - live chat stop/abort and Close session UI/backend
+- Watchdog `CP-112` / `CP-113` - session chat relay and live chat UI
+- Watchdog `H-030` / `CP-123` / `CP-124` / ORT `FEAT-104` - overlapping files
+- Standards `STD-243` - fix `close-current-session.sh` ancestor resolution
+- Standards `STD-244` - cross-repo stop/close coordination card
