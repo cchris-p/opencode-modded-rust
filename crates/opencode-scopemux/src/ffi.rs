@@ -92,6 +92,7 @@ pub struct ProjectSearchHit {
     pub name_match: bool,
     pub text_match: bool,
     pub relationship_match: bool,
+    pub matched_terms: *mut c_char,
 }
 
 #[repr(C)]
@@ -188,6 +189,18 @@ extern "C" {
         out_result: *mut ProjectSearchResult,
     ) -> bool;
     pub fn project_search_result_free(result: *mut ProjectSearchResult);
+    pub fn project_context_block_core_keywords(
+        project: *mut ProjectContext,
+        block_id: *const c_char,
+    ) -> *const c_char;
+    pub fn project_context_derived_snapshot_save(
+        project: *mut ProjectContext,
+        path: *const c_char,
+    ) -> bool;
+    pub fn project_context_derived_snapshot_load(
+        project: *mut ProjectContext,
+        path: *const c_char,
+    ) -> bool;
     pub fn project_context_plan_node_create(
         project: *mut ProjectContext,
         task_id: *const c_char,

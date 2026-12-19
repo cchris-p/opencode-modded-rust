@@ -15,21 +15,21 @@ use crate::engine::{
     candidate_from_block, confidence_from_score, search_hit_candidate, MapItemView, PlanNodeInput,
     SearchRequest,
 };
-use crate::supervisor::MapHandle;
-use crate::{language_for_path, text_only_search_terms, workspace_supported};
+use crate::supervisor::{MapHandle, WorkspaceMapRegistry};
+use crate::{language_for_path, workspace_supported};
 
 /// The native provider. See the module docs.
 #[derive(Clone)]
 pub struct ScopemuxProvider {
     exact_facts: Option<Arc<dyn opencode_retrieval::ExactFactProvider>>,
-    build_timeout: Duration,
+    build_timeout_override: Option<Duration>,
 }
 
 impl ScopemuxProvider {
     pub fn new() -> Self {
         Self {
             exact_facts: None,
-            build_timeout: crate::supervisor::build_timeout_from_env(),
+            build_timeout_override: None,
         }
     }
 
@@ -39,14 +39,20 @@ impl ScopemuxProvider {
     ) -> Self {
         Self {
             exact_facts,
-            build_timeout: crate::supervisor::build_timeout_from_env(),
+            build_timeout_override: None,
         }
     }
 
     /// Override the bounded wait for the initial map build.
     pub fn with_build_timeout(mut self, build_timeout: Duration) -> Self {
-        self.build_timeout = build_timeout;
+        self.build_timeout_override = Some(build_timeout);
         self
+    }
+
+    fn effective_build_timeout(&self, registry: &WorkspaceMapRegistry) -> Duration {
+        crate::supervisor::build_timeout_override_from_env()
+            .or(self.build_timeout_override)
+            .unwrap_or_else(|| registry.build_timeout())
     }
 }
 
@@ -109,9 +115,11 @@ impl RetrievalProvider for ScopemuxProvider {
         // while the worker keeps building in the background.
         let registry = crate::shared_registry();
         let workspace_root = request.workspace_root.clone();
-        let build_timeout = self.build_timeout;
+        let build_timeout = self.effective_build_timeout(&registry);
+        let acquire_registry = registry.clone();
+        let acquire_root = workspace_root.clone();
         let map = tokio::task::spawn_blocking(move || {
-            registry.acquire_with_timeout(&workspace_root, Some(build_timeout))
+            acquire_registry.acquire_with_timeout(&acquire_root, Some(build_timeout))
         })
         .await
         .map_err(|error| {
@@ -125,7 +133,9 @@ impl RetrievalProvider for ScopemuxProvider {
         // SCOPE-004: select the representation the stage asked for.
         materialize_plan_nodes(&map, request);
         let candidates = match request.representation {
-            RetrievalRepresentation::Search => search_candidates(&map, request, &seeds)?,
+            RetrievalRepresentation::Search => {
+                search_candidates(&registry, &workspace_root, request, &seeds, build_timeout)?
+            }
             RetrievalRepresentation::Delta => delta_candidates(&map, request)?,
             RetrievalRepresentation::Anchors => resolve_candidates(&map, request)?,
             RetrievalRepresentation::Observability => observability_candidates(&map, request)?,
@@ -301,33 +311,35 @@ fn symbol_anchor_position(path: &str, symbol: &str) -> Option<(u32, u32)> {
 /// a bounded set of meaningful terms and each term queries the whole workspace
 /// map; duplicate blocks are merged and the best hits are kept.
 fn search_candidates(
-    map: &MapHandle,
+    registry: &Arc<WorkspaceMapRegistry>,
+    workspace_root: &str,
     request: &RetrievalRequest,
     seeds: &[String],
+    build_timeout: Duration,
 ) -> Result<Vec<opencode_types::RetrievalCandidate>, RetrievalError> {
-    let anchor_file = seeds.first().cloned();
-    if anchor_file.is_some() {
+    let anchor_file = seeds.first().map(|path| {
+        std::fs::canonicalize(path)
+            .map(|canonical| canonical.to_string_lossy().to_string())
+            .unwrap_or_else(|_| path.clone())
+    });
+    let roots = registry.configured_roots(workspace_root);
+    let mut candidates = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for (index, root) in roots.iter().enumerate() {
+        let root_string = root.to_string_lossy().to_string();
+        let map = match registry.acquire_with_timeout(&root_string, Some(build_timeout)) {
+            Ok(map) => map,
+            Err(error) if index == 0 => return Err(RetrievalError::Failed(error.to_string())),
+            Err(error) => {
+                tracing::warn!(root = %root.display(), %error, "scopemux: relevant map unavailable");
+                continue;
+            }
+        };
         let hits = map
             .search(SearchRequest {
                 query: request.objective.clone(),
-                anchor_file,
-                max_hits: SEARCH_MAX_HITS,
-            })
-            .map_err(|error| RetrievalError::Failed(error.to_string()))?;
-        return Ok(hits.into_iter().filter_map(search_hit_candidate).collect());
-    }
-
-    let terms = text_only_search_terms(&request.objective);
-    if terms.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut candidates = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for term in terms {
-        let hits = map
-            .search(SearchRequest {
-                query: term,
-                anchor_file: None,
+                anchor_file: anchor_file.clone(),
                 max_hits: SEARCH_MAX_HITS,
             })
             .map_err(|error| RetrievalError::Failed(error.to_string()))?;
@@ -346,6 +358,7 @@ fn search_candidates(
             }
         }
     }
+
     candidates.sort_by(|left, right| {
         right
             .score
@@ -657,6 +670,43 @@ mod tests {
         assert!(
             !response.candidates.is_empty(),
             "expected at least one candidate for an absolute file seed"
+        );
+    }
+
+    #[cfg(feature = "native")]
+    #[tokio::test]
+    async fn native_keyword_pull_ranks_multiterm_matches_and_reports_terms() {
+        use opencode_retrieval::RetrievalProvider;
+
+        let _guard = native_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("storage.rs"), "pub fn storage_cache() {}\n").unwrap();
+        std::fs::write(
+            dir.path().join("retry.rs"),
+            "pub fn storage_retry_policy() {}\n",
+        )
+        .unwrap();
+
+        let mut req = request(&dir.path().to_string_lossy(), vec![]);
+        req.objective = "storage retry_policy".to_string();
+        let response = ScopemuxProvider::new()
+            .retrieve(&req)
+            .await
+            .expect("keyword retrieval should succeed");
+        assert_eq!(response.provider, "scopemux");
+        let top = response
+            .candidates
+            .first()
+            .expect("keyword query should return candidates");
+        assert!(
+            top.path.ends_with("retry.rs"),
+            "multi-term match should rank first: {:?}",
+            response.candidates
+        );
+        assert!(
+            top.provenance.contains("[matched:") && top.provenance.contains("retry"),
+            "matched terms should be visible in provenance: {}",
+            top.provenance
         );
     }
 

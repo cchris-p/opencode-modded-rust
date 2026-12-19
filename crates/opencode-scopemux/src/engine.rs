@@ -74,6 +74,7 @@ pub struct SearchHitView {
     pub name_match: bool,
     pub text_match: bool,
     pub relationship_match: bool,
+    pub matched_terms: Vec<String>,
 }
 
 /// Search request for [`WorkspaceEngine::search`].
@@ -223,6 +224,11 @@ pub fn search_hit_candidate(hit: SearchHitView) -> Option<opencode_types::Retrie
         format!("scopemux search hit (id: {})", hit.block.id)
     } else {
         format!("scopemux: {}", hit.block.provenance)
+    };
+    let provenance = if hit.matched_terms.is_empty() {
+        provenance
+    } else {
+        format!("{provenance} [matched: {}]", hit.matched_terms.join(","))
     };
     candidate_from_block(hit.block, provenance, confidence, hit.score as f32, None)
 }
@@ -389,16 +395,50 @@ impl WorkspaceEngine {
         for i in 0..result.hit_count {
             let hit = unsafe { &*result.hits.add(i) };
             if let Some(block) = BlockView::from_ptr(hit.block) {
+                let matched_terms = cstr(hit.matched_terms)
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|term| !term.is_empty())
+                    .map(str::to_string)
+                    .collect();
                 hits.push(SearchHitView {
                     block,
                     score: hit.score,
                     name_match: hit.name_match,
                     text_match: hit.text_match,
                     relationship_match: hit.relationship_match,
+                    matched_terms,
                 });
             }
         }
         Ok(hits)
+    }
+
+    /// Derived top core-idea keywords for one InfoBlock (`SCOPE-022`).
+    pub fn core_keywords(&self, block_id: &str) -> Option<String> {
+        let block_id = CString::new(block_id).ok()?;
+        let ptr = unsafe { ffi::project_context_block_core_keywords(self.ctx, block_id.as_ptr()) };
+        if ptr.is_null() {
+            None
+        } else {
+            Some(cstr(ptr))
+        }
+    }
+
+    /// Save the disposable derived map/search snapshot to `path`.
+    pub fn save_derived_snapshot(&self, path: &str) -> bool {
+        let Ok(path) = CString::new(path) else {
+            return false;
+        };
+        unsafe { ffi::project_context_derived_snapshot_save(self.ctx, path.as_ptr()) }
+    }
+
+    /// Load a previously validated derived map/search snapshot from `path`.
+    pub fn load_derived_snapshot(&mut self, path: &str) -> bool {
+        let Ok(path) = CString::new(path) else {
+            return false;
+        };
+        unsafe { ffi::project_context_derived_snapshot_load(self.ctx, path.as_ptr()) }
     }
 
     /// Delta between current (parsed) and target (planned) state.
@@ -799,6 +839,46 @@ mod tests {
         assert!(
             !hits.iter().any(|hit| hit.block.file_path.contains("a.rs")),
             "removed file nodes must not remain: {hits:?}"
+        );
+    }
+    #[test]
+    fn keyword_pull_reports_matched_terms_and_block_core_keywords() {
+        let _guard = native_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "retry.rs",
+            "pub fn retry_policy() {}\npub fn unrelated_cache() {}\n",
+        );
+        let root = dir.path().to_string_lossy().to_string();
+        let mut engine = WorkspaceEngine::open(&root).unwrap();
+        assert!(engine.add_file("retry.rs"));
+        assert!(engine.parse_all());
+        assert!(engine.rebuild_ir());
+        assert!(engine.rebuild_info_blocks());
+
+        let hits = engine
+            .search(SearchRequest {
+                query: "retry_policy".to_string(),
+                anchor_file: None,
+                max_hits: 10,
+            })
+            .unwrap();
+        let hit = hits
+            .iter()
+            .find(|hit| hit.block.name == "retry_policy")
+            .expect("keyword pull should find retry_policy");
+        assert!(
+            hit.matched_terms.iter().any(|term| term == "retry"),
+            "matched terms missing: {:?}",
+            hit.matched_terms
+        );
+        let keywords = engine
+            .core_keywords(&hit.block.id)
+            .expect("block should have derived core keywords");
+        assert!(
+            keywords.contains("retry") && keywords.contains("policy"),
+            "core keywords missing identifier tokens: {keywords}"
         );
     }
 }
