@@ -258,6 +258,25 @@ impl SessionMessage {
         });
     }
 
+    /// Clone this message into another session with fresh message and part IDs.
+    ///
+    /// Forked sessions must own independent message rows: the durable `messages`
+    /// table keys messages by `id` alone. Tool-call IDs are preserved so tool
+    /// calls and their results stay linked inside the copied transcript.
+    pub fn fork_into(&self, session_id: impl Into<String>) -> Self {
+        let source_message_id = self.id.clone();
+        let mut forked = self.clone();
+        forked.id = format!("msg_{}", uuid::Uuid::new_v4());
+        forked.session_id = session_id.into();
+        for part in &mut forked.parts {
+            part.id = format!("prt_{}", uuid::Uuid::new_v4());
+            if part.message_id.as_deref() == Some(source_message_id.as_str()) {
+                part.message_id = Some(forked.id.clone());
+            }
+        }
+        forked
+    }
+
     pub fn get_text(&self) -> String {
         self.parts
             .iter()

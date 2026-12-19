@@ -856,6 +856,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fork_persists_independent_histories_across_reload() {
+        let db = Database::in_memory()
+            .await
+            .expect("in-memory db should initialize");
+        let pool = db.pool().clone();
+
+        let state = state_with_repos(
+            SessionRepository::new(pool.clone()),
+            MessageRepository::new(pool.clone()),
+        );
+        let (source_id, second_id) = {
+            let mut manager = state.sessions.lock().await;
+            let session = manager.create("default", ".");
+            let source_id = session.id.clone();
+            let session = manager.get_mut(&source_id).expect("source exists");
+            let first_time = session.add_user_message("one").created_at;
+            let second = session.add_user_message("two");
+            second.created_at = first_time + chrono::Duration::milliseconds(1);
+            let second_id = second.id.clone();
+            (source_id, second_id)
+        };
+        state
+            .sync_sessions_to_storage()
+            .await
+            .expect("source should sync to storage");
+
+        let (through_id, before_id) = {
+            let mut manager = state.sessions.lock().await;
+            let through = manager
+                .fork(&source_id, None)
+                .expect("through fork should exist");
+            let before = manager
+                .fork(&source_id, Some(&second_id))
+                .expect("before fork should exist");
+            (through.id, before.id)
+        };
+        state
+            .sync_sessions_to_storage()
+            .await
+            .expect("forked sessions should sync to storage");
+
+        let reloaded = state_with_repos(
+            SessionRepository::new(pool.clone()),
+            MessageRepository::new(pool),
+        );
+        reloaded
+            .load_sessions_from_storage()
+            .await
+            .expect("sessions should reload from storage");
+        for id in [&source_id, &through_id, &before_id] {
+            reloaded
+                .ensure_session_loaded(id)
+                .await
+                .expect("session history should hydrate");
+        }
+
+        let manager = reloaded.sessions.lock().await;
+        let source = manager.get(&source_id).expect("source reloads");
+        let through = manager.get(&through_id).expect("through fork reloads");
+        let before = manager.get(&before_id).expect("before fork reloads");
+
+        assert_eq!(
+            source
+                .messages
+                .iter()
+                .map(|message| message.get_text())
+                .collect::<Vec<_>>(),
+            vec!["one", "two"]
+        );
+        assert_eq!(
+            through
+                .messages
+                .iter()
+                .map(|message| message.get_text())
+                .collect::<Vec<_>>(),
+            vec!["one", "two"]
+        );
+        assert_eq!(
+            before
+                .messages
+                .iter()
+                .map(|message| message.get_text())
+                .collect::<Vec<_>>(),
+            vec!["one"]
+        );
+
+        let source_ids = source
+            .messages
+            .iter()
+            .map(|message| message.id.clone())
+            .collect::<std::collections::HashSet<_>>();
+        for fork in [through, before] {
+            assert!(fork
+                .messages
+                .iter()
+                .all(|message| message.session_id == fork.id));
+            assert!(fork
+                .messages
+                .iter()
+                .all(|message| !source_ids.contains(&message.id)));
+        }
+    }
+
+    #[tokio::test]
     async fn sync_does_not_remove_sessions_absent_from_snapshot() {
         let db = Database::in_memory()
             .await
