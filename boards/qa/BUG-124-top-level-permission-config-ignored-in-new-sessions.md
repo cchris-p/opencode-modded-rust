@@ -149,4 +149,5 @@ created: "2026-12-19"
 
 In QA — fix landed directly on `development` at `147bc05`; keep in `qa` for
 fresh-session live QA confirming configured external-directory grants no longer
-re-prompt.
+re-prompt. Renumbered from `BUG-121` to `BUG-124` on 2026-12-19 after a duplicate
+ID collision; the fix commit predates the renumber.
