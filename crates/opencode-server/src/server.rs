@@ -689,6 +689,9 @@ pub async fn run_server_with_model(
     crate::runtime_perf::spawn_runtime_sampler(state.clone());
     spawn_models_dev_refresh(state.clone());
     let cwd = std::env::current_dir().unwrap_or_default();
+    let workspace_config = load_config(&cwd).ok();
+    let wi_policy = routes::workspace_intelligence_policy(workspace_config.as_ref());
+    opencode_scopemux::configure_and_prewarm_workspace(&cwd.to_string_lossy(), &wi_policy);
     routes::configure_lsp_for_directory(&state.lsp_registry, &cwd).await;
 
     let app = routes::router()
@@ -713,6 +716,9 @@ pub async fn run_server_with_state(
     crate::runtime_perf::spawn_runtime_sampler(state.clone());
     spawn_models_dev_refresh(state.clone());
     let cwd = std::env::current_dir().unwrap_or_default();
+    let workspace_config = load_config(&cwd).ok();
+    let wi_policy = routes::workspace_intelligence_policy(workspace_config.as_ref());
+    opencode_scopemux::configure_and_prewarm_workspace(&cwd.to_string_lossy(), &wi_policy);
     routes::configure_lsp_for_directory(&state.lsp_registry, &cwd).await;
 
     let app = routes::router()

@@ -27,7 +27,7 @@
 
 set -euo pipefail
 
-PINNED_REV="b116e1e876088958128b07d23f3822ae7a8b1f5c"
+PINNED_REV="015e7929c403592ca75176fc9888b2f83af8d51b"
 REPO_URL="${SCOPEMUX_CORE_REPO:-git@github.com:cchris-p/scopemux-core.git}"
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

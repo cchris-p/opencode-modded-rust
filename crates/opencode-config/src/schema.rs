@@ -794,6 +794,9 @@ pub struct WorkspaceIntelligenceConfig {
     /// active model wins; an empty list disables workspace intelligence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<WorkspaceIntelligenceProfile>,
+    /// Runtime map scan/cache/refresh settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<opencode_types::WorkspaceIntelligenceMapConfig>,
 }
 
 trait DeepMerge {
@@ -1437,6 +1440,41 @@ mod tests {
         assert_eq!(settings.profiles.len(), 1);
         assert!(settings.profiles[0].matches_model(Some("deepseek"), Some("deepseek-flash")));
         assert_eq!(settings.profiles[0].token_budget, 320);
+    }
+
+    #[test]
+    fn parses_workspace_intelligence_map_settings() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "workspaceIntelligence": {
+                    "profiles": [],
+                    "map": {
+                        "scanOnInit": false,
+                        "relevantRepos": ["../shared"],
+                        "refreshIntervalMs": 15000,
+                        "debounceMs": 0,
+                        "idleTtlMs": 600000,
+                        "buildTimeoutMs": 250
+                    }
+                }
+            }"#,
+        )
+        .expect("config with map settings should parse");
+        let map = config
+            .workspace_intelligence
+            .expect("workspaceIntelligence section present")
+            .map
+            .expect("map settings present");
+        assert!(!map.scan_on_init);
+        assert_eq!(map.relevant_repos, vec!["../shared".to_string()]);
+        assert_eq!(map.refresh_interval_ms, 15_000);
+        let normalized = map.normalized();
+        assert_eq!(
+            normalized.debounce_ms, 100,
+            "zero debounce resets to default"
+        );
+        assert_eq!(normalized.idle_ttl_ms, 600_000);
+        assert_eq!(normalized.build_timeout_ms, 250);
     }
 
     #[test]

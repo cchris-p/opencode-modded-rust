@@ -5417,11 +5417,14 @@ mod session_inspect_tests {
 /// profile (prior behavior). An explicit empty profile list disables workspace
 /// intelligence. Invalid profiles are dropped and logged; when none remain the
 /// generic provider is used.
-fn workspace_intelligence_policy(
+pub(crate) fn workspace_intelligence_policy(
     config: Option<&opencode_config::Config>,
 ) -> opencode_scopemux::WorkspaceIntelligencePolicy {
     use opencode_scopemux::WorkspaceIntelligencePolicy;
-    match config.and_then(|config| config.workspace_intelligence.as_ref()) {
+    let map_config = config
+        .and_then(|config| config.workspace_intelligence.as_ref())
+        .and_then(|settings| settings.map.clone());
+    let policy = match config.and_then(|config| config.workspace_intelligence.as_ref()) {
         Some(settings) if !settings.profiles.is_empty() => {
             let policy = WorkspaceIntelligencePolicy::new(settings.profiles.clone());
             for (name, reason) in policy.rejected() {
@@ -5435,7 +5438,8 @@ fn workspace_intelligence_policy(
         }
         Some(_) => WorkspaceIntelligencePolicy::generic_only(),
         None => WorkspaceIntelligencePolicy::qwen_experiment(),
-    }
+    };
+    policy.with_map_config(map_config)
 }
 
 fn agent_mention_names(directory: &str) -> (Vec<String>, Vec<String>) {
@@ -5851,6 +5855,7 @@ async fn run_prompt_turn(
         .map(|config| config.experimental_background_subagents())
         .unwrap_or(false);
     let wi_policy = workspace_intelligence_policy(workspace_config.as_ref());
+    opencode_scopemux::configure_workspace_map(&session.directory, &wi_policy);
 
     configure_lsp_for_directory(&state.lsp_registry, FsPath::new(&session.directory)).await;
     let mut prompt_runner_builder = opencode_session::SessionPrompt::new(Arc::new(RwLock::new(
