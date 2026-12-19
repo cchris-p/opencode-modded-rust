@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "todo"
+status: "qa"
 created: "2026-12-19"
 ---
 
@@ -123,6 +123,30 @@ created: "2026-12-19"
 - `BUG-081` — prior config-precedence bug (model pin; mentions preserving
   sibling `permission.external_directory` grants).
 
+## Fix — 2026-12-19
+
+- Commit `147bc05` merged (direct to `development`) top-level `config.permission`
+  and legacy top-level `tools` into every agent ruleset in
+  `AgentRegistry::apply_config`, including custom agents created from config.
+- Precedence: built-in/agent defaults -> top-level config rules -> per-agent
+  `agent.<name>.permission` / `agent.<name>.tools` overrides. Workspace config
+  still overrides global config via the loader's `Config::merge`.
+- Added unit tests in `crates/opencode-agent/src/agent.rs` for top-level
+  application to every agent, per-agent override, custom-agent inheritance,
+  legacy top-level `tools` conversion, and workspace-over-global precedence.
+- Verification:
+  - `cargo test -p opencode-agent --lib`: 28 passed.
+  - `cargo test -p opencode-config --lib`: 78 passed.
+  - `cargo test -p opencode-permission --lib`: 16 passed.
+  - `cargo fmt --all -- --check`: clean.
+  - Built `target/debug/opencode-modded-rust` from this fix and ran
+    `debug agent build` in a temp workspace whose `opencode.json` granted
+    `external_directory: {"/home/matrillo/repos/software-analysis/*": "allow"}`
+    and denied `bash: {"git push*": "deny"}`; both rules appeared in the
+    resolved build agent permission list.
+
 ## Disposition
 
-Open — filed 2026-12-19 from owner report; diagnosis and reproduction recorded.
+In QA — fix landed directly on `development` at `147bc05`; keep in `qa` for
+fresh-session live QA confirming configured external-directory grants no longer
+re-prompt.
