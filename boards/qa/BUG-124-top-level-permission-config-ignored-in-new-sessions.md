@@ -1,5 +1,5 @@
 ---
-id: "BUG-121"
+id: "BUG-124"
 title: "Top-level permission config is ignored by new ORT sessions"
 priority: "P2"
 type: "bug"
