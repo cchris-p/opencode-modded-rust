@@ -245,3 +245,5 @@ Verification / completion gate:
 - Owner pre-drive/QA tests on mb1 remain outstanding and are recorded on
   `SCOPE-020`; `SCOPE-020` remains open/owner-gated. Handoff PRs are merged and
   cleaned up; no implementation work remains for this handoff.
+- Released as `v0.1.23` (main `204c3ff`); fleet deploy verified `matrillobase1`
+  (mb1) and other reachable active machines at that revision on 2026-12-19.
