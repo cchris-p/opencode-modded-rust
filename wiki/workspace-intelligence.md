@@ -366,6 +366,51 @@ first validated matching profile wins. Invalid profiles are rejected and fall ba
 generic. The active profile, budget, and rungs are recorded on the session
 (`workspace_intelligence_profile`) and in the `retrieval provider selected` log line.
 
+### Map runtime settings (`workspaceIntelligence.map`)
+
+Map lifecycle/cadence settings are optional config; defaults preserve the previous
+behavior plus init-time prewarm and a periodic reconcile tick:
+
+```jsonc
+{
+  "workspaceIntelligence": {
+    "map": {
+      "scanOnInit": true,
+      "relevantRepos": ["../shared-lib"],
+      "refreshIntervalMs": 60000,
+      "debounceMs": 100,
+      "idleTtlMs": 1800000,
+      "buildTimeoutMs": 5000
+    }
+  }
+}
+```
+
+- `scanOnInit` starts the workspace map build in the background at server/TUI init when
+  the resolved profile selects ScopeMux; startup stays non-blocking and generic profiles
+  do not prewarm.
+- `relevantRepos` lists explicit additional repo roots (relative paths resolve against
+  the workspace root). Each root keeps its own map/cache/watcher; the retrieval provider
+  queries and merges candidates. No automatic repo discovery, no cross-root graph edges.
+- `refreshIntervalMs` is the periodic reconcile cadence (`0` disables). Watcher-driven
+  incremental updates remain the fast path; the tick catches missed/out-of-band changes
+  and updates revision/freshness like a normal batch.
+- `debounceMs` and `idleTtlMs` configure watcher batching and idle eviction; zero/invalid
+  values normalize to their defaults.
+- `buildTimeoutMs` is the bounded initial build wait; `OPENCODE_SCOPEMUX_BUILD_TIMEOUT_MS`
+  still overrides it.
+- The derived map/search registry is cached per canonical root under
+  `dirs::cache_dir()/opencode/scopemux/maps/<root-key>/`, keyed by root, binary/query-key
+  version, and file content fingerprints. A valid cache is loaded without reparsing; a
+  missing/corrupt/version-mismatched cache rebuilds cleanly. Only derived state is
+  cached; durable plan nodes are never stored in or wiped by this cache.
+
+Text-only and anchorless `Search`/`code_search` queries use the core's tokenized keyword
+index (field-weighted postings, workspace IDF/BM25-style ranking, required top-8
+deterministic core-idea keywords per InfoBlock) and return matched terms alongside
+block evidence. Existing anchored/exact-symbol boosts, grep fallback for exact/regex and
+prose/unsupported paths, and all evidence-only/fallback invariants remain unchanged.
+
 When a matching profile selects `scopemux`, activation also covers text-only prompts with
 no `@file` seeds (BUG-120): the runtime uses the prompt text as the retrieval objective
 (or the authoritative task objective when a task exists) and searches the workspace map.

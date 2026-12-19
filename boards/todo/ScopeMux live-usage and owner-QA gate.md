@@ -7,7 +7,7 @@ area: "SCOPE"
 spec: "wiki/workspace-intelligence.md"
 status: "todo"
 created: "2026-12-06"
-updated: "2026-12-17"
+updated: "2026-12-18"
 attention: "Owner-only gate: live ScopeMux usage + explicit owner QA sign-off; also blocks all DECISION-* implementation until passed"
 ---
 
@@ -44,6 +44,11 @@ implemented and unit-tested" into "it actually helps in the daily driver".
 - QA covers text-only workspace prompts (no `@file` seed) as well as
   file-seeded prompts: a matching ScopeMux profile must drive retrieval from the
   prompt/task objective without requiring attachments (`BUG-120`).
+- Before driving with ScopeMux, the owner tests two required precondition
+  items: `SCOPE-021` (init-time workspace scan, collection reuse, refresh
+  cadence) and `SCOPE-022` (candidate core-idea keyword pull). Both are
+  required gates for this card; the `(2)` quality test blocks the path forward
+  and is not optional.
 - Deterministic checks green: `scripts/qa/ort-qa.sh all` plus any ScopeMux
   self-QA (`scopemux-self-qa` skill).
 - Quality/latency/cost acceptable vs the generic provider; no wedges, no
@@ -55,6 +60,10 @@ implemented and unit-tested" into "it actually helps in the daily driver".
 - [ ] `scripts/qa/ort-qa.sh all` green on the shipped artifact.
 - [ ] No regression: sessions do not wedge/hang; retrieval quality acceptable;
       latency/cost acceptable.
+- [ ] `SCOPE-021` pre-drive test passes (init-time scan, collection reuse,
+      refresh cadence).
+- [ ] `SCOPE-022` pre-drive quality test passes (core-idea keyword pull
+      acceptable vs grep/generic on text-only prompts).
 - [ ] Owner explicit sign-off recorded on this card.
 
 ## On pass (cascade)
@@ -69,6 +78,8 @@ Move each open ScopeMux-scoped card to `done` (record the pass + date on each):
 - `FUTURE-PROOFING-015` - Replace hardcoded Qwen-only ScopeMux activation with capability-profile policy
 - `FUTURE-PROOFING-016` - Package the native workspace-intelligence provider as an artifact
 - `FUTURE-PROOFING-017` - Measure ScopeMux against generic retrieval; keep-expand-retire criteria
+- `SCOPE-021` - Init-time workspace scan and refresh cadence (required pre-drive gate)
+- `SCOPE-022` - Candidate core-idea keyword pull (required pre-drive gate)
 
 Out of scope for the cascade (do not auto-close): `DECISION-*`,
 `FUTURE-PROOFING-001`/`013` program epics, and any card that merely mentions
@@ -77,7 +88,8 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
 ## Dependencies
 
 - Blocks: all `DECISION-*` implementation; `DECISION-019` (DECISION-CONFIRMATION).
-- Blocked by: nothing (this is the root gate).
+- Blocked by: `SCOPE-021`, `SCOPE-022` (owner pre-drive tests; required gates).
+  This remains the root gate for `DECISION-*`.
 
 ## Verification
 
@@ -88,6 +100,9 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
 ## Related
 
 - `SCOPE-005`, `SCOPE-019`, `SCOPE-018` (done ScopeMux foundations)
+- `SCOPE-021` - Init-time workspace scan and refresh cadence (created 2026-12-18; required gate)
+- `SCOPE-022` - Candidate core-idea keyword pull (created 2026-12-18; required gate)
+- `H-033` - ScopeMux pre-drive scan + keyword pull implementation handoff
 - `FUTURE-PROOFING-013` (Workspace Intelligence Protocol program)
 - `DECISION-019` (DECISION-CONFIRMATION)
 - `wiki/workspace-intelligence.md`, `invariants/workspace-intelligence.md`
@@ -160,3 +175,35 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
   active, recorded window/sessions/help, no wedges/orphans, acceptable
   quality/latency/cost, and explicit owner sign-off. Do not move this card to
   `done` until that is recorded.
+
+## Work note — 2026-12-18 (pre-drive test gate mapping)
+
+- Owner added two pre-drive test items to the ScopeMux path: (1) init-time
+  scan/refresh cadence and (2) candidate core-idea keyword pull.
+- Created `SCOPE-021` (init-time workspace scan and refresh cadence) and
+  `SCOPE-022` (candidate core-idea keyword pull, recording the full design
+  response) in `todo` and mapped both to this gate as required prerequisites.
+- The `(2)` quality test blocks the path forward and is intentionally part of
+  the main gate, not a separate optional test.
+- `SCOPE-022` scopes v1 to deterministic lexical keyword postings inside the
+  existing map search index (no embeddings/LLM layer; grep remains fallback).
+- This card remains owner-gated and `todo`; `SCOPE-021` and `SCOPE-022` must
+  pass before a ScopeMux pass is recorded.
+
+## Work note — 2026-12-18 (pre-drive implementation merged to development)
+
+- `PR #300` (`ea3fd9f`, merge of `9379d79`) implements `SCOPE-021` and
+  `SCOPE-022` and is merged to `development`; core changes merged as
+  `cchris-p/scopemux-core#41` (`015e792`, pinned here).
+- Both cards moved to `qa` with evidence; CI (fmt/check/clippy/test/native
+  Linux/macOS build) passed, 57 native scopemux tests passed, core C example
+  tests passed in Docker.
+- `SCOPE-021` delivers init prewarm, `workspaceIntelligence.map` config,
+  explicit relevant-repo maps, persisted derived snapshot cache, periodic
+  reconcile tick and lifecycle cleanup.
+- `SCOPE-022` delivers core keyword postings/IDF ranking, required top-8
+  per-block core-idea keywords, matched-term provenance and single-query
+  provider search.
+- **Remaining:** production deploy `development -> main` for mb1, then owner
+  pre-drive tests for both cards and owner live-usage/sign-off on this card.
+  This card remains `todo`/owner-gated and must not move to `done` yet.

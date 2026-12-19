@@ -8,8 +8,8 @@
 
 use opencode_retrieval::RetrievalProvider;
 use opencode_types::{
-    RetrievalRequest, WorkspaceIntelligenceProfile, WorkspaceIntelligenceProvider,
-    DEFAULT_WORKSPACE_INTELLIGENCE_TOKEN_BUDGET,
+    RetrievalRequest, WorkspaceIntelligenceMapConfig, WorkspaceIntelligenceProfile,
+    WorkspaceIntelligenceProvider, DEFAULT_WORKSPACE_INTELLIGENCE_TOKEN_BUDGET,
 };
 
 // Link the `tree-sitter` crate's bundled C runtime (its `cc` build emits
@@ -79,6 +79,7 @@ pub const QWEN_EXPERIMENT_PROFILE_NAME: &str = "qwen-ollama-experiment";
 pub struct WorkspaceIntelligencePolicy {
     profiles: Vec<WorkspaceIntelligenceProfile>,
     rejected: Vec<(String, String)>,
+    map: WorkspaceIntelligenceMapConfig,
 }
 
 impl WorkspaceIntelligencePolicy {
@@ -95,7 +96,26 @@ impl WorkspaceIntelligencePolicy {
         Self {
             profiles: kept,
             rejected,
+            map: WorkspaceIntelligenceMapConfig::default(),
         }
+    }
+
+    /// Attach runtime map scan/cache/refresh settings.
+    pub fn with_map_config(mut self, map: Option<WorkspaceIntelligenceMapConfig>) -> Self {
+        self.map = map.unwrap_or_default().normalized();
+        self
+    }
+
+    /// Runtime map settings (normalized).
+    pub fn map_config(&self) -> &WorkspaceIntelligenceMapConfig {
+        &self.map
+    }
+
+    /// Whether any validated profile can select the ScopeMux provider.
+    pub fn has_scopemux_profile(&self) -> bool {
+        self.profiles.iter().any(|profile| {
+            profile.enabled && profile.provider == WorkspaceIntelligenceProvider::Scopemux
+        })
     }
 
     /// No profiles: every model uses the generic provider.
@@ -220,8 +240,9 @@ pub fn language_for_path(path: &str) -> Option<i32> {
         .map(opencode_types::SourceLanguage::scopemux_language_id)
 }
 
-/// Stopwords excluded from text-only prompt search queries.
+/// Stopwords excluded from legacy text-only prompt search heuristics.
 #[cfg(any(feature = "native", test))]
+#[allow(dead_code)]
 const TEXT_SEARCH_STOPWORDS: &[&str] = &[
     "a",
     "alone",
@@ -308,6 +329,7 @@ const TEXT_SEARCH_STOPWORDS: &[&str] = &[
 /// natural-language sentence, so identifiers, file names, and paths are ranked
 /// first and common prose words are skipped.
 #[cfg(any(feature = "native", test))]
+#[allow(dead_code)]
 pub(crate) fn text_only_search_terms(objective: &str) -> Vec<String> {
     let mut seen: Vec<String> = Vec::new();
     let mut scored: Vec<(u8, usize, String)> = Vec::new();
@@ -577,4 +599,38 @@ pub fn workspace_search_for_with_policy(
     _model_id: Option<&str>,
 ) -> Option<std::sync::Arc<dyn opencode_types::WorkspaceSearch>> {
     None
+}
+
+/// Apply the configured map settings to the shared registry for one workspace.
+#[cfg(feature = "native")]
+pub fn configure_workspace_map(workspace_root: &str, policy: &WorkspaceIntelligencePolicy) {
+    shared_registry().configure_workspace(workspace_root, policy.map_config());
+}
+
+/// Apply map settings and, when `scanOnInit` is enabled and the policy can
+/// select ScopeMux, start background map builds for the workspace and any
+/// configured relevant repos. Never blocks the caller.
+#[cfg(feature = "native")]
+pub fn configure_and_prewarm_workspace(workspace_root: &str, policy: &WorkspaceIntelligencePolicy) {
+    let registry = shared_registry();
+    registry.configure_workspace(workspace_root, policy.map_config());
+    if !policy.map_config().scan_on_init || !policy.has_scopemux_profile() {
+        return;
+    }
+    for root in registry.configured_roots(workspace_root) {
+        let _ =
+            registry.acquire_with_timeout(&root.to_string_lossy(), Some(std::time::Duration::ZERO));
+    }
+}
+
+/// Non-native build: configuration/prewarm are no-ops.
+#[cfg(not(feature = "native"))]
+pub fn configure_workspace_map(_workspace_root: &str, _policy: &WorkspaceIntelligencePolicy) {}
+
+/// Non-native build: configuration/prewarm are no-ops.
+#[cfg(not(feature = "native"))]
+pub fn configure_and_prewarm_workspace(
+    _workspace_root: &str,
+    _policy: &WorkspaceIntelligencePolicy,
+) {
 }

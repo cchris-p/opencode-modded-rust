@@ -117,6 +117,91 @@ pub struct WorkspaceIntelligenceProfile {
     pub experiment: bool,
 }
 
+/// Runtime map lifecycle/cadence settings (`workspaceIntelligence.map`).
+///
+/// `scanOnInit` starts the workspace map build when the workspace-intelligence
+/// profile selects ScopeMux. `relevantRepos` is an explicit list of additional
+/// repo roots (relative paths resolve against the workspace root). `0` for
+/// `refreshIntervalMs` disables the periodic reconcile tick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceIntelligenceMapConfig {
+    /// Start the map build at workspace/server init (ScopeMux profiles only).
+    #[serde(default = "default_map_scan_on_init")]
+    pub scan_on_init: bool,
+    /// Explicit additional repo roots indexed alongside the workspace.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relevant_repos: Vec<String>,
+    /// Background reconcile cadence in milliseconds; `0` disables the tick.
+    #[serde(
+        default = "default_map_refresh_interval_ms",
+        alias = "refresh_interval_ms"
+    )]
+    pub refresh_interval_ms: u64,
+    /// Watcher debounce window in milliseconds.
+    #[serde(default = "default_map_debounce_ms", alias = "debounce_ms")]
+    pub debounce_ms: u64,
+    /// Idle eviction TTL in milliseconds.
+    #[serde(default = "default_map_idle_ttl_ms", alias = "idle_ttl_ms")]
+    pub idle_ttl_ms: u64,
+    /// Bounded initial build wait in milliseconds (env override still wins).
+    #[serde(default = "default_map_build_timeout_ms", alias = "build_timeout_ms")]
+    pub build_timeout_ms: u64,
+}
+
+impl Default for WorkspaceIntelligenceMapConfig {
+    fn default() -> Self {
+        Self {
+            scan_on_init: default_map_scan_on_init(),
+            relevant_repos: Vec::new(),
+            refresh_interval_ms: default_map_refresh_interval_ms(),
+            debounce_ms: default_map_debounce_ms(),
+            idle_ttl_ms: default_map_idle_ttl_ms(),
+            build_timeout_ms: default_map_build_timeout_ms(),
+        }
+    }
+}
+
+impl WorkspaceIntelligenceMapConfig {
+    /// Normalize invalid values back to their documented defaults.
+    pub fn normalized(&self) -> Self {
+        let mut config = self.clone();
+        if config.debounce_ms == 0 {
+            config.debounce_ms = default_map_debounce_ms();
+        }
+        if config.idle_ttl_ms == 0 {
+            config.idle_ttl_ms = default_map_idle_ttl_ms();
+        }
+        config.relevant_repos = config
+            .relevant_repos
+            .iter()
+            .map(|path| path.trim().to_string())
+            .filter(|path| !path.is_empty())
+            .collect();
+        config
+    }
+}
+
+fn default_map_scan_on_init() -> bool {
+    true
+}
+
+fn default_map_refresh_interval_ms() -> u64 {
+    60_000
+}
+
+fn default_map_debounce_ms() -> u64 {
+    100
+}
+
+fn default_map_idle_ttl_ms() -> u64 {
+    30 * 60 * 1000
+}
+
+fn default_map_build_timeout_ms() -> u64 {
+    5_000
+}
+
 /// Why a profile was rejected. Rejected profiles never activate.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WorkspaceIntelligenceProfileError {
