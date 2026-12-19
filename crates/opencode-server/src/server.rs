@@ -7,7 +7,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::RwLock;
-use tokio::sync::{broadcast, Mutex};
+use std::time::Duration;
+use tokio::sync::{broadcast, watch, Mutex};
 use tokio_stream::wrappers::ReceiverStream;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -114,6 +115,11 @@ pub(crate) fn sync_custom_fetch_proxy(
     }
 }
 
+/// Hook invoked after the TUI-close fallback grace expires and plugins have been
+/// shut down. Production installs a process-termination hook; tests can install
+/// an observed no-op hook so they never terminate the test process.
+pub type TuiCloseShutdownHook = Arc<dyn Fn() + Send + Sync>;
+
 pub struct ServerState {
     pub sessions: Mutex<SessionManager>,
     pub providers: RwLock<ProviderRegistry>,
@@ -134,6 +140,16 @@ pub struct ServerState {
     /// Serializes first-load hydration so an on-demand read cannot race an
     /// active prompt's first append.
     pub(crate) hydration_lock: Mutex<()>,
+    /// Root sessions that already requested a TUI force-close in this process.
+    /// Repeated close requests stay idempotent and do not stack fallback timers.
+    pub(crate) tui_close_sessions: Mutex<HashSet<String>>,
+    /// Test/embedding override for the close fallback grace period.
+    pub(crate) tui_close_grace_override: Mutex<Option<Duration>>,
+    /// Installed shutdown hook for the close fallback. `None` leaves the server
+    /// running (unit-test default) instead of terminating the test process.
+    pub(crate) tui_close_shutdown_hook: Mutex<Option<TuiCloseShutdownHook>>,
+    /// Cancels pending close fallback timers when the server stops normally.
+    pub(crate) tui_close_cancel: watch::Sender<bool>,
 }
 
 /// Reconcile persisted queued markers at startup (BUG-079). The volatile queue
@@ -171,6 +187,10 @@ impl ServerState {
             session_run_repo: None,
             unhydrated_sessions: Mutex::new(HashSet::new()),
             hydration_lock: Mutex::new(()),
+            tui_close_sessions: Mutex::new(HashSet::new()),
+            tui_close_grace_override: Mutex::new(None),
+            tui_close_shutdown_hook: Mutex::new(None),
+            tui_close_cancel: watch::channel(false).0,
         }
     }
 
@@ -207,6 +227,33 @@ impl ServerState {
 
     pub fn broadcast(&self, event: &str) {
         let _ = self.event_bus.send(event.to_string());
+    }
+
+    /// Install the hook used by the TUI-close fallback once its grace expires.
+    pub async fn set_tui_close_shutdown_hook(&self, hook: TuiCloseShutdownHook) {
+        *self.tui_close_shutdown_hook.lock().await = Some(hook);
+    }
+
+    /// Override the close fallback grace period (tests/embedding).
+    pub async fn set_tui_close_grace(&self, grace: Duration) {
+        *self.tui_close_grace_override.lock().await = Some(grace);
+    }
+
+    pub(crate) async fn resolve_tui_close_grace(&self) -> Duration {
+        if let Some(grace) = *self.tui_close_grace_override.lock().await {
+            return grace;
+        }
+        std::env::var("ORT_TUI_CLOSE_GRACE_MS")
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .map(Duration::from_millis)
+            .unwrap_or(Duration::from_millis(1500))
+    }
+
+    /// Cancel every pending TUI-close fallback timer. Called when the server
+    /// stops normally or its serve future is dropped.
+    pub(crate) fn cancel_tui_close_fallbacks(&self) {
+        self.tui_close_cancel.send_replace(true);
     }
 
     pub async fn refresh_providers(&self) -> anyhow::Result<()> {
@@ -674,6 +721,31 @@ fn spawn_models_dev_refresh(state: Arc<ServerState>) {
     });
 }
 
+/// Cancels pending close fallback timers when the server serve future ends or
+/// is dropped (normal shutdown, SIGTERM/Ctrl-C, or dropped select branch).
+struct TuiCloseFallbackGuard(Arc<ServerState>);
+
+impl Drop for TuiCloseFallbackGuard {
+    fn drop(&mut self) {
+        self.0.cancel_tui_close_fallbacks();
+    }
+}
+
+/// Ask this server process to terminate through the normal SIGTERM shutdown
+/// path so the listener drops, plugin hosts shut down, and the parent TUI's
+/// ServerLost listener exits. Never invoked in unit tests because they do not
+/// install the production hook.
+fn terminate_server_process() {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(libc::getpid(), libc::SIGTERM);
+    }
+    #[cfg(not(unix))]
+    {
+        std::process::exit(0);
+    }
+}
+
 pub async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
     run_server_with_model(addr, None).await
 }
@@ -685,6 +757,10 @@ pub async fn run_server_with_model(
     let mut state = ServerState::new_with_storage_for_url(format!("http://{}", addr)).await?;
     state.launch_model = launch_model;
     let state = Arc::new(state);
+    state
+        .set_tui_close_shutdown_hook(Arc::new(terminate_server_process))
+        .await;
+    let _tui_close_fallback_guard = TuiCloseFallbackGuard(state.clone());
     crate::runtime_perf::configure_from_current_dir();
     crate::runtime_perf::spawn_runtime_sampler(state.clone());
     spawn_models_dev_refresh(state.clone());
@@ -709,6 +785,7 @@ pub async fn run_server_with_state(
     addr: SocketAddr,
     state: Arc<ServerState>,
 ) -> anyhow::Result<()> {
+    let _tui_close_fallback_guard = TuiCloseFallbackGuard(state.clone());
     crate::runtime_perf::configure_from_current_dir();
     crate::runtime_perf::spawn_runtime_sampler(state.clone());
     spawn_models_dev_refresh(state.clone());

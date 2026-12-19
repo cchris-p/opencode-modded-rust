@@ -39,6 +39,9 @@ Defined in: `crates/opencode-tui/src/branding.rs`
   the session header and sidebar `Context` section)
 - Server-loss detection: if the local server stops answering, the TUI exits
   gracefully and the CLI prints `ort --session <id>` for the last active session
+- Server-requested close: a `tui.exit` `/event` for the TUI's active session
+  exits through the same clean Ctrl-D path (ignored for other session ids);
+  `POST /session/{id}/close` is the external trigger used by Watchdog.
 
 ## Display state and toggles
 

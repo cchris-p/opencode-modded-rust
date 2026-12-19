@@ -76,6 +76,14 @@ fn can_start_stream_sync(last_sync: Instant, now: Instant) -> bool {
     now.saturating_duration_since(last_sync) >= STREAM_SYNC_MIN_INTERVAL
 }
 
+/// True when a server `tui.exit` request targets the TUI's active session.
+///
+/// A close event for any other session id must be ignored so one session's
+/// close request can never close another session's TUI.
+fn session_close_matches_active(active_session_id: Option<&str>, requested: &str) -> bool {
+    active_session_id == Some(requested)
+}
+
 /// True when `session_id` is `active_session_id` or descends from it through
 /// parent links. Used so an external reply to a child/subagent permission ask
 /// refreshes the parent session's TUI prompt without touching unrelated sessions.
@@ -1254,6 +1262,15 @@ impl App {
                             self.sync_prompt_spinner_state();
                             self.event_caused_change = true;
                         }
+                    }
+                }
+                CustomEvent::StateChanged(StateChange::SessionCloseRequested { session_id }) => {
+                    if session_close_matches_active(
+                        self.current_session_id().as_deref(),
+                        session_id,
+                    ) {
+                        self.state = AppState::Exiting;
+                        self.event_caused_change = true;
                     }
                 }
                 CustomEvent::StateChanged(StateChange::SessionUpdated(session_id)) => {
@@ -6958,6 +6975,16 @@ fn forward_server_event(data_lines: &[String], event_tx: &Sender<Event>) {
         .and_then(|item| item.as_str())
         .or_else(|| value.get("sessionId").and_then(|item| item.as_str()));
     match event_type {
+        Some("tui.exit") => {
+            let Some(session_id) = session_id else {
+                return;
+            };
+            let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+                StateChange::SessionCloseRequested {
+                    session_id: session_id.to_string(),
+                },
+            )));
+        }
         Some("session.updated") => {
             let Some(session_id) = session_id else {
                 return;
@@ -7355,6 +7382,35 @@ mod tests {
             }
             other => panic!("unexpected event: {:?}", other),
         }
+    }
+
+    #[test]
+    fn tui_exit_event_forwards_session_close_requested() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        forward_server_event(
+            &[r#"{"type":"tui.exit","sessionID":"ses_close"}"#.to_string()],
+            &tx,
+        );
+        match rx.try_recv() {
+            Ok(Event::Custom(CustomEvent::StateChanged(StateChange::SessionCloseRequested {
+                session_id,
+            }))) => assert_eq!(session_id, "ses_close"),
+            other => panic!("unexpected event: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn tui_exit_event_without_session_id_is_ignored() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        forward_server_event(&[r#"{"type":"tui.exit"}"#.to_string()], &tx);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn session_close_only_matches_the_active_session() {
+        assert!(session_close_matches_active(Some("ses_a"), "ses_a"));
+        assert!(!session_close_matches_active(Some("ses_a"), "ses_b"));
+        assert!(!session_close_matches_active(None, "ses_a"));
     }
 
     #[test]

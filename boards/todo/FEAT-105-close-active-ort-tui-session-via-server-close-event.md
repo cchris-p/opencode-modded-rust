@@ -155,3 +155,31 @@ changed by this card.
 - Watchdog `H-030` / `CP-123` / `CP-124` / ORT `FEAT-104` - overlapping files
 - Standards `STD-243` - fix `close-current-session.sh` ancestor resolution
 - Standards `STD-244` - cross-repo stop/close coordination card
+
+## Implementation Evidence (2026-12-19)
+
+- Branch: `feature/feat-105-close-ort-tui-session` (from `development`).
+- Server (`crates/opencode-server/src/routes.rs`, `server.rs`, `Cargo.toml`):
+  `POST /session/{id}/close` validates root session (404 unknown, 400 child),
+  aborts active/queued work through `abort_active_session_prompt`, broadcasts
+  `tui.exit` with `sessionID`, schedules one bounded fallback
+  (`ORT_TUI_CLOSE_GRACE_MS`, default 1500 ms) behind an injectable shutdown
+  hook, and cancels pending fallback timers when the server stops normally.
+  Session data is preserved.
+- TUI (`crates/opencode-tui/src/event.rs`, `app/app.rs`): parses `tui.exit`
+  into `StateChange::SessionCloseRequested` and sets `AppState::Exiting` only
+  when the requested id matches the active session; mismatched/malformed ids
+  are ignored.
+- Docs: `docs/opencode-server.md`, `docs/opencode-tui.md`.
+- Verification run on `matrillobase1`:
+  - `cargo test -p opencode-server --lib` -> 114 passed, 0 failed
+  - `cargo test -p opencode-tui --lib` -> 348 passed, 0 failed
+  - `cargo test -p opencode-cli` -> 58 passed, 0 failed
+  - `cargo fmt --all -- --check` -> clean
+  - `cargo clippy -p opencode-server -p opencode-tui --all-targets` ->
+    completed; only pre-existing workspace warnings (strict `-D warnings`
+    blocked by pre-existing `opencode-types`/`opencode-plugin` lints).
+- Remaining H-031 step 5 live QA on a disposable ORT TUI session: verify
+  `POST /session/<id>/close` returns `{ok:true,closing:true}`, TUI/server/
+  children exit cleanly, persisted session resumes, mismatched/non-active id
+  does not close the TUI.

@@ -146,6 +146,7 @@ fn session_routes() -> Router<Arc<ServerState>> {
         .route("/{id}/stream", post(stream_message))
         .route("/{id}/prompt", post(session_prompt))
         .route("/{id}/prompt/abort", post(abort_prompt))
+        .route("/{id}/close", post(close_session))
         .route("/{id}/prompt/cancel", post(cancel_queued_prompt))
         .route("/{id}/prompt_async", post(prompt_async))
         .route("/{id}/question", get(list_session_questions))
@@ -6052,6 +6053,77 @@ async fn abort_prompt(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>> {
     abort_active_session_prompt(state, id).await
+}
+
+/// FEAT-105: controlled force-close for an active root TUI session.
+///
+/// Cancels any active run/queued prompts through the existing abort path,
+/// broadcasts `tui.exit` for the exact session so the owning TUI takes its
+/// normal Ctrl-D exit path, and arms a bounded fallback server shutdown in case
+/// the TUI misses the event. Persisted session data is never deleted.
+async fn close_session(
+    State(state): State<Arc<ServerState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    {
+        let sessions = state.sessions.lock().await;
+        let Some(session) = sessions.get(&id) else {
+            return Err(ApiError::SessionNotFound(id));
+        };
+        if session.parent_id.is_some() {
+            return Err(ApiError::BadRequest(
+                "Only root sessions can be closed".to_string(),
+            ));
+        }
+    }
+
+    let first_request = {
+        let mut closing = state.tui_close_sessions.lock().await;
+        closing.insert(id.clone())
+    };
+
+    if let Err(error) = abort_active_session_prompt(state.clone(), id.clone()).await {
+        if first_request {
+            state.tui_close_sessions.lock().await.remove(&id);
+        }
+        return Err(error);
+    }
+
+    if first_request {
+        state.broadcast(
+            &serde_json::json!({
+                "type": "tui.exit",
+                "sessionID": id,
+            })
+            .to_string(),
+        );
+
+        let grace = state.resolve_tui_close_grace().await;
+        let fallback_state = state.clone();
+        let fallback_session_id = id.clone();
+        tokio::spawn(async move {
+            let mut cancel = fallback_state.tui_close_cancel.subscribe();
+            tokio::select! {
+                _ = tokio::time::sleep(grace) => {}
+                _ = cancel.wait_for(|cancelled| *cancelled) => return,
+            }
+            tracing::warn!(
+                session_id = %fallback_session_id,
+                "tui.exit was not honored within the close grace; forcing server shutdown"
+            );
+            shutdown_plugins().await;
+            let hook = fallback_state.tui_close_shutdown_hook.lock().await.clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+        });
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "closing": true,
+        "session_id": id,
+    })))
 }
 
 /// FEAT-048: promote a running foreground `task` subagent of `id` to the
@@ -12010,5 +12082,228 @@ mod session_run_status_tests {
         let Json(map) = session_status(State(state)).await.expect("session status");
         assert!(!map[&id].idle);
         assert!(map[&id].busy);
+    }
+}
+
+#[cfg(test)]
+mod tui_close_tests {
+    use super::*;
+    use opencode_provider::{
+        ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError, StreamResult,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    struct CloseTestProvider;
+
+    #[async_trait::async_trait]
+    impl Provider for CloseTestProvider {
+        fn id(&self) -> &str {
+            "close-test"
+        }
+
+        fn name(&self) -> &str {
+            "Close Test"
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            Vec::new()
+        }
+
+        fn get_model(&self, _id: &str) -> Option<&ModelInfo> {
+            None
+        }
+
+        async fn chat(
+            &self,
+            _request: ChatRequest,
+        ) -> std::result::Result<ChatResponse, ProviderError> {
+            Err(ProviderError::InvalidRequest("unused".to_string()))
+        }
+
+        async fn chat_stream(
+            &self,
+            _request: ChatRequest,
+        ) -> std::result::Result<StreamResult, ProviderError> {
+            Err(ProviderError::InvalidRequest("unused".to_string()))
+        }
+    }
+
+    fn close_test_provider() -> Arc<dyn Provider> {
+        Arc::new(CloseTestProvider)
+    }
+
+    async fn state_with_root_session() -> (Arc<ServerState>, String) {
+        let state = Arc::new(ServerState::new());
+        let session = state
+            .sessions
+            .lock()
+            .await
+            .create("default", "/tmp/feat105-close-test");
+        (state, session.id)
+    }
+
+    #[tokio::test]
+    async fn close_rejects_unknown_session() {
+        let state = Arc::new(ServerState::new());
+        let error = close_session(State(state), Path("ses_missing".to_string()))
+            .await
+            .expect_err("unknown session must fail");
+        assert!(matches!(error, ApiError::SessionNotFound(id) if id == "ses_missing"));
+    }
+
+    #[tokio::test]
+    async fn close_rejects_child_session() {
+        let (state, root_id) = state_with_root_session().await;
+        let child_id = state
+            .sessions
+            .lock()
+            .await
+            .create_child(&root_id)
+            .expect("child session")
+            .id;
+
+        let error = close_session(State(state), Path(child_id))
+            .await
+            .expect_err("child session must be rejected");
+        assert!(matches!(error, ApiError::BadRequest(_)));
+    }
+
+    #[tokio::test]
+    async fn close_broadcasts_tui_exit_clears_queue_and_preserves_session() {
+        let (state, session_id) = state_with_root_session().await;
+
+        let queued = opencode_session::SessionMessage::user(&session_id, "queued prompt");
+        let queued_id = queued.id.clone();
+        {
+            let mut sessions = state.sessions.lock().await;
+            sessions
+                .get_mut(&session_id)
+                .expect("root session")
+                .messages
+                .push(queued);
+        }
+        {
+            let mut queues = SESSION_QUEUES.lock().await;
+            let queue = queues.entry(session_id.clone()).or_default();
+            queue.active = true;
+            queue.pending.push_back(PendingPrompt {
+                message_id: queued_id.clone(),
+                prompt_text: "queued prompt".to_string(),
+                parts: Vec::new(),
+                provider: close_test_provider(),
+                provider_id: "close-test".to_string(),
+                model_id: "model".to_string(),
+                variant: None,
+                agent: None,
+            });
+        }
+
+        let mut events = state.event_bus.subscribe();
+        let response = close_session(State(state.clone()), Path(session_id.clone()))
+            .await
+            .expect("close succeeds");
+        let body = response.0;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["closing"], true);
+        assert_eq!(body["session_id"], session_id);
+
+        let mut saw_tui_exit = false;
+        while let Ok(event) = events.try_recv() {
+            let value: serde_json::Value = serde_json::from_str(&event).expect("json event");
+            if value["type"] == "tui.exit" {
+                assert_eq!(value["sessionID"], session_id);
+                saw_tui_exit = true;
+            }
+        }
+        assert!(
+            saw_tui_exit,
+            "close must broadcast tui.exit for the session"
+        );
+
+        assert!(
+            SESSION_QUEUES
+                .lock()
+                .await
+                .get(&session_id)
+                .is_some_and(|queue| queue.pending.is_empty()),
+            "close must clear queued prompts through abort"
+        );
+        {
+            let sessions = state.sessions.lock().await;
+            let session = sessions
+                .get(&session_id)
+                .expect("session data must be preserved after close");
+            assert!(
+                !session
+                    .messages
+                    .iter()
+                    .any(|message| message.id == queued_id),
+                "cleared queued prompt message must be removed"
+            );
+        }
+        state.cancel_tui_close_fallbacks();
+        SESSION_QUEUES.lock().await.remove(&session_id);
+    }
+
+    #[tokio::test]
+    async fn repeated_close_is_idempotent_and_schedules_one_fallback() {
+        let (state, session_id) = state_with_root_session().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_hook = calls.clone();
+        state
+            .set_tui_close_shutdown_hook(Arc::new(move || {
+                calls_for_hook.fetch_add(1, Ordering::SeqCst);
+            }))
+            .await;
+        state.set_tui_close_grace(Duration::from_millis(20)).await;
+
+        let first = close_session(State(state.clone()), Path(session_id.clone()))
+            .await
+            .expect("first close");
+        let second = close_session(State(state.clone()), Path(session_id.clone()))
+            .await
+            .expect("second close");
+        for body in [first.0, second.0] {
+            assert_eq!(body["ok"], true);
+            assert_eq!(body["closing"], true);
+            assert_eq!(body["session_id"], session_id);
+        }
+
+        for _ in 0..100 {
+            if calls.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "repeated close must schedule only one fallback shutdown"
+        );
+    }
+
+    #[tokio::test]
+    async fn normal_server_stop_cancels_pending_fallback() {
+        let (state, session_id) = state_with_root_session().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_hook = calls.clone();
+        state
+            .set_tui_close_shutdown_hook(Arc::new(move || {
+                calls_for_hook.fetch_add(1, Ordering::SeqCst);
+            }))
+            .await;
+        state.set_tui_close_grace(Duration::from_millis(80)).await;
+
+        let _ = close_session(State(state.clone()), Path(session_id))
+            .await
+            .expect("close succeeds");
+        state.cancel_tui_close_fallbacks();
+        tokio::time::sleep(Duration::from_millis(140)).await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "cancelled fallback must not invoke the shutdown hook"
+        );
     }
 }

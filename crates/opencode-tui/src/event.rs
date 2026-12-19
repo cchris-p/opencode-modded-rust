@@ -55,6 +55,11 @@ pub enum StateChange {
         offset: usize,
         delta: String,
     },
+    /// The server asked the TUI owning this exact active session to exit via
+    /// the same clean path as Ctrl-D (FEAT-105).
+    SessionCloseRequested {
+        session_id: String,
+    },
     SessionStatusBusy(String),
     SessionStatusIdle(String),
     SessionStatusRetrying {
