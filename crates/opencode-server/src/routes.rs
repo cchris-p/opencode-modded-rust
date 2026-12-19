@@ -1752,7 +1752,18 @@ mod session_queue_tests {
             1,
             "before excludes the target message"
         );
-        assert_eq!(before_messages[0].id, first_id);
+        assert_eq!(before_messages[0].get_text(), "one");
+        assert_ne!(
+            before_messages[0].id, first_id,
+            "forked messages must get fresh IDs"
+        );
+        assert!(through_messages
+            .iter()
+            .all(|m| m.id != first_id && m.id != second_id && m.session_id == through.id));
+        assert!(
+            before_messages[0].session_id == before.id,
+            "forked messages must belong to the fork session"
+        );
         assert!(!before_messages.iter().any(|m| m.id == second_id));
     }
 

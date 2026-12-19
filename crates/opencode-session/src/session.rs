@@ -1173,19 +1173,32 @@ impl SessionManager {
         let mut forked = Session::child(original);
         forked.parent_id = None;
         forked.title = forked_title;
+        forked.metadata = original
+            .metadata
+            .iter()
+            .filter(|(key, _)| {
+                key.as_str() != Session::TITLE_AUTO_METADATA_KEY
+                    && key.as_str() != Session::DELETED_MESSAGES_METADATA_KEY
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
 
+        let forked_id = forked.id.clone();
         if let Some(msg_id) = message_id {
             for msg in &original.messages {
                 if msg.id == msg_id {
                     break;
                 }
-                forked.messages.push(msg.clone());
+                forked.messages.push(msg.fork_into(forked_id.clone()));
             }
         } else {
-            forked.messages = original.messages.clone();
+            forked.messages = original
+                .messages
+                .iter()
+                .map(|msg| msg.fork_into(forked_id.clone()))
+                .collect();
         }
 
-        let forked_id = forked.id.clone();
         self.sessions.insert(forked_id, forked.clone());
         self.events.push(SessionEvent::Created {
             info: forked.clone(),
@@ -1691,6 +1704,96 @@ mod tests {
         };
         let title2 = temp.get_forked_title();
         assert!(title2.ends_with("(fork #2)"));
+    }
+
+    #[test]
+    fn test_fork_reids_messages_parts_and_preserves_tool_links() {
+        let mut manager = SessionManager::new();
+        let source = manager.create("project-1", "/tmp/fork-test");
+        let source_id = source.id.clone();
+
+        let (first_id, second_id, source_part_ids, source_tool_call_id) = {
+            let session = manager.get_mut(&source_id).unwrap();
+            session
+                .metadata
+                .insert("model_variant".to_string(), serde_json::json!("high"));
+            session.metadata.insert(
+                Session::TITLE_AUTO_METADATA_KEY.to_string(),
+                serde_json::json!(true),
+            );
+            session.mark_message_deleted("msg_deleted");
+
+            let first = session.add_user_message("one").clone();
+            let second = session.add_assistant_message().clone();
+            let second_mut = session
+                .messages
+                .iter_mut()
+                .find(|message| message.id == second.id)
+                .unwrap();
+            second_mut.add_tool_call("call_1", "read", serde_json::json!({"path": "x"}));
+            second_mut.add_tool_result("call_1", "ok", false);
+            second_mut.parts[0].message_id = Some(second_mut.id.clone());
+
+            let source_part_ids = session
+                .messages
+                .iter()
+                .flat_map(|message| message.parts.iter())
+                .map(|part| part.id.clone())
+                .collect::<Vec<_>>();
+            (first.id, second.id, source_part_ids, "call_1".to_string())
+        };
+
+        let fork = manager.fork(&source_id, None).expect("fork should exist");
+        assert_eq!(fork.messages.len(), 2);
+        assert_eq!(fork.messages[0].get_text(), "one");
+        assert_eq!(fork.messages[0].session_id, fork.id);
+        assert_eq!(fork.messages[1].session_id, fork.id);
+        assert_ne!(fork.messages[0].id, first_id);
+        assert_ne!(fork.messages[1].id, second_id);
+        assert_ne!(fork.messages[0].id, fork.messages[1].id);
+        assert_eq!(
+            fork.metadata.get("model_variant"),
+            Some(&serde_json::json!("high"))
+        );
+        assert!(!fork.metadata.contains_key(Session::TITLE_AUTO_METADATA_KEY));
+        assert!(!fork
+            .metadata
+            .contains_key(Session::DELETED_MESSAGES_METADATA_KEY));
+
+        for (source_part, fork_part) in source_part_ids
+            .iter()
+            .zip(fork.messages.iter().flat_map(|message| &message.parts))
+        {
+            assert_ne!(source_part, &fork_part.id);
+        }
+        assert_eq!(
+            fork.messages[1].parts[0].message_id.as_deref(),
+            Some(fork.messages[1].id.as_str())
+        );
+        assert!(fork.messages[1].parts.iter().any(|part| matches!(
+            &part.part_type,
+            crate::PartType::ToolCall { id, .. } if id == &source_tool_call_id
+        )));
+        assert!(fork.messages[1].parts.iter().any(|part| matches!(
+            &part.part_type,
+            crate::PartType::ToolResult { tool_call_id, .. } if tool_call_id == &source_tool_call_id
+        )));
+
+        let before = manager
+            .fork(&source_id, Some(&second_id))
+            .expect("before fork should exist");
+        assert_eq!(before.messages.len(), 1);
+        assert_eq!(before.messages[0].get_text(), "one");
+        assert_ne!(before.messages[0].id, first_id);
+        assert_ne!(before.messages[0].id, fork.messages[0].id);
+
+        let source_after = manager.get(&source_id).expect("source should remain");
+        assert_eq!(source_after.messages.len(), 2);
+        assert_eq!(source_after.messages[0].id, first_id);
+        assert_eq!(source_after.messages[1].id, second_id);
+        assert_eq!(source_after.messages[0].session_id, source_id);
+        assert_eq!(source_after.messages[1].session_id, source_id);
+        assert_eq!(source_after.messages[0].parts[0].id, source_part_ids[0]);
     }
 
     #[test]
