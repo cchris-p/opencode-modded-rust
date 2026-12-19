@@ -1,0 +1,128 @@
+---
+id: "BUG-121"
+title: "Top-level permission config is ignored by new ORT sessions"
+priority: "P2"
+type: "bug"
+area: "BUG"
+spec: "invariants/coding-session-behavior.md"
+status: "todo"
+created: "2026-12-19"
+---
+
+# Top-level permission config is ignored by new ORT sessions
+
+## Intake
+
+- Source: owner report in session `ses_5f454a51d04247c1810ae62e9ba86f91`
+  (`/home/matrillo/apps/watchdog-dev`).
+- Severity: P2 — permission grants written to `opencode.json` do not take
+  effect in new sessions, so the operator is re-prompted for the same external
+  paths/`opencode.json` access; “allow once” still works as a workaround.
+- Product: `opencode-modded-rust` (ORT).
+
+## Reproduction
+
+1. Put a top-level permission grant in a workspace `opencode.json`, for example:
+
+   ```json
+   {
+     "permission": {
+       "external_directory": {
+         "/home/matrillo/*": "allow"
+       }
+     }
+   }
+   ```
+
+2. Start a fresh ORT session in that workspace and inspect the resolved build
+   agent:
+
+   ```bash
+   opencode-modded-rust debug agent build
+   ```
+
+   The permission list contains only built-in defaults (`*: allow`,
+   `external_directory: ask`, etc.); it contains none of the configured
+   `external_directory` allow rules.
+
+3. Trigger an external access the config says is allowed (for example a bash
+   command that enters `/home/matrillo/repos/software-analysis`, which is
+   covered by `/home/matrillo/*`).
+
+   Observed on 2026-12-19 00:42 in live session
+   `ses_6bb5034b2d244be997f079064673ad82` (directory
+   `/home/matrillo/apps/watchdog-dev`): the tool call waited ~55 seconds for an
+   external-directory permission prompt even though that workspace's
+   `opencode.json` already had `"/home/matrillo/*": "allow"`. Clicking
+   **Permanently allow** then added the more specific
+   `"/home/matrillo/repos/*": "allow"` entry, which a new session will also
+   ignore.
+
+4. Repeat in another new session: the same configured allow is still not
+   applied.
+
+## Impact
+
+- Every new ORT session loses durable `permission` grants from global and
+  workspace `opencode.json`, including grants written by the TUI's own
+  **Permanently allow** action.
+- The operator is repeatedly asked for permission to access external paths and
+  external `opencode.json` config files, which appears as “every new session
+  asks for permission to view `opencode.json`”.
+- Configured `deny`/`allow` rules in top-level `permission` are silent no-ops
+  for built-in agents, contradicting config expectations and the documented
+  permanent-allow feature.
+
+## Evidence
+
+- Root cause: `crates/opencode-agent/src/agent.rs:521` `AgentRegistry::apply_config`
+  applies only `config.mode` and `config.agent`; it never merges top-level
+  `config.permission`. `permission_rules_from_config` is called only from
+  `apply_agent_config` (`agent.rs:621-629`), so top-level permissions are
+  dropped.
+- Verified on installed ORT v0.1.22 with `opencode-modded-rust debug agent build`
+  in `/home/matrillo/apps/watchdog-dev`: the output contains only the built-in
+  default rules, not the `external_directory` allow entries present in both
+  `~/.config/opencode/opencode.json` and `./opencode.json`.
+- Live session evidence above shows the configured `/home/matrillo/*` allow did
+  not suppress the `external_directory` prompt, and the permanent reply wrote
+  another entry to project `opencode.json` that new sessions also ignore.
+- Note: reading the workspace's own `opencode.json` uses default `read: allow`
+  and does not prompt; the prompt is the external-directory check (or a config
+  `external_directory` request) whose configured allow is being ignored.
+
+## Required change
+
+- Merge top-level `config.permission` (including legacy converted `tools`
+  rules) into every built-in agent's permission ruleset.
+- Preserve precedence: built-in/agent defaults, then top-level config rules,
+  then per-agent `agent.<name>.permission` overrides; workspace config still
+  overrides global config via the loader's merge order.
+- Keep ask/deny/allow behavior deterministic and retain the existing
+  `external_directory` normalization.
+
+## Acceptance
+
+- `opencode-modded-rust debug agent build` reflects top-level `permission`
+  allow/deny rules from global and workspace config.
+- A workspace `opencode.json` `permission.external_directory` allow suppresses
+  the prompt in a new session, including grants created by **Permanently
+  allow**, with no prompt on repeat accesses.
+- Configured top-level deny rules are enforced for built-in agents.
+- Per-agent config overrides top-level config, and workspace config overrides
+  global config, with tests covering each layer.
+- Unit tests in `opencode-agent`/`opencode-config` cover top-level permission
+  application and precedence; live QA confirms a fresh ORT session no longer
+  re-prompts for the configured path.
+
+## Related
+
+- `START-026` — deterministic permission allow/deny config (normalization).
+- `FEAT-027` — permanent-allow permission option writing project config.
+- `fix-permanent-allow-config-write-failures` — permanent-allow write reliability.
+- `BUG-081` — prior config-precedence bug (model pin; mentions preserving
+  sibling `permission.external_directory` grants).
+
+## Disposition
+
+Open — filed 2026-12-19 from owner report; diagnosis and reproduction recorded.
