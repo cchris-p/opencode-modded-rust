@@ -133,6 +133,6 @@ session because `sync_for_session` upserts with
   - Full `cargo test -p opencode-session --lib` had 2 pre-existing unrelated
     failures in `instruction::tests::test_find_up_*` (tempdir/symlink path
     assertions); all fork tests passed.
-- Merged into `development` via PR (fill after merge); card stays in `qa` pending
+- PR #299 opened against `development`; card stays in `qa` pending merge and
   runtime QA on the merged development build (fork, restart/reload, verify both
   source and fork transcripts).
