@@ -189,3 +189,21 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
   existing map search index (no embeddings/LLM layer; grep remains fallback).
 - This card remains owner-gated and `todo`; `SCOPE-021` and `SCOPE-022` must
   pass before a ScopeMux pass is recorded.
+
+## Work note — 2026-12-18 (pre-drive implementation merged to development)
+
+- `PR #300` (`ea3fd9f`, merge of `9379d79`) implements `SCOPE-021` and
+  `SCOPE-022` and is merged to `development`; core changes merged as
+  `cchris-p/scopemux-core#41` (`015e792`, pinned here).
+- Both cards moved to `qa` with evidence; CI (fmt/check/clippy/test/native
+  Linux/macOS build) passed, 57 native scopemux tests passed, core C example
+  tests passed in Docker.
+- `SCOPE-021` delivers init prewarm, `workspaceIntelligence.map` config,
+  explicit relevant-repo maps, persisted derived snapshot cache, periodic
+  reconcile tick and lifecycle cleanup.
+- `SCOPE-022` delivers core keyword postings/IDF ranking, required top-8
+  per-block core-idea keywords, matched-term provenance and single-query
+  provider search.
+- **Remaining:** production deploy `development -> main` for mb1, then owner
+  pre-drive tests for both cards and owner live-usage/sign-off on this card.
+  This card remains `todo`/owner-gated and must not move to `done` yet.

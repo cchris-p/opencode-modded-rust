@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "SCOPE"
 spec: "wiki/workspace-intelligence.md"
-status: "todo"
+status: "qa"
 created: "2026-12-18"
 updated: "2026-12-18"
 ---
@@ -196,3 +196,27 @@ Verified in this checkout (2026-12-18):
 - `BUG-116` - non-blocking initial map build / build timeout behavior.
 - `$HOME/apps/scopemux-core` - upstream engine for derived snapshot APIs and
   pin bumps (in-scope per `invariants/integration-scope.md`).
+
+## Implementation / QA evidence — 2026-12-18
+
+- **PR #300** merged to `development` (`ea3fd9f`); core support in
+  `cchris-p/scopemux-core#41` merged (`015e7929c403592ca75176fc9888b2f83af8d51b`,
+  pinned in this repo via `scripts/bump-scopemux-pin.sh`).
+- Delivered: `workspaceIntelligence.map` schema/validation/normalization;
+  init-time background prewarm when a ScopeMux profile is active;
+  explicit `relevantRepos` roots as separate registry maps merged by provider and
+  `WorkspaceSearch`; persisted derived snapshot cache under
+  `cache_dir()/opencode/scopemux/maps/<root-key>/` keyed by root + package/query
+  key + file fingerprints; periodic reconcile tick; idle sweep on acquire and
+  clean shutdown; delete-as-change watcher handling.
+- Verification: `SCOPEMUX_CORE_DIR=... cargo test -p opencode-scopemux --features native --lib`
+  57 passed; `bash scripts/bump-scopemux-pin.sh 015e7929...` passed pinned check
+  + native tests; `cargo fmt --all --check`, workspace check/clippy and CI
+  (fmt/check/clippy/test/native Linux/macOS build) all passed.
+- Added tests: `derived_cache_is_reused_and_refreshed_on_change`,
+  `periodic_refresh_tick_runs_on_configured_cadence`,
+  `workspace_search_merges_configured_relevant_repos`, and
+  `parses_workspace_intelligence_map_settings`.
+- **Owner pre-drive QA pending** on mb1 after production deployment; record
+  init prewarm, cache reuse, relevant-root scan, and periodic tick evidence on
+  `SCOPE-020`.

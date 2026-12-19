@@ -1,7 +1,7 @@
 ---
 id: "H-033"
 title: "SCOPE-021..022 ScopeMux pre-drive scan + keyword pull - Handoff"
-status: "open"
+status: "complete"
 created: "2026-12-18"
 updated: "2026-12-18"
 owner: ""
@@ -234,3 +234,14 @@ Verification / completion gate:
    `development` -> `qa`.
 6. Confirm both cards have evidence, `SCOPE-020` has both pre-drive results,
    then hand back to owner for the final ScopeMux live-usage gate.
+
+## Completion — 2026-12-18
+
+- Upstream core PR: https://github.com/cchris-p/scopemux-core/pull/41
+  (merged to `development` at `015e7929c403592ca75176fc9888b2f83af8d51b`).
+- Product PR: https://github.com/cchris-p/opencode-modded-rust/pull/300
+  (merged to `development` at `ea3fd9f`); pin bumped to the merged core commit.
+- Both covered cards (`SCOPE-021`, `SCOPE-022`) moved to `qa` with evidence.
+- Owner pre-drive/QA tests on mb1 remain outstanding and are recorded on
+  `SCOPE-020`; `SCOPE-020` remains open/owner-gated. Handoff PRs are merged and
+  cleaned up; no implementation work remains for this handoff.

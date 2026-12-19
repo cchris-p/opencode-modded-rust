@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "SCOPE"
 spec: "wiki/workspace-intelligence.md"
-status: "todo"
+status: "qa"
 created: "2026-12-18"
 updated: "2026-12-18"
 ---
@@ -319,3 +319,29 @@ off as a non-blocking follow-on.
 - `wiki/workspace-intelligence.md`, `wiki/scopemux-map-integration.md`
 - `$HOME/apps/scopemux-core/core/src/parser/project_context/tiered_context.c`
   (external in-scope ScopeMux source).
+
+## Implementation / QA evidence — 2026-12-18
+
+- **PR #300** merged to `development` (`ea3fd9f`); core support in
+  `cchris-p/scopemux-core#41` merged (`015e7929c403592ca75176fc9888b2f83af8d51b`,
+  pinned in this repo via `scripts/bump-scopemux-pin.sh`).
+- Delivered in `scopemux-core`: tokenized keyword postings index with field
+  weights, workspace IDF and BM25-style scoring; required deterministic top-8
+  core-idea keywords per InfoBlock; core-owned tokenizer/query scoring;
+  `matched_terms` on search hits; collision-safe query behavior (identifier
+  queries require all tokens; natural-language objectives rank by term overlap);
+  derived snapshot includes normalized/keyword text for cache restore.
+- Delivered in product: provider sends one objective query per search across
+  workspace + configured relevant roots instead of per-term loops; candidate
+  provenance includes `[matched: ...]`; legacy `text_only_search_terms` retired
+  to test-only fallback documentation; anchored/exact boosts and grep fallback
+  preserved.
+- Verification: `SCOPEMUX_CORE_DIR=... cargo test -p opencode-scopemux --features native --lib`
+  57 passed (includes `native_keyword_pull_ranks_multiterm_matches_and_reports_terms`
+  and `keyword_pull_reports_matched_terms_and_block_core_keywords`);
+  `bash scripts/bump-scopemux-pin.sh 015e7929...` passed pinned check +
+  native tests; scopemux-core Docker C example tests all passed; workspace
+  check/clippy/fmt and PR CI all passed.
+- **Owner quality test pending** on mb1 after production deployment; record
+  anchorless prompt candidates, matched terms, tokens, latency, and pass/fail on
+  `SCOPE-020`.
