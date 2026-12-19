@@ -183,3 +183,12 @@ changed by this card.
   `POST /session/<id>/close` returns `{ok:true,closing:true}`, TUI/server/
   children exit cleanly, persisted session resumes, mismatched/non-active id
   does not close the TUI.
+
+## Merge Evidence (2026-12-19)
+
+- PR #301 opened against `development`, CI all green (`fmt`, `check`,
+  `clippy`, `test`, `native (ubuntu-22.04)`), merged as `c303209`
+  (merge commit; implementation commit `1ff707f`).
+- Merged feature branch deleted locally and remotely after merge.
+- Implementation now on `development`; live disposable-session QA remains H-031
+  step 5 before lane move.
