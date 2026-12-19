@@ -2410,6 +2410,7 @@ dependencies = [
  "chrono",
  "dirs",
  "futures",
+ "libc",
  "once_cell",
  "opencode-agent",
  "opencode-config",
