@@ -519,11 +519,17 @@ impl AgentRegistry {
     }
 
     fn apply_config(&mut self, config: &LoadedConfig) {
+        let top_level_rules = top_level_permission_rules(config);
+        if !top_level_rules.is_empty() {
+            for agent in self.agents.values_mut() {
+                agent.permission.extend(top_level_rules.iter().cloned());
+            }
+        }
         if let Some(mode_configs) = &config.mode {
-            self.apply_agent_configs(mode_configs, Some(AgentMode::Primary));
+            self.apply_agent_configs(mode_configs, Some(AgentMode::Primary), &top_level_rules);
         }
         if let Some(agent_configs) = &config.agent {
-            self.apply_agent_configs(agent_configs, None);
+            self.apply_agent_configs(agent_configs, None, &top_level_rules);
         }
     }
 
@@ -531,9 +537,10 @@ impl AgentRegistry {
         &mut self,
         configs: &LoadedAgentConfigs,
         forced_mode: Option<AgentMode>,
+        top_level_rules: &[PermissionRule],
     ) {
         for (key, cfg) in &configs.entries {
-            self.apply_agent_config(key, cfg, forced_mode);
+            self.apply_agent_config(key, cfg, forced_mode, top_level_rules);
         }
     }
 
@@ -542,17 +549,21 @@ impl AgentRegistry {
         key: &str,
         cfg: &LoadedAgentConfig,
         forced_mode: Option<AgentMode>,
+        top_level_rules: &[PermissionRule],
     ) {
         if cfg.disable.unwrap_or(false) {
             self.agents.remove(key);
             return;
         }
 
-        let mut agent = self
-            .agents
-            .get(key)
-            .cloned()
-            .unwrap_or_else(|| AgentInfo::custom(key.to_string()));
+        let mut agent = match self.agents.get(key).cloned() {
+            Some(agent) => agent,
+            None => {
+                let mut agent = AgentInfo::custom(key.to_string());
+                agent.permission.extend(top_level_rules.iter().cloned());
+                agent
+            }
+        };
 
         if let Some(name) = &cfg.name {
             agent.name = name.clone();
@@ -626,7 +637,7 @@ impl AgentRegistry {
             if let Some(tool_overrides) = &cfg.tools {
                 user_rules.extend(permission_rules_from_tools(tool_overrides));
             }
-            agent.permission = build_agent_ruleset(key, &user_rules);
+            agent.permission.extend(user_rules);
         }
 
         self.agents.insert(key.to_string(), agent);
@@ -840,6 +851,17 @@ fn map_loaded_permission_action(action: &LoadedPermissionAction) -> PermissionAc
         LoadedPermissionAction::Allow => PermissionAction::Allow,
         LoadedPermissionAction::Deny => PermissionAction::Deny,
     }
+}
+
+fn top_level_permission_rules(config: &LoadedConfig) -> PermissionRuleset {
+    let mut rules: PermissionRuleset = Vec::new();
+    if let Some(tool_overrides) = &config.tools {
+        rules.extend(permission_rules_from_tools(tool_overrides));
+    }
+    if let Some(permission_cfg) = &config.permission {
+        rules.extend(permission_rules_from_config(permission_cfg));
+    }
+    rules
 }
 
 fn permission_rules_from_config(permission: &LoadedPermissionConfig) -> PermissionRuleset {
@@ -1059,6 +1081,206 @@ mod tests {
                 .as_ref()
                 .map(|m| m.model_id.as_str()),
             Some("gpt-4.1")
+        );
+    }
+
+    fn permission_config(
+        permission: &str,
+        pattern: &str,
+        action: LoadedPermissionAction,
+    ) -> LoadedPermissionConfig {
+        LoadedPermissionConfig {
+            rules: HashMap::from([(
+                permission.to_string(),
+                LoadedPermissionRule::Object(HashMap::from([(pattern.to_string(), action)])),
+            )]),
+        }
+    }
+
+    #[test]
+    fn top_level_permission_config_applies_to_every_agent() {
+        let config = LoadedConfig {
+            permission: Some(LoadedPermissionConfig {
+                rules: HashMap::from([
+                    (
+                        "external_directory".to_string(),
+                        LoadedPermissionRule::Object(HashMap::from([(
+                            "/home/u/repos/*".to_string(),
+                            LoadedPermissionAction::Allow,
+                        )])),
+                    ),
+                    (
+                        "bash".to_string(),
+                        LoadedPermissionRule::Object(HashMap::from([(
+                            "git push*".to_string(),
+                            LoadedPermissionAction::Deny,
+                        )])),
+                    ),
+                ]),
+            }),
+            ..Default::default()
+        };
+
+        let registry = AgentRegistry::from_config(&config);
+        for agent in registry.list_all() {
+            assert_eq!(
+                evaluate_permission(
+                    "external_directory",
+                    "/home/u/repos/project/src/lib.rs",
+                    std::slice::from_ref(&agent.permission),
+                )
+                .action,
+                PermissionAction::Allow,
+                "agent '{}' must inherit top-level external_directory allow",
+                agent.name
+            );
+            assert_eq!(
+                evaluate_permission(
+                    "bash",
+                    "git push origin development",
+                    std::slice::from_ref(&agent.permission),
+                )
+                .action,
+                PermissionAction::Deny,
+                "agent '{}' must inherit top-level bash deny",
+                agent.name
+            );
+        }
+    }
+
+    #[test]
+    fn per_agent_permission_overrides_top_level_config() {
+        let config = LoadedConfig {
+            permission: Some(permission_config(
+                "external_directory",
+                "/home/u/repos/*",
+                LoadedPermissionAction::Allow,
+            )),
+            agent: Some(LoadedAgentConfigs {
+                entries: HashMap::from([(
+                    "build".to_string(),
+                    LoadedAgentConfig {
+                        permission: Some(permission_config(
+                            "external_directory",
+                            "/home/u/repos/*",
+                            LoadedPermissionAction::Deny,
+                        )),
+                        ..Default::default()
+                    },
+                )]),
+            }),
+            ..Default::default()
+        };
+
+        let registry = AgentRegistry::from_config(&config);
+        let build = registry.get("build").expect("build should exist");
+        let plan = registry.get("plan").expect("plan should exist");
+        assert_eq!(
+            evaluate_permission(
+                "external_directory",
+                "/home/u/repos/project/src/lib.rs",
+                std::slice::from_ref(&build.permission),
+            )
+            .action,
+            PermissionAction::Deny
+        );
+        assert_eq!(
+            evaluate_permission(
+                "external_directory",
+                "/home/u/repos/project/src/lib.rs",
+                std::slice::from_ref(&plan.permission),
+            )
+            .action,
+            PermissionAction::Allow
+        );
+    }
+
+    #[test]
+    fn custom_agents_inherit_top_level_permission_config() {
+        let config = LoadedConfig {
+            permission: Some(permission_config(
+                "external_directory",
+                "/home/u/repos/*",
+                LoadedPermissionAction::Allow,
+            )),
+            agent: Some(LoadedAgentConfigs {
+                entries: HashMap::from([(
+                    "reviewer".to_string(),
+                    LoadedAgentConfig {
+                        description: Some("Custom reviewer agent".to_string()),
+                        ..Default::default()
+                    },
+                )]),
+            }),
+            ..Default::default()
+        };
+
+        let registry = AgentRegistry::from_config(&config);
+        let reviewer = registry.get("reviewer").expect("reviewer should exist");
+        assert_eq!(
+            evaluate_permission(
+                "external_directory",
+                "/home/u/repos/project/src/lib.rs",
+                std::slice::from_ref(&reviewer.permission),
+            )
+            .action,
+            PermissionAction::Allow
+        );
+    }
+
+    #[test]
+    fn legacy_top_level_tools_become_permission_rules() {
+        let config = LoadedConfig {
+            tools: Some(HashMap::from([
+                ("bash".to_string(), false),
+                ("write".to_string(), false),
+            ])),
+            ..Default::default()
+        };
+
+        let registry = AgentRegistry::from_config(&config);
+        let build = registry.get("build").expect("build should exist");
+        assert_eq!(
+            evaluate_permission("bash", "ls", std::slice::from_ref(&build.permission)).action,
+            PermissionAction::Deny
+        );
+        assert_eq!(
+            evaluate_permission("edit", "/tmp/file", std::slice::from_ref(&build.permission))
+                .action,
+            PermissionAction::Deny
+        );
+    }
+
+    #[test]
+    fn workspace_config_overrides_global_top_level_permission() {
+        let mut merged = LoadedConfig {
+            permission: Some(permission_config(
+                "external_directory",
+                "/home/u/repos/*",
+                LoadedPermissionAction::Allow,
+            )),
+            ..Default::default()
+        };
+        let workspace = LoadedConfig {
+            permission: Some(permission_config(
+                "external_directory",
+                "/home/u/repos/*",
+                LoadedPermissionAction::Deny,
+            )),
+            ..Default::default()
+        };
+        merged.merge(workspace);
+
+        let registry = AgentRegistry::from_config(&merged);
+        let build = registry.get("build").expect("build should exist");
+        assert_eq!(
+            evaluate_permission(
+                "external_directory",
+                "/home/u/repos/project/src/lib.rs",
+                std::slice::from_ref(&build.permission),
+            )
+            .action,
+            PermissionAction::Deny
         );
     }
 
