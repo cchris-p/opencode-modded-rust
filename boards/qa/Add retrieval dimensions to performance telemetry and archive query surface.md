@@ -274,3 +274,17 @@ In `crates/opencode-session/src/prompt.rs`:
 - **Confirmed:** emit `retrieval_activated=false` only when a matching ScopeMux
   profile exists but retrieval is skipped; leave retrieval fields absent for
   generic turns.
+
+## Merged — awaiting QA (2026-12-20)
+
+- PR #305 merged into `development` at `06641b1`; feature branch
+  `feature/scope-023-retrieval-telemetry` deleted remotely and locally; the
+  temporary worktree was removed and the main checkout returned to a synced
+  `development`.
+- All CI checks passed (fmt, clippy, check, test, native ubuntu-22.04).
+- Card remains in `qa` until a QA report is recorded or the owner explicitly
+  completes it.
+- QA on merged `development`: build with `ort-build` and verify a ScopeMux-active
+  turn's `perf/samples.jsonl` `turn` record carries `retrieval_*` fields, a
+  generic-profile turn omits them, and `OPENCODE_PERF_TELEMETRY=0` suppresses
+  them.
