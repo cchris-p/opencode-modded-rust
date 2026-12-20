@@ -188,7 +188,10 @@ ID collision; the fix commit predates the renumber.
 ## QA Closeout — 2026-12-20
 
 - Disposition: remains in `qa` by owner direction. Code fix is on
-  `development` and live QA passes on the development binary; the card stays
-  in `qa` until release/fleet deployment is complete.
+  `development` (`147bc05`) and live QA passes on the development binary; the
+  card stays in `qa` until release/fleet deployment is complete.
+- Closeout: QA check, docs, and evidence delivered in PR #303
+  (`bug/BUG-124-permission-config-qa`) merged into `development`; branch
+  cleanup handled by the merge closeout.
 - Remaining non-code gate: release to `main` and fleet deploy
   (`v0.1.23` predates the fix).
