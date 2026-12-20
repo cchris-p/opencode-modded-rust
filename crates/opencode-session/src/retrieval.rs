@@ -136,7 +136,7 @@ fn confidence_label(confidence: RetrievalConfidence) -> &'static str {
     }
 }
 
-fn representation_label(representation: RetrievalRepresentation) -> &'static str {
+pub(crate) fn representation_label(representation: RetrievalRepresentation) -> &'static str {
     match representation {
         RetrievalRepresentation::Search => "search",
         RetrievalRepresentation::Delta => "delta",
@@ -146,6 +146,16 @@ fn representation_label(representation: RetrievalRepresentation) -> &'static str
         RetrievalRepresentation::Impact => "impact",
         RetrievalRepresentation::Review => "review",
         RetrievalRepresentation::Reconcile => "reconcile",
+    }
+}
+
+/// Stable label for map freshness telemetry (`SCOPE-023`).
+pub(crate) fn freshness_label(freshness: MapFreshness) -> &'static str {
+    match freshness {
+        MapFreshness::Fresh => "fresh",
+        MapFreshness::Lagging => "lagging",
+        MapFreshness::Stale => "stale",
+        MapFreshness::Unknown => "unknown",
     }
 }
 
