@@ -236,3 +236,19 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
   `webapps`, `matrillobase1`, `matrillosub1`, `j8rsxy` verified at `efa5855`;
   inactive/unreachable machines reported/skipped as before. Owner pre-drive QA
   for `SCOPE-021`/`SCOPE-022` remains open on this card.
+
+## Work note — 2026-12-20 (v0.1.25 released + fleet deployed)
+
+- Release PR #306 (`development -> main`) merged at `fa20a87`; immutable
+  `v0.1.25` published at
+  https://github.com/cchris-p/opencode-modded-rust/releases/tag/v0.1.25
+  with all assets/checksums/manifest (`scopemux_pin=015e7929c403592ca75176fc9888b2f83af8d51b`,
+  `queries_key=73aa2ff86776cc85`). Includes `SCOPE-023` retrieval telemetry
+  dimensions (`PR #305`) and workspace-intelligence Qwen4 docs (`251605e`).
+- Release workflow run `50680240676` succeeded (Linux + macOS publish).
+- Fleet deploy report `standards-deploy-ort-20261220T212503Z.tsv`: `jasper`,
+  `webapps`, `matrillobase1`, `matrillosub1`, `j8rsxy` verified at `fa20a87`;
+  inactive/unreachable machines reported/skipped as before. `matrillobase1`
+  confirmed at `opencode-modded-rust 0.1.25`.
+- Owner pre-drive QA for `SCOPE-021`/`SCOPE-022` and owner live-usage QA for
+  `SCOPE-020` remain open on this card.
