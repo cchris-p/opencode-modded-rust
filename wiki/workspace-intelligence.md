@@ -543,7 +543,16 @@ Record for every retrieval:
 This feeds the decision log and the owned data flywheel. It is subject to
 `wiki/decision-log-egress.md`; code content is sensitive and local-first.
 
-Tracked by `SCOPE-008`.
+The emit slice (`SCOPE-023`) records retrieval dimensions on the existing ORT
+performance telemetry `turn` sample (`retrieval_activated`,
+`retrieval_provider`, `retrieval_profile`, `retrieval_representation`,
+`retrieval_candidate_count`, `retrieval_budget`, `retrieval_fallback_reason`,
+`retrieval_freshness`, `retrieval_latency_ms`, `retrieval_injected_tokens`):
+counts, labels, and timings only, with no paths or code. See
+`wiki/agent-evaluation-strategy.md`. The full outcome-joined data contract
+remains `SCOPE-008`.
+
+Tracked by `SCOPE-008` and `SCOPE-023`.
 
 ## Packaging and schema versioning
 

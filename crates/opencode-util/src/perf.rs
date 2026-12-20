@@ -49,6 +49,51 @@ pub struct HistoryStats {
     pub prompt_count: u64,
 }
 
+/// Retrieval dimensions for the Workspace Intelligence provider (`SCOPE-023`).
+///
+/// Counts, labels, and timings only: no prompt/response text, candidate paths,
+/// code, or snippets are carried.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RetrievalPerf {
+    /// Whether a retrieval attempt ran for the turn.
+    pub activated: bool,
+    /// Effective provider after fallback: `scopemux`, `generic`, or `none`.
+    pub provider: Option<String>,
+    /// Active capability-profile name.
+    pub profile: Option<String>,
+    /// Selected representation label (e.g. `search`, `delta`, `review`).
+    pub representation: Option<String>,
+    /// Number of candidates returned.
+    pub candidate_count: Option<u64>,
+    /// Token budget applied to the retrieval slice.
+    pub budget: Option<u64>,
+    /// Fallback vocabulary label (`none`, `no_matches`, `unsupported_language`,
+    /// `provider_unavailable`, `stale_map`).
+    pub fallback_reason: Option<String>,
+    /// Map freshness label (`fresh`, `lagging`, `stale`, `unknown`).
+    pub freshness: Option<String>,
+    /// Wall time spent in the retrieval call (milliseconds).
+    pub latency_ms: Option<f64>,
+    /// Estimated tokens of the injected map-backed context reminder.
+    pub injected_tokens: Option<u64>,
+}
+
+impl RetrievalPerf {
+    /// Copy the retrieval dimensions onto a sample.
+    pub fn apply_to(&self, sample: &mut PerfSample) {
+        sample.retrieval_activated = Some(self.activated);
+        sample.retrieval_provider = self.provider.clone();
+        sample.retrieval_profile = self.profile.clone();
+        sample.retrieval_representation = self.representation.clone();
+        sample.retrieval_candidate_count = self.candidate_count;
+        sample.retrieval_budget = self.budget;
+        sample.retrieval_fallback_reason = self.fallback_reason.clone();
+        sample.retrieval_freshness = self.freshness.clone();
+        sample.retrieval_latency_ms = self.latency_ms;
+        sample.retrieval_injected_tokens = self.injected_tokens;
+    }
+}
+
 /// Identity/context tags shared by turn, TUI, and runtime records.
 #[derive(Debug, Clone, Default)]
 pub struct PerfTags {
@@ -362,6 +407,28 @@ pub struct PerfSample {
     pub gpu_vram_total_mb: Option<u64>,
     pub gpu_util_pct: Option<f64>,
     pub cold_prefill: Option<bool>,
+
+    // ---- retrieval dimensions (SCOPE-023, additive; absent for generic turns) ----
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_activated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_representation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_candidate_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_budget: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_fallback_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_freshness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_latency_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_injected_tokens: Option<u64>,
 }
 
 fn env_disabled() -> bool {
@@ -549,6 +616,62 @@ mod tests {
         assert!(json.contains("\"paging_page_requests\":0"));
         assert!(!json.contains("prompt"));
         assert!(!json.contains("response"));
+    }
+
+    #[test]
+    fn retrieval_dimensions_are_additive_and_text_free() {
+        // Generic turns omit the retrieval fields entirely.
+        let generic = PerfSample {
+            schema_version: PERF_SCHEMA_VERSION,
+            record_type: "turn".to_string(),
+            created_at: 1,
+            ..Default::default()
+        };
+        let generic_json = serde_json::to_string(&generic).unwrap();
+        assert!(!generic_json.contains("retrieval_"));
+
+        let retrieval = RetrievalPerf {
+            activated: true,
+            provider: Some("scopemux".to_string()),
+            profile: Some("deepseek-experiment".to_string()),
+            representation: Some("search".to_string()),
+            candidate_count: Some(18),
+            budget: Some(400),
+            fallback_reason: Some("none".to_string()),
+            freshness: Some("fresh".to_string()),
+            latency_ms: Some(12.5),
+            injected_tokens: Some(220),
+        };
+        let mut sample = generic;
+        retrieval.apply_to(&mut sample);
+        let json = serde_json::to_string(&sample).unwrap();
+        assert!(json.contains("\"retrieval_activated\":true"));
+        assert!(json.contains("\"retrieval_provider\":\"scopemux\""));
+        assert!(json.contains("\"retrieval_profile\":\"deepseek-experiment\""));
+        assert!(json.contains("\"retrieval_representation\":\"search\""));
+        assert!(json.contains("\"retrieval_candidate_count\":18"));
+        assert!(json.contains("\"retrieval_budget\":400"));
+        assert!(json.contains("\"retrieval_fallback_reason\":\"none\""));
+        assert!(json.contains("\"retrieval_freshness\":\"fresh\""));
+        assert!(json.contains("\"retrieval_latency_ms\":12.5"));
+        assert!(json.contains("\"retrieval_injected_tokens\":220"));
+        assert!(!json.contains("prompt"));
+        assert!(!json.contains("response"));
+        assert!(!json.contains("path"));
+        assert!(!json.contains("snippet"));
+
+        // A skipped retrieval still records activation=false.
+        let skipped = RetrievalPerf {
+            activated: false,
+            provider: Some("none".to_string()),
+            profile: Some("deepseek-experiment".to_string()),
+            ..Default::default()
+        };
+        let mut sample = PerfSample::default();
+        skipped.apply_to(&mut sample);
+        let json = serde_json::to_string(&sample).unwrap();
+        assert!(json.contains("\"retrieval_activated\":false"));
+        assert!(json.contains("\"retrieval_profile\":\"deepseek-experiment\""));
     }
 
     #[test]

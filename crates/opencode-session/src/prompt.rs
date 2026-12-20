@@ -402,6 +402,16 @@ impl SessionPrompt {
         input: &PromptInput,
         session: &mut Session,
     ) -> anyhow::Result<()> {
+        self.create_user_message_with_retrieval(input, session)
+            .await
+            .map(|_| ())
+    }
+
+    async fn create_user_message_with_retrieval(
+        &self,
+        input: &PromptInput,
+        session: &mut Session,
+    ) -> anyhow::Result<Option<opencode_util::perf::RetrievalPerf>> {
         // Collect text parts for the primary message
         let text = input
             .parts
@@ -467,6 +477,8 @@ impl SessionPrompt {
         });
         let should_retrieve = !seed_files.is_empty()
             || (text_retrieval_active && (text_has_query || session.task.is_some()));
+        // SCOPE-023: measure retrieval latency for the turn telemetry record.
+        let retrieval_started = std::time::Instant::now();
         let retrieval_response = if !should_retrieve {
             None
         } else {
@@ -499,6 +511,31 @@ impl SessionPrompt {
             )
             .await
         };
+        let retrieval_latency_ms = if should_retrieve {
+            Some(retrieval_started.elapsed().as_secs_f64() * 1000.0)
+        } else {
+            None
+        };
+        // SCOPE-023: only turns with a matching workspace-intelligence profile
+        // carry retrieval dimensions; generic turns leave the fields absent.
+        let mut retrieval_perf = active_profile.map(|profile| opencode_util::perf::RetrievalPerf {
+            activated: should_retrieve,
+            provider: if should_retrieve {
+                None
+            } else {
+                Some("none".to_string())
+            },
+            profile: Some(profile.name.clone()),
+            budget: Some(retrieval_budget as u64),
+            latency_ms: retrieval_latency_ms,
+            ..Default::default()
+        });
+        if should_retrieve && retrieval_response.is_none() {
+            if let Some(perf) = retrieval_perf.as_mut() {
+                perf.provider = Some("none".to_string());
+                perf.injected_tokens = Some(0);
+            }
+        }
 
         // Accept-time materialization: when the server has already persisted the
         // user message for this prompt, consume that exact message instead of
@@ -599,12 +636,32 @@ impl SessionPrompt {
                 fallback_reason = retrieval_fallback_reason_label(response.fallback_reason),
                 "retrieval provider selected"
             );
+            // SCOPE-023: record the retrieval dimensions on the turn sample.
+            if let Some(perf) = retrieval_perf.as_mut() {
+                perf.provider = Some(response.provider.clone());
+                perf.representation = Some(
+                    crate::retrieval::representation_label(response.representation).to_string(),
+                );
+                perf.candidate_count = Some(response.candidates.len() as u64);
+                perf.fallback_reason =
+                    Some(retrieval_fallback_reason_label(response.fallback_reason).to_string());
+                perf.freshness = response
+                    .freshness
+                    .map(|freshness| crate::retrieval::freshness_label(freshness).to_string());
+            }
             // SCOPE-004: inject the selected map slice as bounded evidence. The
             // runtime owns the budget; the generic provider path is unchanged.
             if let Some(reminder) =
                 crate::retrieval::retrieval_context_reminder(&response, retrieval_budget)
             {
+                if let Some(perf) = retrieval_perf.as_mut() {
+                    perf.injected_tokens = Some(
+                        crate::compaction::CompactionEngine::estimate_tokens(&reminder),
+                    );
+                }
                 push_synthetic_reminder(msg, reminder);
+            } else if let Some(perf) = retrieval_perf.as_mut() {
+                perf.injected_tokens = Some(0);
             }
             msg.metadata.insert(
                 "retrieval_provider".to_string(),
@@ -631,7 +688,7 @@ impl SessionPrompt {
             }
         }
 
-        Ok(())
+        Ok(retrieval_perf)
     }
 
     async fn add_file_part(
@@ -1205,7 +1262,9 @@ impl SessionPrompt {
             None => return Err(anyhow::anyhow!("Session already running")),
         };
 
-        self.create_user_message(&input, session).await?;
+        let retrieval_perf = self
+            .create_user_message_with_retrieval(&input, session)
+            .await?;
         session.touch();
         Self::emit_session_update(update_hook.as_ref(), session);
 
@@ -1241,6 +1300,7 @@ impl SessionPrompt {
             self.title_provider.clone(),
             self.title_model_id.clone(),
             &self.workspace_intelligence_policy,
+            retrieval_perf,
             session,
             input.agent.as_deref(),
             input.variant.clone(),
@@ -1390,6 +1450,7 @@ impl SessionPrompt {
             self.title_provider.clone(),
             self.title_model_id.clone(),
             &self.workspace_intelligence_policy,
+            None,
             session,
             resume_agent.as_deref(),
             resume_variant,
@@ -1431,6 +1492,7 @@ impl SessionPrompt {
         title_provider: Option<Arc<dyn Provider>>,
         title_model_id: Option<String>,
         workspace_intelligence_policy: &opencode_scopemux::WorkspaceIntelligencePolicy,
+        retrieval_perf: Option<opencode_util::perf::RetrievalPerf>,
         session: &mut Session,
         agent_name: Option<&str>,
         variant: Option<String>,
@@ -1472,6 +1534,7 @@ impl SessionPrompt {
             Some(session.directory.clone()),
         );
         turn_perf.set_history(crate::perf::session_history_stats(session));
+        turn_perf.set_retrieval(retrieval_perf);
 
         // Title generation is driven by the first *user* message, not the first
         // assistant step, so tool-first, aborted, and stream entrypoints all get
@@ -6219,6 +6282,148 @@ mod tests {
             .contains_key("workspace_intelligence_profile"));
         assert!(!message.metadata.contains_key("retrieval_provider"));
         assert!(!message.metadata.contains_key("retrieval_fallback_reason"));
+    }
+
+    #[test]
+    fn retrieval_telemetry_labels_cover_fallback_and_freshness() {
+        use opencode_types::{MapFreshness, RetrievalFallbackReason};
+        assert_eq!(retrieval_fallback_reason_label(None), "none");
+        assert_eq!(
+            retrieval_fallback_reason_label(Some(RetrievalFallbackReason::UnsupportedLanguage)),
+            "unsupported_language"
+        );
+        assert_eq!(
+            retrieval_fallback_reason_label(Some(RetrievalFallbackReason::NoMatches)),
+            "no_matches"
+        );
+        assert_eq!(
+            retrieval_fallback_reason_label(Some(RetrievalFallbackReason::ProviderUnavailable)),
+            "provider_unavailable"
+        );
+        assert_eq!(
+            retrieval_fallback_reason_label(Some(RetrievalFallbackReason::StaleMap)),
+            "stale_map"
+        );
+        assert_eq!(
+            crate::retrieval::freshness_label(MapFreshness::Fresh),
+            "fresh"
+        );
+        assert_eq!(
+            crate::retrieval::freshness_label(MapFreshness::Lagging),
+            "lagging"
+        );
+        assert_eq!(
+            crate::retrieval::freshness_label(MapFreshness::Stale),
+            "stale"
+        );
+        assert_eq!(
+            crate::retrieval::freshness_label(MapFreshness::Unknown),
+            "unknown"
+        );
+    }
+
+    #[tokio::test]
+    async fn active_profile_returns_retrieval_perf_for_turn_telemetry() {
+        let prompt = SessionPrompt::default();
+        let temp_dir = tempfile::tempdir().expect("tempdir should create");
+        let mut session = Session::new("proj", temp_dir.path().to_string_lossy().into_owned());
+        let input = PromptInput {
+            session_id: session.id.clone(),
+            message_id: None,
+            model: Some(ModelRef {
+                provider_id: "ollama".to_string(),
+                model_id: "qwen3:30b".to_string(),
+            }),
+            agent: None,
+            no_reply: false,
+            system: None,
+            variant: None,
+            tools: None,
+            parts: vec![PartInput::Text {
+                text: "what does helper define?".to_string(),
+            }],
+        };
+
+        let perf = prompt
+            .create_user_message_with_retrieval(&input, &mut session)
+            .await
+            .expect("text-only prompt should succeed")
+            .expect("matching profile should emit retrieval dimensions");
+        assert!(perf.activated);
+        assert_eq!(perf.profile.as_deref(), Some("qwen-ollama-experiment"));
+        assert!(matches!(
+            perf.provider.as_deref(),
+            Some("generic" | "scopemux")
+        ));
+        assert!(perf.representation.is_some());
+        assert!(perf.budget.is_some());
+        assert!(perf.latency_ms.is_some());
+        assert!(perf.fallback_reason.is_some());
+        assert!(perf.injected_tokens.is_some());
+    }
+
+    #[tokio::test]
+    async fn no_matching_profile_returns_no_retrieval_perf() {
+        let prompt = SessionPrompt::default();
+        let mut session = Session::new("proj", ".");
+        let input = PromptInput {
+            session_id: session.id.clone(),
+            message_id: None,
+            model: Some(ModelRef {
+                provider_id: "mock".to_string(),
+                model_id: "test-model".to_string(),
+            }),
+            agent: None,
+            no_reply: false,
+            system: None,
+            variant: None,
+            tools: None,
+            parts: vec![PartInput::Text {
+                text: "no profile matches this model".to_string(),
+            }],
+        };
+
+        let perf = prompt
+            .create_user_message_with_retrieval(&input, &mut session)
+            .await
+            .expect("text-only prompt should succeed");
+        assert!(perf.is_none());
+    }
+
+    #[tokio::test]
+    async fn active_profile_without_objective_emits_skipped_retrieval_perf() {
+        let prompt = SessionPrompt::default();
+        let temp_dir = tempfile::tempdir().expect("tempdir should create");
+        let mut session = Session::new("proj", temp_dir.path().to_string_lossy().into_owned());
+        let input = PromptInput {
+            session_id: session.id.clone(),
+            message_id: None,
+            model: Some(ModelRef {
+                provider_id: "ollama".to_string(),
+                model_id: "qwen3:30b".to_string(),
+            }),
+            agent: None,
+            no_reply: false,
+            system: None,
+            variant: None,
+            tools: None,
+            parts: vec![PartInput::File {
+                url: "data:text/plain;base64,aGVsbG8=".to_string(),
+                filename: Some("note.txt".to_string()),
+                mime: Some("text/plain".to_string()),
+            }],
+        };
+
+        let perf = prompt
+            .create_user_message_with_retrieval(&input, &mut session)
+            .await
+            .expect("data-only prompt should succeed")
+            .expect("matching profile should emit retrieval dimensions");
+        assert!(!perf.activated);
+        assert_eq!(perf.provider.as_deref(), Some("none"));
+        assert_eq!(perf.profile.as_deref(), Some("qwen-ollama-experiment"));
+        assert!(perf.latency_ms.is_none());
+        assert!(perf.injected_tokens.is_none());
     }
 
     #[tokio::test]
