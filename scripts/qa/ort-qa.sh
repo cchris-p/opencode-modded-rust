@@ -13,6 +13,7 @@
 #   scripts/qa/ort-qa.sh interrupt-queue   # abort clears queued prompts (BUG-057)
 #   scripts/qa/ort-qa.sh tui-interrupt     # TUI keypress -> abort path
 #   scripts/qa/ort-qa.sh tui-interrupt-queue # TUI abort clears queued prompt
+#   scripts/qa/ort-qa.sh permission-config workspace  # top-level permission config (BUG-124)
 #   scripts/qa/ort-qa.sh all               # everything
 #
 # Requires a built binary at target/debug/opencode-modded-rust (or QA_BIN).
@@ -36,6 +37,9 @@ ORT self-QA checks:
                    step until the question is answered (BUG-056).
   permission-pause A pending permission ask parks the run: no further model
                    step until the permission is answered.
+  permission-config Fresh session applies top-level external_directory
+                   allow/deny from workspace or global opencode.json without
+                   prompting (BUG-124); args: workspace|global|deny.
   child-permission-pause A pending permission ask inside a `task` subagent
                    parks the run and surfaces on the parent session route
                    (BUG-111).
@@ -66,6 +70,7 @@ run() {
     tui-interrupt-queue) exec "$HERE/ort-qa-tui-interrupt.sh" queue "${@:2}" ;;
     question-pause)   exec "$HERE/ort-qa-pause.sh" question "${@:2}" ;;
     permission-pause) exec "$HERE/ort-qa-pause.sh" permission "${@:2}" ;;
+    permission-config) exec "$HERE/ort-qa-permission-config.sh" "${@:2}" ;;
     child-permission-pause) exec "$HERE/ort-qa-pause.sh" child "${@:2}" ;;
     tui-question-pause)   exec "$HERE/ort-qa-tui-pause.sh" question "${@:2}" ;;
     tui-permission-pause) exec "$HERE/ort-qa-tui-pause.sh" permission "${@:2}" ;;
@@ -91,6 +96,9 @@ case "${1:-}" in
     "$HERE/ort-qa-tui-interrupt.sh" queue
     "$HERE/ort-qa-pause.sh" question
     "$HERE/ort-qa-pause.sh" permission
+    "$HERE/ort-qa-permission-config.sh" workspace
+    "$HERE/ort-qa-permission-config.sh" global
+    "$HERE/ort-qa-permission-config.sh" deny
     "$HERE/ort-qa-pause.sh" child
     "$HERE/ort-qa-tui-pause.sh" question
     "$HERE/ort-qa-tui-pause.sh" permission

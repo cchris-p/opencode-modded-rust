@@ -207,3 +207,19 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
 - **Remaining:** production deploy `development -> main` for mb1, then owner
   pre-drive tests for both cards and owner live-usage/sign-off on this card.
   This card remains `todo`/owner-gated and must not move to `done` yet.
+
+## Work note — 2026-12-19 (v0.1.23 released + fleet deployed; owner QA ready)
+
+- Release PR #302 (`development -> main`) merged at `204c3ff`; immutable
+  `v0.1.23` published (manifest commit `204c3ff`, version `0.1.23`,
+  `scopemux_pin=015e7929c403592ca75176fc9888b2f83af8d51b`, queries key
+  `73aa2ff86776cc85`).
+- Release workflow run `50474286545`: Linux + macOS builds and publish
+  succeeded; all release assets/checksums/sidecars present.
+- Deploy poller report `standards-deploy-ort-20261219T102003Z.tsv`: all active
+  reachable machines verified at `204c3ff`, including `matrillobase1` (mb1) and
+  canary `jasper`; `matrillosub2` and `panda-express` remain active but
+  unreachable/skipped.
+- Owner pre-drive QA for `SCOPE-021`/`SCOPE-022` is now unblocked on mb1
+  (`v0.1.23`). Record results here; this card remains open/owner-gated until
+  live daily-driver usage and explicit sign-off.

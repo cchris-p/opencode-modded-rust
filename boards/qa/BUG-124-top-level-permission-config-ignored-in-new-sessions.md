@@ -1,12 +1,13 @@
 ---
-id: "BUG-121"
+id: "BUG-124"
 title: "Top-level permission config is ignored by new ORT sessions"
 priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "todo"
+status: "qa"
 created: "2026-12-19"
+updated: "2026-12-20"
 ---
 
 # Top-level permission config is ignored by new ORT sessions
@@ -123,6 +124,74 @@ created: "2026-12-19"
 - `BUG-081` — prior config-precedence bug (model pin; mentions preserving
   sibling `permission.external_directory` grants).
 
+## Fix — 2026-12-19
+
+- Commit `147bc05` merged (direct to `development`) top-level `config.permission`
+  and legacy top-level `tools` into every agent ruleset in
+  `AgentRegistry::apply_config`, including custom agents created from config.
+- Precedence: built-in/agent defaults -> top-level config rules -> per-agent
+  `agent.<name>.permission` / `agent.<name>.tools` overrides. Workspace config
+  still overrides global config via the loader's `Config::merge`.
+- Added unit tests in `crates/opencode-agent/src/agent.rs` for top-level
+  application to every agent, per-agent override, custom-agent inheritance,
+  legacy top-level `tools` conversion, and workspace-over-global precedence.
+- Verification:
+  - `cargo test -p opencode-agent --lib`: 28 passed.
+  - `cargo test -p opencode-config --lib`: 78 passed.
+  - `cargo test -p opencode-permission --lib`: 16 passed.
+  - `cargo fmt --all -- --check`: clean.
+  - Built `target/debug/opencode-modded-rust` from this fix and ran
+    `debug agent build` in a temp workspace whose `opencode.json` granted
+    `external_directory: {"/home/matrillo/repos/software-analysis/*": "allow"}`
+    and denied `bash: {"git push*": "deny"}`; both rules appeared in the
+    resolved build agent permission list.
+
 ## Disposition
 
-Open — filed 2026-12-19 from owner report; diagnosis and reproduction recorded.
+In QA — fix landed directly on `development` at `147bc05`; keep in `qa` for
+fresh-session live QA confirming configured external-directory grants no longer
+re-prompt. Renumbered from `BUG-121` to `BUG-124` on 2026-12-19 after a duplicate
+ID collision; the fix commit predates the renumber.
+
+## QA — 2026-12-20
+
+- Built `target/debug/opencode-modded-rust` from `development` (includes
+  `147bc05`).
+- Added integrated regression check
+  `scripts/qa/ort-qa-permission-config.sh`, registered in `scripts/qa/ort-qa.sh`
+  as `permission-config workspace|global|deny` and documented in
+  `docs/qa-self-qa.md`. It drives the server HTTP path against the mock
+  `permission_call` scenario (`read /etc/hostname`) on an isolated HOME/DB.
+- Evidence on the development binary:
+  - `scripts/qa/ort-qa.sh permission-config workspace` -> PASS: fresh session
+    honored workspace `opencode.json` `external_directory: {"/etc/*": "allow"}`
+    with no pending permission ask and reached the follow-up model step.
+  - `scripts/qa/ort-qa.sh permission-config global` -> PASS: global config
+    grant honored in a fresh session with no ask.
+  - `scripts/qa/ort-qa.sh permission-config deny` -> PASS: deny rule applied
+    with no ask and the tool result reports denial.
+  - `cargo test -p opencode-agent --lib` -> 28 passed (including the five new
+    top-level permission tests).
+  - `scripts/qa/ort-qa.sh permission-pause` -> PASS (existing ask/park
+    behavior preserved).
+  - `debug agent build` in a temp workspace showed the configured
+    `external_directory` allow and `bash` `git push*` deny; in this repo
+    (tracked `opencode.jsonc` plus `opencode.json` overlay) the overlay's
+    permission grants resolve into the build agent ruleset.
+- Negative control on deployed `v0.1.23` (`main` at `204c3ff`, which predates
+  `147bc05`): `permission-config workspace` -> FAIL with a pending permission
+  ask, and `debug agent build` shows only built-in default rules.
+- Release status: the fix exists only on `development`; `main`/`v0.1.23` does
+  not include `147bc05`. The next release must carry the fix and be verified on
+  the fleet.
+
+## QA Closeout — 2026-12-20
+
+- Disposition: remains in `qa` by owner direction. Code fix is on
+  `development` (`147bc05`) and live QA passes on the development binary; the
+  card stays in `qa` until release/fleet deployment is complete.
+- Closeout: QA check, docs, and evidence delivered in PR #303
+  (`bug/BUG-124-permission-config-qa`) merged into `development`; branch
+  cleanup handled by the merge closeout.
+- Remaining non-code gate: release to `main` and fleet deploy
+  (`v0.1.23` predates the fix).

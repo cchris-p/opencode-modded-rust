@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: ""
-status: "todo"
+status: "qa"
 created: "2026-12-19"
 updated: "2026-12-19"
 ---
@@ -192,3 +192,33 @@ changed by this card.
 - Merged feature branch deleted locally and remotely after merge.
 - Implementation now on `development`; live disposable-session QA remains H-031
   step 5 before lane move.
+
+
+## Live QA Evidence (2026-12-19)
+
+- Built development binary `0.1.23` from clean detached worktree at commit
+  `683ce15` (includes FEAT-105 merge `c303209` / implementation `1ff707f`):
+  `CARGO_TARGET_DIR=/home/matrillo/apps/opencode-modded-rust/target cargo build -p opencode-cli --bin opencode-modded-rust --no-default-features`.
+- Disposable ORT TUI on `matrillobase1`: workspace
+  `/home/matrillo/h031-qa/workspace`, data dir `/home/matrillo/h031-qa/data`,
+  TUI PID `772144`, local `serve` child PID `772204` on port `3199`, session
+  `ses_e83ac94c677447f7acdf8216e8113819` (created via `tui --model
+  opencode-go/deepseek-v4.1-flash --port 3199 --prompt ...`).
+- Mismatched/non-active id:
+  `curl -X POST -H "Content-Type: application/json" -d "{}" http://127.0.0.1:3199/session/ses_mismatched_h031/close`
+  -> HTTP `404` `{"error":{"message":"Session not found: ses_mismatched_h031","type":"session_not_found"}}`;
+  TUI PID `772144` and server PID `772204` remained alive.
+- Valid close:
+  `curl -X POST -H "Content-Type: application/json" -d "{}" http://127.0.0.1:3199/session/ses_e83ac94c677447f7acdf8216e8113819/close`
+  -> HTTP `200` `{"closing":true,"ok":true,"session_id":"ses_e83ac94c677447f7acdf8216e8113819"}`.
+  TUI PID `772144` and server PID `772204` exited, exit file recorded `EXIT:0`,
+  and all six `plugin-host.ts` child PIDs (`772259`, `772489`, `772554`,
+  `772610`, `772696`, `772775`) were gone.
+- Persisted session/resume: launched a fresh TUI with
+  `--session ses_e83ac94c677447f7acdf8216e8113819 --port 3200`; GET
+  `/session/<id>` returned id `ses_e83...`, title
+  `**"Dry-Run Close-Session Script Request"**`, directory
+  `/home/matrillo/h031-qa/workspace`; closing the resumed session returned
+  HTTP `200` `{"closing":true,"ok":true,...}` and `EXIT:0`.
+- Home disk evidence from a second run with a disposable session confirmed the
+  same clean close path (no TUI/server/tool children remained).
