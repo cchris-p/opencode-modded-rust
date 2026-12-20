@@ -195,3 +195,23 @@ ID collision; the fix commit predates the renumber.
   cleanup handled by the merge closeout.
 - Remaining non-code gate: release to `main` and fleet deploy
   (`v0.1.23` predates the fix).
+
+## Release and fleet deploy — 2026-12-20
+
+- Release PR #304 (`development -> main`) merged at `efa5855`; immutable
+  `v0.1.24` published at
+  https://github.com/cchris-p/opencode-modded-rust/releases/tag/v0.1.24
+  (manifest commit `efa5855`, version `0.1.24`, 14 assets,
+  `scopemux_pin=015e7929c403592ca75176fc9888b2f83af8d51b`,
+  `queries_key=73aa2ff86776cc85`).
+- Release workflow run `50591384333`: Linux build, macOS build, and publish
+  succeeded.
+- Fleet deploy via `standards-deploy-ort-poll` on `matrillobase1`: state is now
+  `v0.1.24 efa5855b8172bbe1efe19da8922cdf693387c06c`; report
+  `standards-deploy-ort-20261220T064007Z.tsv` shows `jasper`, `webapps`,
+  `matrillobase1`, `matrillosub1`, and `j8rsxy` verified at `efa5855`
+  (previous `204c3ff`).
+- Inactive machines skipped: `webappssub1`/`webappssub2` (disabled),
+  `moldavite` (pending). Active but unreachable and skipped as before:
+  `matrillosub2`, `xp-farmer`, `panda-express`.
+- Card remains in `qa` by owner direction.

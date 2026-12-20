@@ -223,3 +223,16 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
 - Owner pre-drive QA for `SCOPE-021`/`SCOPE-022` is now unblocked on mb1
   (`v0.1.23`). Record results here; this card remains open/owner-gated until
   live daily-driver usage and explicit sign-off.
+
+## Work note — 2026-12-20 (v0.1.24 released + fleet deployed)
+
+- Release PR #304 (`development -> main`) merged at `efa5855`; immutable
+  `v0.1.24` published with all assets/checksums/manifest
+  (`scopemux_pin=015e7929c403592ca75176fc9888b2f83af8d51b`,
+  `queries_key=73aa2ff86776cc85`). Includes `BUG-124` top-level permission
+  config fix (`147bc05`) and its live QA regression check (PR #303).
+- Release workflow run `50591384333` succeeded (Linux + macOS publish).
+- Fleet deploy report `standards-deploy-ort-20261220T064007Z.tsv`: `jasper`,
+  `webapps`, `matrillobase1`, `matrillosub1`, `j8rsxy` verified at `efa5855`;
+  inactive/unreachable machines reported/skipped as before. Owner pre-drive QA
+  for `SCOPE-021`/`SCOPE-022` remains open on this card.
