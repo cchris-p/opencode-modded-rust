@@ -366,6 +366,29 @@ first validated matching profile wins. Invalid profiles are rejected and fall ba
 generic. The active profile, budget, and rungs are recorded on the session
 (`workspace_intelligence_profile`) and in the `retrieval provider selected` log line.
 
+### Default activation and local Qwen4
+
+When the effective config has no `workspaceIntelligence` section, ORT uses the built-in
+`qwen-ollama-experiment` profile as the default. That profile selects ScopeMux for the
+model selector `ollama/qwen*`; it is the preserved behavior of the original Qwen
+experiment, not a Qwen4-specific rule.
+
+Consequences to know when enabling local Qwen4:
+
+- The local Qwen4 ORT launchers (`orti`, `ortii`) pass models as
+  `ollama/qwen4-35b-a3b-unc-*`, so they match `ollama/qwen*` and select ScopeMux
+  automatically in any workspace whose effective config has no `workspaceIntelligence`
+  section.
+- A workspace config that defines `workspaceIntelligence.profiles` replaces the
+  built-in default. For example, this repo's `opencode.jsonc` lists only the
+  `deepseek-experiment` profile, so Qwen4 does not match there unless a matching profile
+  is added.
+- An explicit empty list (`"workspaceIntelligence": { "profiles": [] }`) disables
+  workspace intelligence. Adding `"models": ["ollama/qwen*"]` to a profile enables the
+  same behavior explicitly.
+- Colab Qwen4 uses the `colab-q4km` / `colab-iq2xs` providers, so it does not match the
+  built-in `ollama/qwen*` selector unless a profile for it is added.
+
 ### Map runtime settings (`workspaceIntelligence.map`)
 
 Map lifecycle/cadence settings are optional config; defaults preserve the previous
