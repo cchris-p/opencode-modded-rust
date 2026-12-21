@@ -7,7 +7,7 @@ area: "BUG"
 spec: "invariants/coding-session-behavior.md"
 status: "todo"
 created: "2026-12-16"
-updated: "2026-12-16"
+updated: "2026-12-21"
 ---
 
 # Context overflow persists after compaction on a long agentic turn
@@ -90,3 +90,17 @@ prompt but not a huge current-turn tool tail.
 ## Disposition
 
 Open — carded for normal board workflow. No code changes yet.
+
+## Investigation / implementation links (2026-12-21)
+
+- Live-session confirmation and continuation-safety findings: **BUG-125**
+  (`ses_9daeadc8d3544a90ba2299706a680b54` — a 2.95 MB base64 `read` tool
+  result on `/tmp/moldavite-screen.png` produced a 2.19M-token retry after
+  reactive compaction retained the tail).
+- Handoff: **H-034** (`handoffs/H-034-overflow-continuation-and-bounded-tool-results-handoff.md`),
+  first item in sequence.
+- Related implementation cards: **BUG-127** (deterministic next-prompt
+  recovery/marker ordering/error UX), **BUG-126** (bounded binary/tool
+  results and safe image path). This card remains the prerequisite compaction
+  kernel; coordinate the tool-result size estimate with `BUG-126` and marker
+  ordering with `BUG-127`.

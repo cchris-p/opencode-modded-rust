@@ -1667,6 +1667,10 @@ impl SessionPrompt {
                 );
                 if let Some(summary) = Self::trigger_compaction(session, &filtered_messages) {
                     tracing::info!("Compaction complete, summary: {}", summary);
+                    // Re-filter immediately so the request built for this same
+                    // step uses the post-compaction history instead of the stale
+                    // pre-compaction snapshot (BUG-114).
+                    filtered_messages = Self::filter_compacted_messages(&session.messages);
 
                     // Notify plugins that compaction occurred (mirrors TS Plugin.trigger).
                     let _ = opencode_plugin::trigger_collect(
@@ -3324,6 +3328,47 @@ impl SessionPrompt {
         };
 
         for msg in messages {
+            let read = |value: &serde_json::Value, keys: &[&str]| -> Option<u64> {
+                keys.iter()
+                    .find_map(|key| value.get(*key).and_then(|v| v.as_u64()))
+            };
+
+            let streaming = msg.metadata.get("usage").and_then(|usage| {
+                let input = read(usage, &["prompt_tokens", "input_tokens"]);
+                let output = read(usage, &["completion_tokens", "output_tokens"]);
+                let cache_read = read(usage, &["cache_read_tokens", "cached_tokens"]);
+                let cache_miss = read(usage, &["cache_miss_tokens", "cache_write_tokens"]);
+                if input.is_none()
+                    && output.is_none()
+                    && cache_read.is_none()
+                    && cache_miss.is_none()
+                {
+                    return None;
+                }
+                Some((
+                    input.unwrap_or(0),
+                    output.unwrap_or(0),
+                    cache_read.unwrap_or(0),
+                    cache_miss.unwrap_or(0),
+                ))
+            });
+
+            if let Some((input, output, cache_read, cache_write)) = streaming {
+                usage.input += input;
+                usage.output += output;
+                usage.cache_read += cache_read;
+                usage.cache_write += cache_write;
+                continue;
+            }
+
+            if let Some(stored) = &msg.usage {
+                usage.input += stored.input_tokens;
+                usage.output += stored.output_tokens;
+                usage.cache_read += stored.cache_read_tokens;
+                usage.cache_write += stored.cache_write_tokens;
+                continue;
+            }
+
             usage.input += msg
                 .metadata
                 .get("tokens_input")
@@ -3463,6 +3508,10 @@ impl SessionPrompt {
             .flat_map(|m| m.parts.iter())
             .filter_map(|p| match &p.part_type {
                 PartType::Text { text, .. } => Some(text.len()),
+                PartType::ToolResult { content, .. } => Some(content.len()),
+                PartType::Reasoning { text } => Some(text.len()),
+                PartType::Compaction { summary } => Some(summary.len()),
+                PartType::File { url, .. } => Some(url.len()),
                 _ => None,
             })
             .sum();
@@ -3865,10 +3914,11 @@ impl SessionPrompt {
             .messages
             .iter()
             .rposition(|m| matches!(m.role, MessageRole::User))?;
-        if insert_at == 0 {
-            // Nothing older than the newest user prompt to compact (for example
-            // a single oversized paste). The caller must surface a terminal
-            // error instead of looping.
+        let has_tail = session.messages.len() > insert_at + 1;
+        if insert_at == 0 && !has_tail {
+            // Nothing older than the newest user prompt and no current-turn
+            // tail to trim (for example a single oversized paste). The caller
+            // must surface a terminal error instead of looping.
             return None;
         }
 
@@ -3892,6 +3942,12 @@ impl SessionPrompt {
                 .collect::<String>()
         );
 
+        // Never carry an unbounded current-turn tool-result tail across a
+        // compaction retry. Truncate result content in place so every tool call
+        // keeps its paired result and the pending user prompt is untouched
+        // (BUG-114).
+        Self::trim_current_turn_tail(&mut session.messages, insert_at + 1);
+
         // Persist the compaction summary as a Compaction part on a new assistant
         // message placed just before the pending user prompt, mirroring the TS
         // behavior where compaction creates an assistant message with
@@ -3906,12 +3962,77 @@ impl SessionPrompt {
             message_id: None,
         });
         session.messages.insert(insert_at, compaction_msg);
+        Self::normalize_message_timestamps(&mut session.messages);
 
         // Set the compacting timestamp on the session.
         session.time.compacting = Some(chrono::Utc::now().timestamp_millis());
         session.touch();
 
         Some(summary)
+    }
+
+    /// Bound the tool-result content produced after the pending user prompt so
+    /// a single long agentic turn cannot retain a multi-megabyte tail across
+    /// compaction. Results keep their `tool_call_id`, preserving provider-valid
+    /// call/result pairing; only their text is truncated.
+    fn trim_current_turn_tail(messages: &mut [SessionMessage], tail_start: usize) -> usize {
+        const MAX_TAIL_CHARS: usize = 32 * 1024;
+        const MAX_SINGLE_RESULT_CHARS: usize = 4 * 1024;
+
+        let locations: Vec<(usize, usize)> = messages
+            .iter()
+            .enumerate()
+            .skip(tail_start)
+            .flat_map(|(message_index, message)| {
+                message
+                    .parts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, part)| matches!(part.part_type, PartType::ToolResult { .. }))
+                    .map(move |(part_index, _)| (message_index, part_index))
+            })
+            .collect();
+
+        let mut remaining = MAX_TAIL_CHARS;
+        let mut truncated = 0usize;
+        for (message_index, part_index) in locations.into_iter().rev() {
+            let Some(part) = messages[message_index].parts.get_mut(part_index) else {
+                continue;
+            };
+            let PartType::ToolResult { content, .. } = &mut part.part_type else {
+                continue;
+            };
+            let char_count = content.chars().count();
+            let keep = remaining.min(MAX_SINGLE_RESULT_CHARS);
+            if char_count > keep {
+                let kept: String = content.chars().take(keep).collect();
+                let omitted = char_count.saturating_sub(keep);
+                *content = format!(
+                    "{}\n...[tool result truncated by compaction: {keep} of {char_count} chars kept, {omitted} omitted]",
+                    kept
+                );
+                truncated += 1;
+            }
+            remaining = remaining.saturating_sub(char_count.min(keep));
+        }
+        truncated
+    }
+
+    /// Ensure `created_at` ordering matches the in-memory message order at
+    /// millisecond precision, so persistence/reload cannot reorder a compaction
+    /// marker relative to the messages around it (BUG-127).
+    pub fn normalize_message_timestamps(messages: &mut [SessionMessage]) {
+        for index in 1..messages.len() {
+            let previous_ms = messages[index - 1].created_at.timestamp_millis();
+            let current_ms = messages[index].created_at.timestamp_millis();
+            if current_ms <= previous_ms {
+                if let Some(adjusted) =
+                    chrono::DateTime::from_timestamp_millis(previous_ms.saturating_add(1))
+                {
+                    messages[index].created_at = adjusted;
+                }
+            }
+        }
     }
 }
 
@@ -5680,6 +5801,126 @@ mod tests {
             .push(SessionMessage::user(session_id, "single oversized prompt"));
 
         assert!(SessionPrompt::reactive_compact(&mut session).is_none());
+    }
+
+    #[test]
+    fn should_compact_reads_streaming_usage_metadata() {
+        let mut msg = SessionMessage::assistant("ses_test");
+        msg.metadata.insert(
+            "usage".to_string(),
+            serde_json::json!({
+                "prompt_tokens": 950,
+                "completion_tokens": 60,
+                "cache_read_tokens": 0,
+                "cache_miss_tokens": 0
+            }),
+        );
+        let limits = ModelLimits {
+            context: 1000,
+            max_input: None,
+            max_output: 100,
+        };
+        assert!(SessionPrompt::should_compact(&[msg], &limits));
+    }
+
+    #[test]
+    fn should_compact_counts_tool_result_content() {
+        let mut msg = SessionMessage::assistant("ses_test");
+        msg.add_tool_result("call_1", "x".repeat(200_001), false);
+        let limits = ModelLimits {
+            context: 10_000_000,
+            max_input: None,
+            max_output: 1,
+        };
+        assert!(SessionPrompt::should_compact(&[msg], &limits));
+    }
+
+    #[test]
+    fn reactive_compact_trims_oversized_current_turn_tail_and_preserves_pairing() {
+        let mut session = Session::new("proj", ".");
+        let session_id = session.id.clone();
+        for i in 0..3 {
+            session
+                .messages
+                .push(SessionMessage::user(session_id.clone(), format!("old {i}")));
+            session
+                .messages
+                .push(SessionMessage::assistant(session_id.clone()));
+        }
+        session
+            .messages
+            .push(SessionMessage::user(session_id.clone(), "pending prompt"));
+        let mut tail = SessionMessage::assistant(session_id.clone());
+        tail.add_tool_call(
+            "call_big",
+            "read",
+            serde_json::json!({"file_path": "/tmp/huge.png"}),
+        );
+        tail.add_tool_result("call_big", "A".repeat(2_000_000), false);
+        session.messages.push(tail);
+
+        let summary = SessionPrompt::reactive_compact(&mut session)
+            .expect("history before pending prompt is compactable");
+        assert!(!summary.is_empty());
+
+        let filtered = SessionPrompt::filter_compacted_messages(&session.messages);
+        let texts: Vec<String> = filtered.iter().map(collect_text).collect();
+        assert!(texts.iter().any(|text| text == "pending prompt"));
+
+        let mut saw_call = false;
+        let mut saw_result = false;
+        for message in &filtered {
+            for part in &message.parts {
+                match &part.part_type {
+                    PartType::ToolCall { id, .. } if id == "call_big" => saw_call = true,
+                    PartType::ToolResult {
+                        tool_call_id,
+                        content,
+                        ..
+                    } if tool_call_id == "call_big" => {
+                        saw_result = true;
+                        assert!(
+                            content.chars().count() < 10_000,
+                            "oversized tail result must be truncated, got {} chars",
+                            content.chars().count()
+                        );
+                        assert!(content.contains("truncated by compaction"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            saw_call && saw_result,
+            "tool call/result pairing must survive"
+        );
+    }
+
+    #[test]
+    fn reactive_compact_trims_tail_even_without_older_history() {
+        let mut session = Session::new("proj", ".");
+        let session_id = session.id.clone();
+        session
+            .messages
+            .push(SessionMessage::user(session_id.clone(), "pending prompt"));
+        let mut tail = SessionMessage::assistant(session_id);
+        tail.add_tool_call("call_big", "read", serde_json::json!({}));
+        tail.add_tool_result("call_big", "B".repeat(200_000), false);
+        session.messages.push(tail);
+
+        let summary = SessionPrompt::reactive_compact(&mut session)
+            .expect("current-turn tail is compactable even without older turns");
+        assert!(!summary.is_empty());
+        let filtered = SessionPrompt::filter_compacted_messages(&session.messages);
+        let result_len = filtered
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .find_map(|p| match &p.part_type {
+                PartType::ToolResult { content, .. } => Some(content.chars().count()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(result_len < 10_000);
     }
 
     #[test]
@@ -7604,6 +7845,85 @@ mod tests {
         );
     }
 
+    struct CapturingStopProvider {
+        model: ModelInfo,
+        captured: Arc<StdMutex<Vec<ChatRequest>>>,
+    }
+
+    impl CapturingStopProvider {
+        fn new(model_id: &str, context_window: u64, max_output_tokens: u64) -> Self {
+            Self {
+                model: ModelInfo {
+                    id: model_id.to_string(),
+                    name: "Capturing Model".to_string(),
+                    provider: "mock".to_string(),
+                    context_window,
+                    max_output_tokens,
+                    supports_vision: false,
+                    supports_tools: false,
+                    cost_per_million_input: 0.0,
+                    cost_per_million_output: 0.0,
+                },
+                captured: Arc::new(StdMutex::new(Vec::new())),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Provider for CapturingStopProvider {
+        fn id(&self) -> &str {
+            "mock"
+        }
+
+        fn name(&self) -> &str {
+            "Mock"
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![self.model.clone()]
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            if self.model.id == id {
+                Some(&self.model)
+            } else {
+                None
+            }
+        }
+
+        async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ProviderError> {
+            Err(ProviderError::InvalidRequest(
+                "chat() not used in this test".to_string(),
+            ))
+        }
+
+        async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            self.captured
+                .lock()
+                .expect("capture lock should not poison")
+                .push(request);
+            let events = vec![
+                StreamEvent::Start,
+                StreamEvent::TextDelta("ok".to_string()),
+                StreamEvent::FinishStep {
+                    finish_reason: Some("stop".to_string()),
+                    usage: StreamUsage {
+                        prompt_tokens: 5,
+                        completion_tokens: 1,
+                        ..Default::default()
+                    },
+                    provider_metadata: None,
+                },
+                StreamEvent::Done,
+            ];
+            Ok(Box::pin(stream::iter(
+                events
+                    .into_iter()
+                    .map(Result::<StreamEvent, ProviderError>::Ok),
+            )))
+        }
+    }
+
     /// Provider that returns the next canned reply for each `chat_stream` call,
     /// in order, so consecutive prompts in one session get distinct answers.
     struct SequencedStreamProvider {
@@ -8059,6 +8379,54 @@ mod tests {
             guard.observe("skill", &serde_json::json!({})),
             "three identical calls must trip the guard"
         );
+    }
+
+    #[tokio::test]
+    async fn proactive_compaction_refilters_the_same_step_request() {
+        let prompt = SessionPrompt::default();
+        let mut session = Session::new("proj", ".");
+        let session_id = session.id.clone();
+        for i in 0..6 {
+            session
+                .messages
+                .push(SessionMessage::user(session_id.clone(), format!("old-{i}")));
+            let mut assistant = SessionMessage::assistant(session_id.clone());
+            assistant.add_text(format!("old-reply-{i}"));
+            assistant.metadata.insert(
+                "usage".to_string(),
+                serde_json::json!({"prompt_tokens": 900_000_u64, "completion_tokens": 1}),
+            );
+            session.messages.push(assistant);
+        }
+        session.messages.push(SessionMessage::user(
+            session_id.clone(),
+            "pending-proactive",
+        ));
+
+        let provider = Arc::new(CapturingStopProvider::new("test-model", 1_000_000, 1_000));
+        prompt
+            .prompt_with_update_hook(
+                test_prompt_input(&session.id, "pending-proactive"),
+                &mut session,
+                provider.clone(),
+                None,
+                None,
+                Vec::new(),
+                AgentParams::default(),
+                None,
+            )
+            .await
+            .expect("prompt should complete after compaction");
+
+        let captured = provider.captured.lock().unwrap().clone();
+        let last = captured.last().expect("provider received a request");
+        assert_eq!(
+            last.messages.len(),
+            2,
+            "same-step request must contain only the compaction marker and pending prompt"
+        );
+        let rendered = format!("{:?}", last.messages);
+        assert!(rendered.contains("pending-proactive"));
     }
 
     #[test]
