@@ -58,6 +58,58 @@ What the video and summary card describe:
   related to the fleet's local Qwen3.6/4 35B MoE models on `jasper` and
   `oizg-rem-034`.
 
+## Research findings (2026-12-21)
+
+### Access and API
+
+- **OpenRouter Decisions API works** with the existing fleet
+  `OPENROUTER_API_KEY`: `POST https://openrouter.ai/api/v1/decisions` with
+  `model: "langchain/raven-1"`. A smoke call returned
+  `model: "langchain/raven-1-20261208"`, structured answers with evidence
+  spans, and `cost: 0`.
+- **Free through 2027-01-01 00:00 UTC** on both OpenRouter and the LangSmith
+  LLM Gateway (and LangSmith Online Evaluators free until 2026-12-31).
+  - OpenRouter route needs no LangSmith account.
+  - LangSmith route requires beta org access, an org admin enabling raven-1, and
+    the US gateway (`https://gateway.smith.langchain.com/v1/systemone`) with
+    `LANGSMITH_API_KEY` + `LANGSMITH_WORKSPACE_ID`; not currently configured.
+  - OpenRouter free tier: 20 requests/min; this key shows 50 free-model
+    requests/day (1,000/day if the account has bought >= $10 credits).
+- **Request shape:** `state` (trajectory) + `questions` (1-10 keyed questions).
+  Question types: `noul` (yes/no probability), `choice` (2-16 options),
+  `score` (2-16 levels). At most 500 tokens/question including instructions and
+  criteria. Trajectory formats: LangSmith trajectory, OpenAI Chat Completions,
+  OpenAI Responses, Anthropic Messages, ATIF. Context limit shown as 5M tokens.
+- **Response:** `answers.<id>` with probability/choice/score, confidence, and
+  `evidence[]` (`text`, `score`, `sources` paths + Unicode offsets). Evidence
+  span accuracy on LangChain's benchmark was 74.8%.
+- **Data handling / privacy:** LangChain runs inference in the US on Modal;
+  raven-1 is zero data retention (content processed in memory, not logged or
+  stored) and LangChain says submitted data is not used for training. Sending
+  through OpenRouter forwards the trajectory content to LangChain's provider;
+  sensitive content must be excluded/masked before sending.
+
+### Watchdog session corpus
+
+- The centralized session archive (`standards-session-archive remote ...`) is
+  reachable from this machine and reports **4,962 active sessions**:
+  **4,388 vanilla (`opencode`)** and **574 ORT**.
+  - Largest harness/system pools: `oizg-rem-034` vanilla 1,019, ORT 153;
+    `j8rsxy` ORT 131; `matrillobase1` ORT 117; `jasper` ORT 75; `webapps` ORT
+    37.
+  - `watchdog-dev` repo has ORT sessions across `oizg-rem-034`, `webapps`,
+    `matrillobase1`, including runner sessions such as `ses_caf99db...` and
+    `ses_973485e...`.
+- **Archive fidelity limitation:** archive `show` transcripts include message
+  roles and part types (`text`, `reasoning`, `toolCall`, `toolResult`,
+  `tool`, `step-start`, `step-finish`), but tool parts are indexed with
+  `text: null` and no tool name/input/output payload. Full tool-call
+  trajectories exist only in source `opencode.db` stores or live session
+  endpoints, not in the archive index.
+- An archive session example (`ses_ef9987478fe04de7b1f949c88df9a6ba`, ORT,
+  `oizg-rem-034`, `watchdog-dev`) has 46 messages / ~40 KB JSON, with
+  reasoning and toolCall/toolResult parts.
+
 ## Key questions
 
 1. Does raven-1's eval signal actually identify real ORT failures (tool loops,
