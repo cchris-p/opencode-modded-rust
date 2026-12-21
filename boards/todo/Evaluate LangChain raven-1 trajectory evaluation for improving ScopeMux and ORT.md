@@ -110,6 +110,25 @@ What the video and summary card describe:
   `oizg-rem-034`, `watchdog-dev`) has 46 messages / ~40 KB JSON, with
   reasoning and toolCall/toolResult parts.
 
+## Pilot results (2026-12-21)
+
+Full research/pilot report:
+`docs/research/RESEARCH-011-raven-1-trajectory-evaluation.md`.
+
+- Pilot ran on **19 recent `watchdog-dev` ORT sessions** from the archive with 9 typed questions
+  per session via OpenRouter Decisions API (`langchain/raven-1`), archive-redacted
+  text/reasoning only; 1,108,420 input tokens, **$0** (free window).
+- **Promising:** `task_completed` matched coarse transcript labels 19/19; `user_frustrated`
+  aligned with explicit profanity/abortion/correction cases; `concrete_result` mostly matched;
+  203/203 evidence sources resolved to valid message/block offsets.
+- **Unreliable as phrased:** `tool_error` is invalid without tool payloads (14/19 >=0.8, 10
+  without evidence); `loop_or_stuck` undercalled a user-reported stuck session; `context_helped`
+  did not discriminate (all 19 >=0.89, 11 without evidence); `agent_recovered` gave vacuous highs.
+- **Recommendation:** advisory post-run QA signal only, pending a second pilot with full
+  trajectories (tool call/result payloads), a tightened rubric, and an explicit privacy/egress
+  approval. ScopeMux value remains unproven and needs a targeted on/off A/B.
+- Helper script: `scripts/raven-1-pilot.py`.
+
 ## Key questions
 
 1. Does raven-1's eval signal actually identify real ORT failures (tool loops,
