@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "todo"
+status: "qa"
 created: "2026-12-16"
 updated: "2026-12-21"
 ---
@@ -104,3 +104,27 @@ Open — carded for normal board workflow. No code changes yet.
   results and safe image path). This card remains the prerequisite compaction
   kernel; coordinate the tool-result size estimate with `BUG-126` and marker
   ordering with `BUG-127`.
+
+## Implementation evidence (2026-12-21)
+
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/307 (merged to `development`, commit `a4f34f9`).
+- `crates/opencode-session/src/prompt.rs`:
+  - `token_usage_from_messages` reads the streaming `metadata.usage` object
+    (`prompt_tokens`/`completion_tokens`/`cache_*`) with fallback to persisted
+    `MessageUsage` and legacy `tokens_*` metadata keys.
+  - `should_compact` counts `ToolResult` content (plus text, reasoning,
+    compaction, file URL) so large tool output trips compaction.
+  - Proactive compaction re-filters `filtered_messages` immediately so the
+    same step sends the post-compaction history.
+  - `compact_history`/reactive compaction trims the current-turn tool-result
+    tail (per-result and total char budgets) while preserving the pending user
+    prompt and paired `tool_call_id` results; the no-older-history tail case
+    is covered.
+  - Deterministic timestamp normalization added for marker ordering (used by
+    BUG-127).
+- Regression tests added in `prompt.rs`: streaming-usage trigger,
+  tool-result scan trigger, proactive same-step re-filter, reactive tail trim
+  with pairing preservation, and tail-only fallback.
+- Verification: `cargo fmt --all --check`; `cargo test -p opencode-session`;
+  `cargo test -p opencode-server`; `cargo clippy -p opencode-session
+  --all-targets` (pre-existing warnings only). Moved to `qa`.
