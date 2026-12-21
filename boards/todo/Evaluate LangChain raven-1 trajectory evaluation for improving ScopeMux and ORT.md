@@ -1,0 +1,103 @@
+---
+id: "RESEARCH-011"
+title: "Evaluate LangChain raven-1 trajectory evaluation for improving ScopeMux and ORT"
+priority: "P2"
+type: "research"
+area: "RESEARCH"
+spec: "https://www.tiktok.com/t/ZPFmQfGX9/"
+status: "todo"
+created: "2026-12-21"
+---
+
+# Evaluate LangChain raven-1 trajectory evaluation for improving ScopeMux and ORT
+
+## Summary
+
+Research whether LangChain **raven-1** — a trajectory model that evaluates full
+agent trajectories (messages and tool calls) and returns evidence spans — can
+be used to improve **ScopeMux** and **ORT**.
+
+This is a research/evaluation card only; no implementation or adoption is
+requested yet. A null result ("not useful or not worth integrating") is valid.
+
+## Source / summary card
+
+- **Standards summary card:** `NEWS-022` in `~/standards`
+  (`boards/todo/Tech news - LangChain raven-1 agent-trajectory evaluator (@estop845 TikTok 7720760591131987231).md`)
+- **Short link (this request):** <https://www.tiktok.com/t/ZPFmQfGX9/>
+- **Resolved video:** <https://www.tiktok.com/@estop845/video/7720760591131987231>
+
+What the video and summary card describe:
+
+- LangChain **raven-1 Trajectory Model** evaluates agent trajectories in
+  production: whether the agent recovered from a tool failure, got stuck in a
+  loop, or frustrated the user.
+- Vendor claims 90% of Claude Opus 5.5's eval accuracy at roughly 1/450th the
+  cost, with evidence spans pointing at the exact messages/tool calls behind an
+  answer.
+- Two-stage design: a small projection model selects relevant trajectory chunks,
+  then a fine-tuned Qwen3.6-35B-A3B decision model answers eval questions and
+  returns evidence spans over trajectories up to ~5M tokens.
+- Available via LangSmith, OpenRouter, and the System One API as
+  `langchain/raven-1`; free in LangSmith Online Evaluators until 2026-12-31.
+- Served through the **System One API**, adjacent to the fleet's Jev/Laya
+  decision-engine work (`STD-089`).
+
+## Why this might matter to ScopeMux and ORT
+
+- **ORT harness evaluation:** cheap trajectory scoring could feed the agent
+  evaluation strategy, failure classification gates, review triage, and
+  regression checks on ORT sessions (loop detection, tool-failure recovery,
+  user-frustration signals).
+- **ScopeMux:** trajectory evidence spans could help judge whether retrieval /
+  workspace-context behavior helped or harmed a run, and localize failures to
+  specific messages or tool calls.
+- **Cost profile:** per-run evaluation at ~$0.00075/request could make
+  continuous or sampled evaluation practical, versus frontier-model judging.
+- **Local model family:** the decision model is Qwen3.6-35B-A3B-derived,
+  related to the fleet's local Qwen3.6/4 35B MoE models on `jasper` and
+  `oizg-rem-034`.
+
+## Key questions
+
+1. Does raven-1's eval signal actually identify real ORT failures (tool loops,
+   bad retries, compaction errors, retrieval mistakes) better than existing
+   heuristics or local checks?
+2. Can it be integrated without sending private trajectories to a hosted
+   service, or is a local/open-weight equivalent (or the System One API shape)
+   required?
+3. Are the vendor claims (90% of Opus 5.5 accuracy at ~450x lower cost,
+   evidence-span accuracy) reproducible on ORT trajectories?
+4. What is the cheapest viable pilot: evaluate a sample of existing session
+   trajectories and compare its findings against human/board QA?
+5. Does the value accrue mainly to ORT harness evaluation, ScopeMux retrieval
+   evaluation, or both?
+
+## Acceptance criteria
+
+- A short evidence-backed assessment of raven-1 (claims vs. docs/report,
+  privacy/egress constraints, cost, availability) in this repo's wiki or docs.
+- A bounded pilot on existing ORT/ScopeMux trajectories (sample size and
+  method stated up front), with results compared against existing checks or
+  human judgment.
+- A clear keep/expand/retire recommendation: adopt for a named evaluation
+  surface, run a larger experiment, or reject with reasons.
+- No private trajectories leave the machine unless explicitly approved.
+
+## Non-goals
+
+- Adopting raven-1 as a runtime dependency during this card.
+- Replacing the Jev/Laya decision layer or the existing decision-log design.
+- Sending fleet session transcripts to a hosted evaluator without explicit
+  approval.
+
+## Related
+
+- Standards `NEWS-022` — LangChain raven-1 agent-trajectory evaluator summary
+  card.
+- Standards `STD-089` — Jev/Laya decision-engine umbrella.
+- `RESEARCH-009` — regularized recursive self-improvement loop for ORT.
+- `RESEARCH-010` — RuneBench harness evaluation.
+- `FUTURE-PROOFING-017` — ScopeMux keep/expand/retire measurement.
+- `wiki/agent-evaluation-strategy.md`
+- `wiki/workspace-intelligence.md`
