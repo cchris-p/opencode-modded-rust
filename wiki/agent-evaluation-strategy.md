@@ -268,6 +268,26 @@ response text is ever present.
   including skipped and failed cases, on the user message for matched-profile
   turns (`SCOPE-025`).
 
+**Local read surface (`SCOPE-026`).** `opencode-modded-rust debug perf` reads
+the local JSONL store read-only and prints a summary or matching samples, so
+ScopeMux evaluation and owner QA do not have to wait for the standards archive
+(`STD-246`) or hand-parse JSONL. It supports `--session` correlation with the
+transcript metadata above, retrieval filters (`--provider`, `--activated`,
+`--skip-reason`, `--fallback-reason`, `--freshness`, `--profile`,
+`--representation`), `--record-type`, `--since`, and
+`--format summary|json|jsonl`. The summary reports counts by those dimensions,
+nearest-rank p50/p95/max latency, candidate/injected-token stats, and parse
+errors. Examples:
+
+```bash
+opencode-modded-rust debug perf --session <ses_id> --format json
+opencode-modded-rust debug perf --provider scopemux --freshness stale --format jsonl
+opencode-modded-rust debug perf --activated false --skip-reason no_objective
+```
+
+The command is read-only: it never writes samples, reads transcripts/SQLite, or
+writes into the archive.
+
 All FEAT-102 fields are optional/additive; `PERF_SCHEMA_VERSION` stays `1`.
 The standards archive ingest/schema/rollup/query update for the new `runtime`
 record type and fields remains a linked standards follow-up (`STD-199`); ORT

@@ -558,6 +558,33 @@ enum DebugCommands {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
+    #[command(about = "Query the local performance telemetry store (read-only)")]
+    Perf {
+        #[arg(long, value_name = "FILE")]
+        path: Option<PathBuf>,
+        #[arg(long, value_parser = ["turn", "tui", "runtime"], default_value = "turn")]
+        record_type: String,
+        #[arg(long, value_name = "SESSION_ID")]
+        session: Option<String>,
+        #[arg(long, value_parser = ["scopemux", "generic", "none"])]
+        provider: Option<String>,
+        #[arg(long, value_name = "true|false")]
+        activated: Option<bool>,
+        #[arg(long, value_name = "LABEL")]
+        fallback_reason: Option<String>,
+        #[arg(long, value_name = "LABEL")]
+        skip_reason: Option<String>,
+        #[arg(long, value_name = "LABEL")]
+        freshness: Option<String>,
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
+        #[arg(long, value_name = "LABEL")]
+        representation: Option<String>,
+        #[arg(long, value_name = "RFC3339|UNIX_SECONDS")]
+        since: Option<String>,
+        #[arg(long, value_parser = ["summary", "json", "jsonl"], default_value = "summary")]
+        format: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -6332,8 +6359,128 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                 );
             }
         }
+        DebugCommands::Perf {
+            path,
+            record_type,
+            session,
+            provider,
+            activated,
+            fallback_reason,
+            skip_reason,
+            freshness,
+            profile,
+            representation,
+            since,
+            format,
+        } => {
+            let resolved = opencode_util::perf::resolve_store_path(path.as_deref())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "could not resolve the local perf telemetry path; set OPENCODE_PERF_TELEMETRY_PATH or pass --path"
+                    )
+                })?;
+            let since_ms = match since {
+                Some(value) => Some(opencode_util::perf::parse_since_ms(&value)?),
+                None => None,
+            };
+            let query = opencode_util::perf::PerfQuery {
+                record_type,
+                session_id: session,
+                provider,
+                activated,
+                fallback_reason,
+                skip_reason,
+                freshness,
+                profile,
+                representation,
+                since_ms,
+            };
+            let result = opencode_util::perf::query_perf_samples(&resolved, &query)?;
+            match format.as_str() {
+                "json" => println!("{}", serde_json::to_string_pretty(&result.summary)?),
+                "jsonl" => {
+                    for sample in &result.samples {
+                        println!("{}", serde_json::to_string(sample)?);
+                    }
+                }
+                "summary" => print_perf_summary(&result.summary),
+                _ => anyhow::bail!("unsupported perf format: {format}"),
+            }
+        }
     }
     Ok(())
+}
+
+fn print_perf_summary(summary: &opencode_util::perf::PerfSummary) {
+    fn opt_f64(value: Option<f64>) -> String {
+        value
+            .map(|value| format!("{value:.1}"))
+            .unwrap_or_else(|| "-".to_string())
+    }
+    fn opt_u64(value: Option<u64>) -> String {
+        value
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "-".to_string())
+    }
+
+    println!("path: {}", summary.path);
+    println!("record_type: {}", summary.record_type);
+    println!("samples: {}", summary.sample_count);
+    println!("parse_errors: {}", summary.parse_error_count);
+    println!("retrieval_samples: {}", summary.retrieval_sample_count);
+    println!(
+        "retrieval_activated: true={} false={} absent={}",
+        summary.by_activated.get("true").copied().unwrap_or(0),
+        summary.by_activated.get("false").copied().unwrap_or(0),
+        summary.by_activated.get("absent").copied().unwrap_or(0)
+    );
+    for (label, map) in [
+        ("provider", &summary.by_provider),
+        ("profile", &summary.by_profile),
+        ("representation", &summary.by_representation),
+        ("freshness", &summary.by_freshness),
+        ("skip_reason", &summary.by_skip_reason),
+        ("fallback_reason", &summary.by_fallback_reason),
+    ] {
+        if !map.is_empty() {
+            let values = map
+                .iter()
+                .map(|(key, count)| format!("{key}={count}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("{label}: {values}");
+        }
+    }
+    println!(
+        "retrieval_latency_ms: count={} p50={} p95={} max={}",
+        summary.retrieval_latency_ms.count,
+        opt_f64(summary.retrieval_latency_ms.p50),
+        opt_f64(summary.retrieval_latency_ms.p95),
+        opt_f64(summary.retrieval_latency_ms.max)
+    );
+    println!(
+        "retrieval_candidate_count: count={} sum={} min={} max={}",
+        summary.retrieval_candidate_count.count,
+        summary.retrieval_candidate_count.sum,
+        opt_u64(summary.retrieval_candidate_count.min),
+        opt_u64(summary.retrieval_candidate_count.max)
+    );
+    println!(
+        "retrieval_injected_tokens: count={} sum={} max={}",
+        summary.retrieval_injected_tokens.count,
+        summary.retrieval_injected_tokens.sum,
+        opt_u64(summary.retrieval_injected_tokens.max)
+    );
+    println!("tokens_input_sum: {}", summary.tokens_input_sum);
+    println!("tokens_output_sum: {}", summary.tokens_output_sum);
+    println!("cost_sum: {:.6}", summary.cost_sum);
+    println!(
+        "turn_latency_ms: count={} p50={} p95={} max={}",
+        summary.turn_latency_ms.count,
+        opt_f64(summary.turn_latency_ms.p50),
+        opt_f64(summary.turn_latency_ms.p95),
+        opt_f64(summary.turn_latency_ms.max)
+    );
 }
 
 #[derive(Debug, Serialize, Deserialize)]
