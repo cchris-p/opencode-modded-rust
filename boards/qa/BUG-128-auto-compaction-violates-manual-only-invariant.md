@@ -202,6 +202,7 @@ fleet deploy poller installs and verifies the new revision on all active machine
 
 ## Implementation (2026-12-22)
 
+- PR: https://github.com/cchris-p/opencode-modded-rust/pull/308
 - `invariants/coding-session-behavior.md`: codified the unconditional manual-only
   compaction invariant (user-initiated `/compact` only; no proactive threshold,
   reactive overflow compaction, or silent tool-result pruning).
