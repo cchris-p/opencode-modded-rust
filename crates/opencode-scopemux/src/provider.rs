@@ -5,6 +5,7 @@
 //! It owns no FFI pointer and makes no lifecycle, activation, prompt, or fallback
 //! decisions.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -178,11 +179,22 @@ impl RetrievalProvider for ScopemuxProvider {
 /// scale; enrichment only follows anchors the map already selected.
 const MAX_EXACT_FACT_ANCHORS: usize = 8;
 
-/// Maximum search hits returned for one `Search` request.
+/// Maximum raw search hits requested from the core per query.
 ///
-/// `token_budget` is a prompt budget, not a hit count, so it must not cap the
-/// number of candidates here.
-const SEARCH_MAX_HITS: usize = 20;
+/// The core can return the same block several times and emits relationship
+/// placeholders with an empty file path; the provider deduplicates and caps the
+/// candidate set after searching, so the raw bound is deliberately larger than
+/// the final candidate cap.
+const SEARCH_MAX_HITS: usize = 200;
+
+/// Maximum ranked candidates returned for one search request.
+const MAX_SEARCH_CANDIDATES: usize = 10;
+
+/// Maximum ranked candidates retained from one file.
+const MAX_CANDIDATES_PER_FILE: usize = 1;
+
+/// Maximum source excerpt attached to one candidate for prompt injection.
+const MAX_SNIPPET_CHARS: usize = 240;
 
 /// Enrich map candidates with optional exact semantic facts at their anchors.
 ///
@@ -195,8 +207,6 @@ async fn enrich_with_exact_facts(
     exact_facts: Option<&Arc<dyn opencode_retrieval::ExactFactProvider>>,
     request: &RetrievalRequest,
 ) -> (Vec<opencode_types::RetrievalCandidate>, Vec<String>) {
-    use std::collections::HashSet;
-
     use opencode_retrieval::{ExactFactKind, ExactFactOutcome, ExactFactRequest};
     use opencode_types::{RetrievalCandidateKind, RetrievalConfidence, RetrievalOrigin};
 
@@ -306,10 +316,9 @@ fn symbol_anchor_position(path: &str, symbol: &str) -> Option<(u32, u32)> {
 
 /// Search over the canonical InfoBlock registry (`Search` representation).
 ///
-/// File-seeded prompts keep the existing anchored query behavior. Text-only
-/// prompts (BUG-120) have no anchor file, so the prompt objective is reduced to
-/// a bounded set of meaningful terms and each term queries the whole workspace
-/// map; duplicate blocks are merged and the best hits are kept.
+/// The core's keyword pull matches the objective across the workspace index.
+/// Results from all configured roots are deduplicated, ranked, capped, and
+/// enriched with bounded source snippets for prompt injection.
 fn search_candidates(
     registry: &Arc<WorkspaceMapRegistry>,
     workspace_root: &str,
@@ -323,14 +332,14 @@ fn search_candidates(
             .unwrap_or_else(|_| path.clone())
     });
     let roots = registry.configured_roots(workspace_root);
-    let mut candidates = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut merged: Vec<opencode_types::RetrievalCandidate> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
 
-    for (index, root) in roots.iter().enumerate() {
+    for (root_index, root) in roots.iter().enumerate() {
         let root_string = root.to_string_lossy().to_string();
         let map = match registry.acquire_with_timeout(&root_string, Some(build_timeout)) {
             Ok(map) => map,
-            Err(error) if index == 0 => return Err(RetrievalError::Failed(error.to_string())),
+            Err(error) if root_index == 0 => return Err(RetrievalError::Failed(error.to_string())),
             Err(error) => {
                 tracing::warn!(root = %root.display(), %error, "scopemux: relevant map unavailable");
                 continue;
@@ -347,28 +356,176 @@ fn search_candidates(
             let Some(candidate) = search_hit_candidate(hit) else {
                 continue;
             };
-            let key = format!(
-                "{}|{}|{}",
-                candidate.path,
-                candidate.symbol.as_deref().unwrap_or(""),
-                candidate.block_id.as_deref().unwrap_or("")
-            );
-            if seen.insert(key) {
-                candidates.push(candidate);
-            }
+            merge_search_candidate(&mut merged, &mut index, candidate);
         }
     }
 
-    candidates.sort_by(|left, right| {
-        right
-            .score
-            .partial_cmp(&left.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| left.path.cmp(&right.path))
-            .then_with(|| left.symbol.cmp(&right.symbol))
-    });
-    candidates.truncate(SEARCH_MAX_HITS);
+    let mut candidates = rank_and_cap_candidates(merged);
+    attach_snippets(&mut candidates, workspace_root, &request.seed_files);
     Ok(candidates)
+}
+
+/// Merge one search candidate into the deduplicated result set.
+///
+/// Relationship placeholders with an empty path are discarded; duplicate block
+/// hits keep the highest score without changing first-seen order.
+fn merge_search_candidate(
+    merged: &mut Vec<opencode_types::RetrievalCandidate>,
+    index: &mut HashMap<String, usize>,
+    candidate: opencode_types::RetrievalCandidate,
+) {
+    if candidate.path.trim().is_empty() {
+        return;
+    }
+    let key = candidate_key(&candidate);
+    match index.get(&key) {
+        Some(&existing) => {
+            if candidate.score > merged[existing].score {
+                merged[existing] = candidate;
+            }
+        }
+        None => {
+            index.insert(key, merged.len());
+            merged.push(candidate);
+        }
+    }
+}
+
+/// Stable deduplication key for a retrieval candidate.
+fn candidate_key(candidate: &opencode_types::RetrievalCandidate) -> String {
+    format!(
+        "{}|{}|{}",
+        candidate.path,
+        candidate.block_id.as_deref().unwrap_or(""),
+        candidate.symbol.as_deref().unwrap_or("")
+    )
+}
+
+/// Confidence ordering used only for deterministic ranking.
+fn candidate_confidence_rank(confidence: opencode_types::RetrievalConfidence) -> u8 {
+    match confidence {
+        opencode_types::RetrievalConfidence::Exact => 4,
+        opencode_types::RetrievalConfidence::High => 3,
+        opencode_types::RetrievalConfidence::Medium => 2,
+        opencode_types::RetrievalConfidence::Low => 1,
+    }
+}
+
+/// Rank search candidates and cap both total count and per-file repetition.
+fn rank_and_cap_candidates(
+    mut candidates: Vec<opencode_types::RetrievalCandidate>,
+) -> Vec<opencode_types::RetrievalCandidate> {
+    candidates.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| {
+                candidate_confidence_rank(b.confidence)
+                    .cmp(&candidate_confidence_rank(a.confidence))
+            })
+            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| a.symbol.cmp(&b.symbol))
+            .then_with(|| a.block_id.cmp(&b.block_id))
+    });
+
+    let mut per_file: HashMap<String, usize> = HashMap::new();
+    let mut kept = Vec::new();
+    for candidate in candidates {
+        if kept.len() >= MAX_SEARCH_CANDIDATES {
+            break;
+        }
+        let file = candidate
+            .path
+            .strip_prefix("file://")
+            .unwrap_or(&candidate.path)
+            .to_string();
+        let count = per_file.entry(file).or_insert(0);
+        if *count >= MAX_CANDIDATES_PER_FILE {
+            continue;
+        }
+        *count += 1;
+        kept.push(candidate);
+    }
+    kept
+}
+
+/// Attach bounded source excerpts to candidates that are not already attached.
+fn attach_snippets(
+    candidates: &mut [opencode_types::RetrievalCandidate],
+    workspace_root: &str,
+    seed_files: &[String],
+) {
+    let attached: HashSet<String> = seed_files
+        .iter()
+        .map(|path| resolve_candidate_path(workspace_root, path))
+        .collect();
+    for candidate in candidates {
+        if candidate.snippet.is_some() {
+            continue;
+        }
+        let path = resolve_candidate_path(workspace_root, &candidate.path);
+        if attached.contains(&path) {
+            continue;
+        }
+        candidate.snippet = source_snippet(&path, candidate);
+    }
+}
+
+fn resolve_candidate_path(workspace_root: &str, path: &str) -> String {
+    let path = path.strip_prefix("file://").unwrap_or(path);
+    let path = std::path::Path::new(path);
+    if path.is_absolute() {
+        path.to_string_lossy().into_owned()
+    } else {
+        std::path::Path::new(workspace_root)
+            .join(path)
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+fn source_snippet(path: &str, candidate: &opencode_types::RetrievalCandidate) -> Option<String> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let kept: Vec<&str> = content
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with("#include"))
+        .collect();
+    let normalized = kept.join(" ");
+    let normalized: String = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = normalized.chars().collect();
+    if chars.len() <= MAX_SNIPPET_CHARS {
+        return Some(normalized);
+    }
+
+    let is_file_candidate = candidate.kind == opencode_types::RetrievalCandidateKind::File
+        || candidate
+            .block_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("file:"));
+    let symbol = candidate.symbol.as_deref().map(|symbol| {
+        let symbol = symbol.rsplit("::").next().unwrap_or(symbol);
+        symbol.rsplit('.').next().unwrap_or(symbol)
+    });
+
+    let match_char = if is_file_candidate {
+        0
+    } else {
+        symbol
+            .filter(|symbol| !symbol.is_empty())
+            .and_then(|symbol| normalized.find(symbol))
+            .map(|byte_index| normalized[..byte_index].chars().count())
+            .unwrap_or(0)
+    };
+    let start = if match_char > MAX_SNIPPET_CHARS / 2 {
+        match_char - MAX_SNIPPET_CHARS / 2
+    } else {
+        0
+    };
+    let end = (start + MAX_SNIPPET_CHARS).min(chars.len());
+    Some(chars[start..end].iter().collect())
 }
 
 /// Delta between current (parsed) and target (planned) state (`Delta`).
@@ -1667,5 +1824,160 @@ mod tests {
             .candidates
             .iter()
             .all(|candidate| !candidate.provenance.contains("exact definition")));
+    }
+
+    fn test_candidate(
+        path: &str,
+        symbol: Option<&str>,
+        block_id: Option<&str>,
+        score: f32,
+        kind: opencode_types::RetrievalCandidateKind,
+    ) -> opencode_types::RetrievalCandidate {
+        opencode_types::RetrievalCandidate {
+            kind,
+            path: path.to_string(),
+            symbol: symbol.map(str::to_string),
+            block_id: block_id.map(str::to_string),
+            snippet: None,
+            provenance: "test".to_string(),
+            confidence: opencode_types::RetrievalConfidence::High,
+            score,
+            estimated_tokens: None,
+            origin: None,
+            lifecycle: None,
+        }
+    }
+
+    #[test]
+    fn merge_dedupes_filters_empty_paths_and_caps_per_file() {
+        use opencode_types::RetrievalCandidateKind;
+
+        let raw = vec![
+            test_candidate(
+                "a.c",
+                Some("dup"),
+                Some("sym:a.dup"),
+                100.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+            test_candidate(
+                "",
+                Some("rel"),
+                Some("sym:rel"),
+                500.0,
+                RetrievalCandidateKind::Snippet,
+            ),
+            test_candidate(
+                "a.c",
+                Some("dup"),
+                Some("sym:a.dup"),
+                120.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+            test_candidate(
+                "a.c",
+                Some("a1"),
+                Some("sym:a.a1"),
+                90.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+            test_candidate(
+                "a.c",
+                Some("a2"),
+                Some("sym:a.a2"),
+                80.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+            test_candidate(
+                "a.c",
+                Some("a3"),
+                Some("sym:a.a3"),
+                70.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+            test_candidate(
+                "b.c",
+                Some("b1"),
+                Some("sym:b.b1"),
+                60.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+        ];
+        let mut merged = Vec::new();
+        let mut index = HashMap::new();
+        for candidate in raw {
+            merge_search_candidate(&mut merged, &mut index, candidate);
+        }
+        assert_eq!(merged.len(), 5);
+        assert!(merged.iter().all(|candidate| !candidate.path.is_empty()));
+        let kept = rank_and_cap_candidates(merged);
+        assert_eq!(
+            kept.iter()
+                .filter(|candidate| candidate.path == "a.c")
+                .count(),
+            MAX_CANDIDATES_PER_FILE
+        );
+        assert!(kept.iter().any(|candidate| candidate.path == "b.c"));
+        assert!(kept.len() <= MAX_SEARCH_CANDIDATES);
+        assert!(
+            kept.iter().any(
+                |candidate| candidate.block_id.as_deref() == Some("sym:a.dup")
+                    && candidate.score == 120.0
+            ),
+            "dedupe should keep the highest-scoring duplicate"
+        );
+    }
+
+    #[test]
+    fn source_snippets_are_bounded_and_skip_attached_files() {
+        use opencode_types::RetrievalCandidateKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let header = dir.path().join("account.h");
+        std::fs::write(
+            &header,
+            "#pragma once\n#define DATA_FILE \"data/accounts.dat\"\ntypedef struct { int accountNumber; char name[50]; double balance; } Account;\n",
+        )
+        .unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        let mut candidates = vec![
+            test_candidate(
+                &header.to_string_lossy(),
+                Some("Account"),
+                Some("sym:account.h.Account"),
+                10.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+            test_candidate(
+                &header.to_string_lossy(),
+                Some("Account"),
+                Some("sym:account.h.Account2"),
+                9.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+        ];
+        attach_snippets(
+            &mut candidates,
+            &root,
+            &[format!("file://{}", header.display())],
+        );
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| candidate.snippet.is_none()),
+            "already attached files should not be re-read for injection"
+        );
+
+        let mut fresh = vec![test_candidate(
+            &header.to_string_lossy(),
+            Some("Account"),
+            Some("sym:account.h.Account"),
+            10.0,
+            RetrievalCandidateKind::Symbol,
+        )];
+        attach_snippets(&mut fresh, &root, &[]);
+        let snippet = fresh[0].snippet.as_deref().expect("snippet should attach");
+        assert!(snippet.contains("DATA_FILE"));
+        assert!(snippet.chars().count() <= MAX_SNIPPET_CHARS);
     }
 }

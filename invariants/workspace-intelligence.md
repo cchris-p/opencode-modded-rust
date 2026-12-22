@@ -68,6 +68,12 @@ implementation, ScopeMux. Explanatory detail lives in `wiki/workspace-intelligen
 - Without a matching ScopeMux profile, text-only prompt behavior MUST remain generic and
   unchanged; profile language bounds MUST still filter map candidates and fallback MUST
   remain the generic provider.
+- Map retrieval candidates MUST be deduplicated, ranked, and bounded by the runtime
+  budget; injected map context MUST be bounded evidence, and already attached file
+  content MUST NOT be re-injected as duplicate candidates.
+- A text-only request that cannot be served (unavailable or stale map, provider error,
+  unsupported language/profile bound, or a workspace with no parseable code) MUST record
+  an explicit fallback reason and degrade to generic behavior.
 
 ## System-1 routing
 

@@ -437,10 +437,15 @@ prose/unsupported paths, and all evidence-only/fallback invariants remain unchan
 When a matching profile selects `scopemux`, activation also covers text-only prompts with
 no `@file` seeds (BUG-120): the runtime uses the prompt text as the retrieval objective
 (or the authoritative task objective when a task exists) and searches the workspace map.
+A text-only request is supported when the workspace contains at least one parseable
+source file; prose-only workspaces remain unsupported and fall back explicitly.
 File-seeded prompts keep their explicit seeds and existing objective behavior. A profile
-with `languages` still filters map candidates to the allowed languages. With no matching
-profile, text-only prompts do not activate ScopeMux; the generic provider remains the
-default and fallback.
+with `languages` still filters map candidates to the allowed languages. Map search
+results are deduplicated (empty-path relationship placeholders dropped, duplicate hits
+keep the highest score), ranked, and capped to one candidate per file (max 10); candidates
+that are not already attached receive a bounded source snippet, and already attached files
+are not re-read or re-injected as duplicate content. With no matching profile, text-only
+prompts do not activate ScopeMux; the generic provider remains the default and fallback.
 
 ## System-1 runtime governance
 

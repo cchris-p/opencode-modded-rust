@@ -383,21 +383,50 @@ pub(crate) fn text_only_search_terms(objective: &str) -> Vec<String> {
 /// True when the request can be answered by a supported workspace.
 ///
 /// File-seeded requests require at least one referenced file in a language
-/// `scopemux-core` can parse. Text-only requests (BUG-120) reference no files,
-/// so the workspace root is accepted and the map discovery decides what to
-/// parse.
+/// `scopemux-core` can parse. A text-only request has no referenced files; in
+/// that case the workspace is considered supported when it contains at least
+/// one parseable source file. This lets capability-profile scope run retrieval
+/// for prompts without `@file` attachments while still reporting prose-only
+/// workspaces as unsupported.
 pub fn workspace_supported(request: &RetrievalRequest) -> bool {
-    let referenced: Vec<&String> = request
-        .seed_files
-        .iter()
-        .chain(request.changed_files.iter())
-        .collect();
-    if referenced.is_empty() {
-        return !request.workspace_root.trim().is_empty();
+    if !request.seed_files.is_empty() || !request.changed_files.is_empty() {
+        return request
+            .seed_files
+            .iter()
+            .chain(request.changed_files.iter())
+            .any(|p| language_for_path(p).is_some());
     }
-    referenced
-        .into_iter()
-        .any(|p| language_for_path(p).is_some())
+    workspace_has_supported_code(&request.workspace_root)
+}
+
+fn workspace_has_supported_code(root: &str) -> bool {
+    fn walk(dir: &std::path::Path) -> bool {
+        use opencode_types::workspace::{is_code_path, is_excluded_dir};
+
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                if name.starts_with('.') || is_excluded_dir(&name) {
+                    continue;
+                }
+                if walk(&entry.path()) {
+                    return true;
+                }
+            } else if file_type.is_file() && is_code_path(&entry.path().to_string_lossy()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    let root = std::path::Path::new(root);
+    root.is_dir() && walk(root)
 }
 
 #[cfg(test)]
@@ -445,7 +474,12 @@ mod policy_tests {
 
     #[test]
     fn workspace_supported_allows_text_only_requests() {
-        assert!(workspace_supported(&request("/ws", vec![])));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.md"), "# notes\n").unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        assert!(!workspace_supported(&request(&root, vec![])));
+        std::fs::write(dir.path().join("lib.rs"), "pub fn one() {}\n").unwrap();
+        assert!(workspace_supported(&request(&root, vec![])));
         assert!(!workspace_supported(&request("", vec![])));
     }
 
