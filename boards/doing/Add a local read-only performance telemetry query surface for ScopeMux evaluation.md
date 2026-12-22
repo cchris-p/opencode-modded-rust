@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "SCOPE"
 spec: "wiki/agent-evaluation-strategy.md"
-status: "todo"
+status: "doing"
 created: "2026-12-22"
 updated: "2026-12-22"
 ---
