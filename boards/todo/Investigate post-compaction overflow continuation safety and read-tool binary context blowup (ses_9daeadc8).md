@@ -250,3 +250,16 @@ Implementation is split into three tracked cards wrapped by handoff **H-034**
 Handoff H-034 lists ordering (`BUG-114` -> `BUG-127` -> `BUG-126`),
 constraints, verification gates, and the live-shaped acceptance scenario from
 this investigation.
+
+## BUG-128 reconciliation (2026-12-22)
+
+Compaction is exclusively user-initiated via `/compact`; ORT must never compact
+automatically for any reason (BUG-128, owner invariant). Any continuation contract
+statements above that rely on a provider overflow triggering automatic compaction or a
+same-turn compact-and-retry are superseded: overflow now ends the turn with a clear
+terminal error telling the user to run `/compact` or start a new session, without
+mutating history. The next prompt continues from whatever history exists unless the
+user explicitly runs `/compact`; durable recovery state must be on disk. BUG-114's
+kernel remains for manual `/compact`; BUG-127's overflow-error UX remains but without
+automatic compaction; BUG-126 (bounded tool results) is unaffected and still required
+to prevent context blowups.

@@ -91,8 +91,11 @@ updated: "2026-12-21"
 
 ## Acceptance criteria
 
-- [ ] Unit/integration test: a provider overflow triggers reactive compaction;
-      retry shrinks the request and succeeds when enough tail is droppable.
+- [ ] ~~Unit/integration test: a provider overflow triggers reactive compaction;
+      retry shrinks the request and succeeds when enough tail is droppable.~~
+      Superseded by BUG-128: automatic compaction is forbidden; overflow must end
+      with an actionable terminal error (`/compact` or new session) and no history
+      mutation.
 - [ ] Test: when a turn still ends with the overflow error, the next prompt on
       the same session succeeds from compacted history with a small token
       count and without the oversized failed-turn tail.
@@ -115,3 +118,19 @@ updated: "2026-12-21"
 - Bounded binary/tool results + notices: `BUG-126`
 - Reactive overflow recognition: `BUG-076`
 - Handoff: `H-034`
+
+## BUG-128 reconciliation (2026-12-22)
+
+Compaction is exclusively user-initiated via `/compact`; automatic compaction is
+forbidden for any reason (BUG-128, owner invariant). This supersedes the automatic
+compaction/retry assumptions in Scope items 1-3 and the first acceptance criterion:
+- A provider overflow must NOT trigger reactive compaction, mutate history, insert a
+  compaction marker, or retry automatically. It must return a clear terminal overflow
+  error telling the user to run `/compact` or start a new session, preserving the
+  original provider error detail.
+- Deterministic marker ordering remains relevant only for manual `/compact`
+  (`compact_session_history`); there is no automatic marker creation to order.
+- The truthful recovery-error work remains, but the recovery action is manual
+  `/compact` (or a new session), not automatic compaction.
+- Model-switch semantics and persistence/reload marker ordering for manual
+  compaction remain valid.
