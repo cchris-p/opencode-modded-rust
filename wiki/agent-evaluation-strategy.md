@@ -248,16 +248,25 @@ response text is ever present.
 - GPU host (best-effort, local endpoints only, sampled off-thread after the
   turn): `gpu_vram_used_mb`, `gpu_vram_total_mb`, `gpu_util_pct`,
   `cold_prefill`.
-- Retrieval dimensions (`SCOPE-023`, additive on `turn` records; absent when
-  no workspace-intelligence profile matched): `retrieval_activated`,
+- Retrieval dimensions (`SCOPE-023`/`SCOPE-024`, additive on `turn` records;
+  absent when no workspace-intelligence profile matched): `retrieval_activated`,
   `retrieval_provider` (`scopemux` | `generic` | `none`),
   `retrieval_profile`, `retrieval_representation`,
-  `retrieval_candidate_count`, `retrieval_budget`,
+  `retrieval_candidate_count`, `retrieval_budget`, `retrieval_skip_reason`,
   `retrieval_fallback_reason`, `retrieval_freshness`,
   `retrieval_latency_ms`, `retrieval_injected_tokens`. Counts, labels, and
-  timings only; no candidate paths, snippets, code, or prompt/response text.
-  A matching profile whose retrieval is skipped emits
-  `retrieval_activated=false`.
+  timings only; no candidate paths, snippets, code, provider error text, or
+  prompt/response text. A matching profile whose retrieval is skipped emits
+  `retrieval_activated=false`, `retrieval_provider=none`, and
+  `retrieval_skip_reason` (`no_objective` | `no_seeds`). Attempted retrieval
+  that returns no response emits `retrieval_provider=none` with
+  `retrieval_fallback_reason=provider_unavailable`; a zero-candidate result
+  with no more specific reason emits `retrieval_fallback_reason=no_matches`;
+  a stale/unknown map fallback emits `retrieval_provider=generic`,
+  `retrieval_fallback_reason=stale_map`, and preserves the measured freshness
+  (`stale` | `unknown`). Transcript message metadata mirrors the same labels,
+  including skipped and failed cases, on the user message for matched-profile
+  turns (`SCOPE-025`).
 
 All FEAT-102 fields are optional/additive; `PERF_SCHEMA_VERSION` stays `1`.
 The standards archive ingest/schema/rollup/query update for the new `runtime`

@@ -67,6 +67,9 @@ pub struct RetrievalPerf {
     pub candidate_count: Option<u64>,
     /// Token budget applied to the retrieval slice.
     pub budget: Option<u64>,
+    /// Why retrieval was skipped with a matching profile (`no_objective` or
+    /// `no_seeds`); absent when retrieval was attempted.
+    pub skip_reason: Option<String>,
     /// Fallback vocabulary label (`none`, `no_matches`, `unsupported_language`,
     /// `provider_unavailable`, `stale_map`).
     pub fallback_reason: Option<String>,
@@ -87,6 +90,7 @@ impl RetrievalPerf {
         sample.retrieval_representation = self.representation.clone();
         sample.retrieval_candidate_count = self.candidate_count;
         sample.retrieval_budget = self.budget;
+        sample.retrieval_skip_reason = self.skip_reason.clone();
         sample.retrieval_fallback_reason = self.fallback_reason.clone();
         sample.retrieval_freshness = self.freshness.clone();
         sample.retrieval_latency_ms = self.latency_ms;
@@ -422,6 +426,8 @@ pub struct PerfSample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrieval_budget: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_skip_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrieval_fallback_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrieval_freshness: Option<String>,
@@ -637,6 +643,7 @@ mod tests {
             representation: Some("search".to_string()),
             candidate_count: Some(18),
             budget: Some(400),
+            skip_reason: None,
             fallback_reason: Some("none".to_string()),
             freshness: Some("fresh".to_string()),
             latency_ms: Some(12.5),
@@ -651,6 +658,7 @@ mod tests {
         assert!(json.contains("\"retrieval_representation\":\"search\""));
         assert!(json.contains("\"retrieval_candidate_count\":18"));
         assert!(json.contains("\"retrieval_budget\":400"));
+        assert!(!json.contains("retrieval_skip_reason"));
         assert!(json.contains("\"retrieval_fallback_reason\":\"none\""));
         assert!(json.contains("\"retrieval_freshness\":\"fresh\""));
         assert!(json.contains("\"retrieval_latency_ms\":12.5"));
@@ -665,6 +673,7 @@ mod tests {
             activated: false,
             provider: Some("none".to_string()),
             profile: Some("deepseek-experiment".to_string()),
+            skip_reason: Some("no_objective".to_string()),
             ..Default::default()
         };
         let mut sample = PerfSample::default();
@@ -672,6 +681,7 @@ mod tests {
         let json = serde_json::to_string(&sample).unwrap();
         assert!(json.contains("\"retrieval_activated\":false"));
         assert!(json.contains("\"retrieval_profile\":\"deepseek-experiment\""));
+        assert!(json.contains("\"retrieval_skip_reason\":\"no_objective\""));
     }
 
     #[test]
