@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "SCOPE"
 spec: "wiki/agent-evaluation-strategy.md"
-status: "qa"
+status: "done"
 created: "2026-12-22"
 updated: "2026-12-22"
 ---
@@ -196,3 +196,32 @@ deterministic; when there are no present values the object has `count: 0` and
   cargo build -p opencode-cli`; CLI smoke-tested summary/json/jsonl, filters,
   missing file, parse errors, and RFC3339 `--since` on a synthetic fixture.
 - Post-merge QA on `development` remains in this lane.
+
+## QA Report — 2026-12-22 (merged `development`)
+
+- Artifact: `target/debug/opencode-modded-rust 0.1.27` built from merged
+  `development` `9badf86`.
+- Unit tests: `cargo test -p opencode-util --lib perf` (9 passed).
+- CLI smoke on synthetic fixture `/tmp/perf-qa-fixture.jsonl` (4 turn samples,
+  1 tui sample, blank + 2 malformed lines):
+  - `--format summary|json|jsonl` produced the documented summary keys,
+    `parse_error_count=3`, nearest-rank percentiles (`retrieval_latency_ms`
+    p50=20.0/p95=30.0/max=30.0; `turn_latency_ms` p50=2000.0/p95=4000.0), and
+    matching JSONL records.
+  - Filters exercised: `--session`, `--provider`, `--activated`,
+    `--fallback-reason`, `--skip-reason`, `--freshness`, `--profile`,
+    `--representation`, `--record-type`, `--since`; all returned expected
+    counts.
+  - Missing file returned a zero-sample summary with exit 0; invalid
+    `--since`/filter values exited non-zero with a clear error.
+  - Fixture SHA256 and mtime were unchanged after all reads (read-only).
+- Session correlation: `debug perf --path <live perf> --session
+  ses_8a8189576efb46ecb8d8c4c917eaf89f --format json` reported
+  `sample_count=1`, `retrieval_sample_count=1`, `by_provider={scopemux:1}`,
+  `retrieval_candidate_count={count:1,sum:1,min:1,max:1}`,
+  `retrieval_injected_tokens={count:1,sum:100,max:100}`,
+  `by_freshness={fresh:1}`, `by_fallback_reason={none:1}`, matching the
+  session's user-message `retrieval_*` metadata.
+- No writes, no network, no transcript/SQLite reads; output contains only
+  `PerfSample` fields and no prompt/response text or candidate paths.
+- Result: **PASS**; card promoted `qa -> done`.

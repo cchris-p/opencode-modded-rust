@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "SCOPE"
 spec: "wiki/workspace-intelligence.md"
-status: "qa"
+status: "done"
 created: "2026-12-22"
 updated: "2026-12-22"
 ---
@@ -186,3 +186,46 @@ the no-text contract is unchanged.
   `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo clippy --workspace --all-targets` passed.
 - Post-merge QA on `development` remains in this lane; `STD-246` (standards)
   remains the external archive-ingest follow-up.
+
+## QA Report — 2026-12-22 (merged `development`)
+
+- Artifact: `target/debug/opencode-modded-rust 0.1.27` built from merged
+  `development` `9badf86` (includes PR #311 and the PR #297 candidate
+  refinement).
+- Unit tests: `cargo test -p opencode-util --lib perf` (9 passed),
+  `cargo test -p opencode-session --lib retrieval` (27 passed),
+  `cargo test -p opencode-session --lib prompt::tests::` (82 passed);
+  `cargo fmt --all --check` and CI `check`/`clippy`/`test`/`native` green.
+- Live ScopeMux QA (isolated server, workspace `ws-scopemux`, profile
+  `qwen-sail-experiment`, Sail Qwen):
+  - Active retrieval, session `ses_8a8189576efb46ecb8d8c4c917eaf89f`: log
+    `provider=scopemux profile="qwen-sail-experiment" representation=Search candidates=1 budget=400 fallback_reason="none"`;
+    turn sample `retrieval_activated=true`, `retrieval_provider=scopemux`,
+    `retrieval_profile=qwen-sail-experiment`, `retrieval_representation=search`,
+    `retrieval_candidate_count=1`, `retrieval_budget=400`,
+    `retrieval_fallback_reason=none`, `retrieval_freshness=fresh`,
+    `retrieval_latency_ms=0.650042`, `retrieval_injected_tokens=100`.
+  - Zero-candidate, session `ses_2c3886235c8448a9b822aadcf3730122`: log
+    `provider=scopemux ... candidates=0 ... fallback_reason="no_matches"`;
+    turn sample `retrieval_candidate_count=0`,
+    `retrieval_fallback_reason=no_matches`, `retrieval_freshness=fresh`.
+  - Generic-profile skip, session `ses_2f52b9e70fde4d4eb38ee948e00a22bb`:
+    turn sample `retrieval_activated=false`, `retrieval_provider=none`,
+    `retrieval_profile=generic-experiment`, `retrieval_skip_reason=no_seeds`.
+  - No-profile turn, session `ses_f651e3e3aced4b4b872b739e9aa5ce49`
+    (`opencode-go/deepseek-v4.1-flash`): turn sample and user metadata contain
+    no `retrieval_*` fields.
+  - Kill switch: server started with `OPENCODE_PERF_TELEMETRY=0`, session
+    `ses_fffa5fd0d5354a1a9cec5a7d04c4041f` still logged
+    `provider=scopemux candidates=1`, and the perf file was absent (emission
+    suppressed).
+  - No-text invariant: serialized turn sample and user metadata contain no
+    prompt text, code snippet, or response text; metadata carries only the
+    existing `retrieval_candidates` path.
+  - `no_objective` skip is covered by
+    `active_profile_without_objective_emits_skipped_retrieval_perf` (data-only
+    file part; the HTTP prompt route rejects empty text); failed/stale paths are
+    covered by `timed_out_map_build_falls_back_to_generic_with_reason`,
+    `stale_or_unknown_map_fallback_preserves_freshness_and_reason`, and
+    `retrieval_message_metadata_surfaces_negative_and_fallback_cases`.
+- Result: **PASS**; card promoted `qa -> done`.

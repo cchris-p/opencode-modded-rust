@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "docs/provider-setup.md"
-status: "qa"
+status: "done"
 created: "2026-12-22"
 updated: "2026-12-22"
 ---
@@ -98,47 +98,57 @@ host wedges.
 - `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo clippy -p opencode-plugin --all-targets`
   — pass (pre-existing warnings only).
 
-## PR / Merge / Release
+## PR / Merge
 
 - PR: https://github.com/cchris-p/opencode-modded-rust/pull/314 (base
-  `development`) — required CI checks passed.
-- Merge commit: `c4d1a6a` (PR #314, merged into `development`).
-- Release: `v0.1.27` published from `main` merge `8f434a1`
-  (`https://github.com/cchris-p/opencode-modded-rust/releases/tag/v0.1.27`),
-  assets + manifest verified. Hosted macOS leg was cancelled for capacity; the
-  self-hosted `macos-oizg` fallback built successfully and `publish` succeeded.
-- Fleet deploy: `standards-deploy-ort-poll` deployed `8f434a1` using report
-  `standards-deploy-ort-20261222T152715Z.tsv`. Verified on `jasper`, `webapps`,
-  `matrillobase1`, `matrillosub1`, and `j8rsxy`; skipped unreachable active
-  `matrillosub2`, `xp-farmer`, `panda-express`, and inactive `webappssub1`,
-  `webappssub2`, `moldavite`.
-
-## Deployment / QA Evidence (2026-12-22)
-
-- `matrillosub1` now has `bin/current ->
-  8f434a15eaf3c56f2f9f17cddbf312004d2ba2d0`; `opencode-modded-rust version` =
-  `opencode-modded-rust 0.1.27`.
-- After running the new binary (`models`), `~/.cache/opencode/plugin-host.ts`
-  contains the queued `stdin` data-listener reader (`stdinWaiters`).
-- Direct harness against the cached deployed host script with the builtin Codex
-  auth plugin and a local streaming endpoint: 10,000-byte body completed in
-  0.013s and 200,000-byte body in 0.056s; both returned the stream result and
-  `auth.fetch.stream.end`.
+  `development`).
+- Merge: PR #314 merged into `development` (`c4d1a6a`); included in
+  `v0.1.27` (`8f434a1`) and deployed to the fleet 2026-12-22.
 
 ## QA Handoff
 
-- After deploying/restarting the affected ORT server: restart the ORT server
-  for the affected session (the old `bun plugin-host.ts` child is still running
-  the pre-fix script and stays stuck at ~100% CPU until restarted) and confirm
-  an OpenAI/Codex OAuth `gpt-6-astra` turn succeeds instead of timing out after
+- After the fix is in a deployed release: restart the ORT server for the
+  affected session (the old `bun plugin-host.ts` child is still running the
+  pre-fix script and stays stuck at ~100% CPU until restarted) and confirm an
+  OpenAI/Codex OAuth `gpt-6-astra` turn succeeds instead of timing out after
   30s.
-- Existing stuck plugin-host processes from pre-fix binaries (`461157` /
-  `3821402` on `matrillosub1`) should be reaped/restarted with their servers;
-  the deployed binary's startup reaper/restart path does not retroactively fix
-  already-running children.
+- Confirm `~/.cache/opencode/plugin-host.ts` contains the queued `stdin`
+  `data`-listener reader after the new binary starts.
+- Existing stuck plugin-host processes from pre-fix binaries (`461157` on
+  matrillosub1 and any others) should be reaped/restarted with their servers.
 
 ## Disposition
 
-Fix merged into `development` (`c4d1a6a`), shipped in `v0.1.27` (`8f434a1`),
-and fleet-deployed/verified on active machines. Card remains in `qa` pending
-live-session restart confirmation of an OpenAI/Codex turn.
+Fixed and QA-verified on the `v0.1.27` fleet deploy; card promoted `qa -> done`
+2026-12-22 (see QA Report below).
+
+## QA Report — 2026-12-22 (v0.1.27 fleet deploy)
+
+- Release: `v0.1.27` published from `main` commit
+  `8f434a15eaf3c56f2f9f17cddbf312004d2ba2d0`; manifest/assets/checksums
+  verified (`scopemux_pin=015e7929c403592ca75176fc9888b2f83af8d51b`,
+  `queries_key=73aa2ff86776cc85`).
+- Fleet deploy report `standards-deploy-ort-20261222T152715Z.tsv`: active
+  reachable machines `jasper`, `webapps`, `matrillobase1`, `matrillosub1`,
+  `j8rsxy` verified at `8f434a1`; `matrillosub2`, `xp-farmer`,
+  `panda-express` unreachable/skipped; inactive `webappssub1`,
+  `webappssub2`, `moldavite` skipped.
+- `matrillosub1`: `~/.local/share/ort/bin/current` -> `8f434a1`;
+  `opencode-modded-rust version` = `0.1.27`.
+- Restarted both ORT TUI/server instances on `matrillosub1` (ports 3187 and
+  3188, including affected session `ses_7ea97a6ae4ba4744b4da8d2bfba0c436`) on
+  the new binary with the standards environment (`OPENCODE_DATA_DIR=.../opencode-ort`,
+  bun on PATH). Old stuck plugin-host PIDs `461157` and `3821402` are gone; new
+  plugin-host children are healthy (~3-5% CPU).
+- `~/.cache/opencode/plugin-host.ts` now contains the queued stdin
+  `data`-listener reader (`process.stdin.on("data"` at line 88; no
+  `stdin.resume()`/`reader.once("readable")`).
+- Direct harness against the deployed cached host script with the builtin Codex
+  auth plugin and a local streaming endpoint: 10,000-byte body completed in
+  0.013s and 200,000-byte body in 0.056s; both returned the stream result and
+  `auth.fetch.stream.end`.
+- OpenAI/Codex OAuth turn on restarted server `127.0.0.1:3188`, new session
+  `ses_b89cd4ab7b8246fbbbaef65735b9fe3a`, model `openai/gpt-6-astra`:
+  accepted `status=started`, completed in 4s with assistant `finish=stop`,
+  `error=null`; server log has no `plugin response timeout` or provider error.
+- Result: **PASS**; card promoted `qa -> done`.
