@@ -14,6 +14,7 @@ This documentation set corresponds to the current code state of `opencode-modded
 - Wiki index: `wiki/README.md`
 - Vision: `wiki/vision.md`
 - Version roadmap: `wiki/v1.md`, `wiki/v2.md`, `wiki/v3.md`
+- Agent evaluation strategy + evaluation tracks: `wiki/agent-evaluation-strategy.md`
 - Invariants index: `invariants/README.md`
 
 ## Module documentation

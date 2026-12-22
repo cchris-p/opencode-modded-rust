@@ -87,3 +87,9 @@ Implementation of this card is **blocked** until both gates clear:
   direction after ScopeMux is proven live; itself blocked by `SCOPE-020`.
 
 No `DECISION-*` implementation starts before these clear.
+
+## Evaluation tracks
+
+Convention: `wiki/agent-evaluation-strategy.md#evaluation-tracks` — evaluation tracks
+are the separate pure evaluation methods (ORT sessions ad-hoc/surgical; raven-1
+thorough); promotion/application work happens after evaluation.

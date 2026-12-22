@@ -780,7 +780,7 @@ impl App {
                         return Ok(());
                     }
                     self.slash_popup.close();
-                    self.prompt.clear();
+                    self.prompt.clear_with_retention();
                     return Ok(());
                 }
 
@@ -1002,8 +1002,8 @@ impl App {
                     self.context.toggle_terminal_output();
                     return Ok(());
                 }
-                if self.matches_keybind("input_clear", *key) {
-                    self.prompt.clear();
+                if self.matches_keybind("input_delete_to_line_start", *key) {
+                    self.prompt.delete_to_line_start();
                     return Ok(());
                 }
                 if self.matches_keybind("input_newline", *key)
@@ -2500,7 +2500,7 @@ impl App {
     fn execute_command_action(&mut self, action: CommandAction) -> anyhow::Result<()> {
         match action {
             CommandAction::SubmitPrompt => self.submit_prompt()?,
-            CommandAction::ClearPrompt => self.prompt.clear(),
+            CommandAction::ClearPrompt => self.prompt.clear_with_retention(),
             CommandAction::PasteClipboard => self.paste_clipboard_to_prompt(),
             CommandAction::CopyPrompt => self.copy_prompt_to_clipboard(),
             CommandAction::CutPrompt => self.cut_prompt_to_clipboard(),
@@ -3728,7 +3728,7 @@ impl App {
             input_command_action(self.prompt.get_input())
         };
         if let Some(action) = command {
-            self.prompt.clear();
+            let _ = self.prompt.take_input();
             return self.execute_command_action(action);
         }
         let input = self.prompt.take_input();

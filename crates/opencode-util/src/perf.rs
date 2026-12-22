@@ -67,6 +67,9 @@ pub struct RetrievalPerf {
     pub candidate_count: Option<u64>,
     /// Token budget applied to the retrieval slice.
     pub budget: Option<u64>,
+    /// Why retrieval was skipped with a matching profile (`no_objective` or
+    /// `no_seeds`); absent when retrieval was attempted.
+    pub skip_reason: Option<String>,
     /// Fallback vocabulary label (`none`, `no_matches`, `unsupported_language`,
     /// `provider_unavailable`, `stale_map`).
     pub fallback_reason: Option<String>,
@@ -87,6 +90,7 @@ impl RetrievalPerf {
         sample.retrieval_representation = self.representation.clone();
         sample.retrieval_candidate_count = self.candidate_count;
         sample.retrieval_budget = self.budget;
+        sample.retrieval_skip_reason = self.skip_reason.clone();
         sample.retrieval_fallback_reason = self.fallback_reason.clone();
         sample.retrieval_freshness = self.freshness.clone();
         sample.retrieval_latency_ms = self.latency_ms;
@@ -422,6 +426,8 @@ pub struct PerfSample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrieval_budget: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_skip_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrieval_fallback_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrieval_freshness: Option<String>,
@@ -484,6 +490,345 @@ pub fn store_path() -> Option<std::path::PathBuf> {
     }
     let dir = dirs::data_local_dir()?.join("opencode").join("perf");
     Some(dir.join("samples.jsonl"))
+}
+
+/// Resolve the local perf store path from an explicit override or the default.
+pub fn resolve_store_path(explicit: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    explicit
+        .map(std::path::Path::to_path_buf)
+        .or_else(store_path)
+}
+
+/// Parse a `--since` value: RFC3339 timestamp or unix seconds, returned as
+/// epoch milliseconds to match `PerfSample::created_at`.
+pub fn parse_since_ms(raw: &str) -> anyhow::Result<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("--since requires an RFC3339 timestamp or unix seconds");
+    }
+    if let Ok(seconds) = trimmed.parse::<i64>() {
+        return Ok(seconds.saturating_mul(1000));
+    }
+    let parsed = chrono::DateTime::parse_from_rfc3339(trimmed)
+        .map_err(|error| anyhow::anyhow!("invalid --since value `{trimmed}`: {error}"))?;
+    Ok(parsed.timestamp_millis())
+}
+
+/// Read-only filters and record selection for the local perf telemetry store.
+#[derive(Debug, Clone, Default)]
+pub struct PerfQuery {
+    pub record_type: String,
+    pub session_id: Option<String>,
+    pub provider: Option<String>,
+    pub activated: Option<bool>,
+    pub fallback_reason: Option<String>,
+    pub skip_reason: Option<String>,
+    pub freshness: Option<String>,
+    pub profile: Option<String>,
+    pub representation: Option<String>,
+    pub since_ms: Option<i64>,
+}
+
+/// Nearest-rank percentile summary for a set of optional numeric values.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct PercentileStats {
+    pub count: u64,
+    pub p50: Option<f64>,
+    pub p95: Option<f64>,
+    pub max: Option<f64>,
+}
+
+/// Count/sum/min/max summary for optional integer values.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct IntStats {
+    pub count: u64,
+    pub sum: u64,
+    pub min: Option<u64>,
+    pub max: Option<u64>,
+}
+
+/// Stable JSON summary for the local perf telemetry query surface.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PerfSummary {
+    pub path: String,
+    pub record_type: String,
+    pub sample_count: u64,
+    pub parse_error_count: u64,
+    pub retrieval_sample_count: u64,
+    pub by_provider: std::collections::BTreeMap<String, u64>,
+    pub by_profile: std::collections::BTreeMap<String, u64>,
+    pub by_representation: std::collections::BTreeMap<String, u64>,
+    pub by_freshness: std::collections::BTreeMap<String, u64>,
+    pub by_skip_reason: std::collections::BTreeMap<String, u64>,
+    pub by_fallback_reason: std::collections::BTreeMap<String, u64>,
+    pub by_activated: std::collections::BTreeMap<String, u64>,
+    pub retrieval_latency_ms: PercentileStats,
+    pub retrieval_candidate_count: IntStats,
+    pub retrieval_injected_tokens: IntStats,
+    pub tokens_input_sum: u64,
+    pub tokens_output_sum: u64,
+    pub cost_sum: f64,
+    pub turn_latency_ms: PercentileStats,
+}
+
+/// Matched samples plus the summary for one read-only query.
+#[derive(Debug, Clone)]
+pub struct PerfQueryResult {
+    pub summary: PerfSummary,
+    pub samples: Vec<PerfSample>,
+}
+
+fn bump(map: &mut std::collections::BTreeMap<String, u64>, key: &str) {
+    *map.entry(key.to_string()).or_insert(0) += 1;
+}
+
+fn bump_opt(map: &mut std::collections::BTreeMap<String, u64>, value: Option<&str>) {
+    if let Some(value) = value {
+        bump(map, value);
+    }
+}
+
+fn percentile_stats(mut values: Vec<f64>) -> PercentileStats {
+    if values.is_empty() {
+        return PercentileStats::default();
+    }
+    values.sort_by(f64::total_cmp);
+    let nearest_rank = |percent: f64| -> f64 {
+        let index = ((percent * values.len() as f64).ceil() as usize).clamp(1, values.len()) - 1;
+        values[index]
+    };
+    let max = *values.last().unwrap_or(&0.0);
+    PercentileStats {
+        count: values.len() as u64,
+        p50: Some(nearest_rank(0.50)),
+        p95: Some(nearest_rank(0.95)),
+        max: Some(max),
+    }
+}
+
+fn int_stats(mut values: Vec<u64>) -> IntStats {
+    if values.is_empty() {
+        return IntStats::default();
+    }
+    values.sort_unstable();
+    IntStats {
+        count: values.len() as u64,
+        sum: values.iter().copied().sum(),
+        min: values.first().copied(),
+        max: values.last().copied(),
+    }
+}
+
+fn sample_has_retrieval(sample: &PerfSample) -> bool {
+    sample.retrieval_activated.is_some()
+        || sample.retrieval_provider.is_some()
+        || sample.retrieval_profile.is_some()
+        || sample.retrieval_representation.is_some()
+        || sample.retrieval_candidate_count.is_some()
+        || sample.retrieval_budget.is_some()
+        || sample.retrieval_skip_reason.is_some()
+        || sample.retrieval_fallback_reason.is_some()
+        || sample.retrieval_freshness.is_some()
+        || sample.retrieval_latency_ms.is_some()
+        || sample.retrieval_injected_tokens.is_some()
+}
+
+fn sample_matches_query(sample: &PerfSample, query: &PerfQuery) -> bool {
+    if !query.record_type.is_empty() && sample.record_type != query.record_type {
+        return false;
+    }
+    if let Some(session_id) = &query.session_id {
+        if sample.session_id.as_deref() != Some(session_id.as_str()) {
+            return false;
+        }
+    }
+    if let Some(provider) = &query.provider {
+        if sample.retrieval_provider.as_deref() != Some(provider.as_str()) {
+            return false;
+        }
+    }
+    if let Some(activated) = query.activated {
+        if sample.retrieval_activated != Some(activated) {
+            return false;
+        }
+    }
+    if let Some(reason) = &query.fallback_reason {
+        if sample.retrieval_fallback_reason.as_deref() != Some(reason.as_str()) {
+            return false;
+        }
+    }
+    if let Some(reason) = &query.skip_reason {
+        if sample.retrieval_skip_reason.as_deref() != Some(reason.as_str()) {
+            return false;
+        }
+    }
+    if let Some(freshness) = &query.freshness {
+        if sample.retrieval_freshness.as_deref() != Some(freshness.as_str()) {
+            return false;
+        }
+    }
+    if let Some(profile) = &query.profile {
+        if sample.retrieval_profile.as_deref() != Some(profile.as_str()) {
+            return false;
+        }
+    }
+    if let Some(representation) = &query.representation {
+        if sample.retrieval_representation.as_deref() != Some(representation.as_str()) {
+            return false;
+        }
+    }
+    if let Some(since_ms) = query.since_ms {
+        if sample.created_at < since_ms {
+            return false;
+        }
+    }
+    true
+}
+
+/// Read the local perf JSONL store in read-only mode, filter it, and compute a
+/// summary. Never creates or writes the file; a missing file is an empty
+/// result, while an unreadable/non-file path is an error.
+pub fn query_perf_samples(
+    path: &std::path::Path,
+    query: &PerfQuery,
+) -> anyhow::Result<PerfQueryResult> {
+    use std::io::BufRead;
+
+    let mut parse_error_count = 0u64;
+    let mut matched_samples: Vec<PerfSample> = Vec::new();
+
+    match std::fs::metadata(path) {
+        Ok(metadata) => {
+            if !metadata.is_file() {
+                anyhow::bail!("perf telemetry path is not a file: {}", path.display());
+            }
+            let file = std::fs::File::open(path).map_err(|error| {
+                anyhow::anyhow!(
+                    "failed to open perf telemetry file {}: {error}",
+                    path.display()
+                )
+            })?;
+            for line in std::io::BufReader::new(file).lines() {
+                let line = line.map_err(|error| {
+                    anyhow::anyhow!(
+                        "failed to read perf telemetry file {}: {error}",
+                        path.display()
+                    )
+                })?;
+                if line.trim().is_empty() {
+                    parse_error_count += 1;
+                    continue;
+                }
+                match serde_json::from_str::<PerfSample>(&line) {
+                    Ok(sample) => {
+                        if sample_matches_query(&sample, query) {
+                            matched_samples.push(sample);
+                        }
+                    }
+                    Err(_) => parse_error_count += 1,
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            anyhow::bail!(
+                "failed to access perf telemetry file {}: {error}",
+                path.display()
+            );
+        }
+    }
+
+    let mut by_provider = std::collections::BTreeMap::new();
+    let mut by_profile = std::collections::BTreeMap::new();
+    let mut by_representation = std::collections::BTreeMap::new();
+    let mut by_freshness = std::collections::BTreeMap::new();
+    let mut by_skip_reason = std::collections::BTreeMap::new();
+    let mut by_fallback_reason = std::collections::BTreeMap::new();
+    let mut by_activated = std::collections::BTreeMap::from([
+        ("true".to_string(), 0u64),
+        ("false".to_string(), 0u64),
+        ("absent".to_string(), 0u64),
+    ]);
+    let mut retrieval_latencies = Vec::new();
+    let mut candidate_counts = Vec::new();
+    let mut injected_tokens = Vec::new();
+    let mut turn_latencies = Vec::new();
+    let mut tokens_input_sum = 0u64;
+    let mut tokens_output_sum = 0u64;
+    let mut cost_sum = 0.0f64;
+    let mut retrieval_sample_count = 0u64;
+
+    for sample in &matched_samples {
+        if sample_has_retrieval(sample) {
+            retrieval_sample_count += 1;
+        }
+        bump_opt(&mut by_provider, sample.retrieval_provider.as_deref());
+        bump_opt(&mut by_profile, sample.retrieval_profile.as_deref());
+        bump_opt(
+            &mut by_representation,
+            sample.retrieval_representation.as_deref(),
+        );
+        bump_opt(&mut by_freshness, sample.retrieval_freshness.as_deref());
+        bump_opt(&mut by_skip_reason, sample.retrieval_skip_reason.as_deref());
+        bump_opt(
+            &mut by_fallback_reason,
+            sample.retrieval_fallback_reason.as_deref(),
+        );
+        let activated_key = match sample.retrieval_activated {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "absent",
+        };
+        *by_activated.entry(activated_key.to_string()).or_insert(0) += 1;
+        if let Some(value) = sample.retrieval_latency_ms {
+            retrieval_latencies.push(value);
+        }
+        if let Some(value) = sample.retrieval_candidate_count {
+            candidate_counts.push(value);
+        }
+        if let Some(value) = sample.retrieval_injected_tokens {
+            injected_tokens.push(value);
+        }
+        if let Some(value) = sample.turn_latency_ms {
+            turn_latencies.push(value);
+        }
+        if let Some(value) = sample.tokens_input {
+            tokens_input_sum = tokens_input_sum.saturating_add(value);
+        }
+        if let Some(value) = sample.tokens_output {
+            tokens_output_sum = tokens_output_sum.saturating_add(value);
+        }
+        if let Some(value) = sample.cost {
+            cost_sum += value;
+        }
+    }
+
+    let summary = PerfSummary {
+        path: path.display().to_string(),
+        record_type: query.record_type.clone(),
+        sample_count: matched_samples.len() as u64,
+        parse_error_count,
+        retrieval_sample_count,
+        by_provider,
+        by_profile,
+        by_representation,
+        by_freshness,
+        by_skip_reason,
+        by_fallback_reason,
+        by_activated,
+        retrieval_latency_ms: percentile_stats(retrieval_latencies),
+        retrieval_candidate_count: int_stats(candidate_counts),
+        retrieval_injected_tokens: int_stats(injected_tokens),
+        tokens_input_sum,
+        tokens_output_sum,
+        cost_sum,
+        turn_latency_ms: percentile_stats(turn_latencies),
+    };
+
+    Ok(PerfQueryResult {
+        summary,
+        samples: matched_samples,
+    })
 }
 
 fn writer() -> Option<&'static mpsc::SyncSender<String>> {
@@ -637,6 +982,7 @@ mod tests {
             representation: Some("search".to_string()),
             candidate_count: Some(18),
             budget: Some(400),
+            skip_reason: None,
             fallback_reason: Some("none".to_string()),
             freshness: Some("fresh".to_string()),
             latency_ms: Some(12.5),
@@ -651,6 +997,7 @@ mod tests {
         assert!(json.contains("\"retrieval_representation\":\"search\""));
         assert!(json.contains("\"retrieval_candidate_count\":18"));
         assert!(json.contains("\"retrieval_budget\":400"));
+        assert!(!json.contains("retrieval_skip_reason"));
         assert!(json.contains("\"retrieval_fallback_reason\":\"none\""));
         assert!(json.contains("\"retrieval_freshness\":\"fresh\""));
         assert!(json.contains("\"retrieval_latency_ms\":12.5"));
@@ -665,6 +1012,7 @@ mod tests {
             activated: false,
             provider: Some("none".to_string()),
             profile: Some("deepseek-experiment".to_string()),
+            skip_reason: Some("no_objective".to_string()),
             ..Default::default()
         };
         let mut sample = PerfSample::default();
@@ -672,6 +1020,7 @@ mod tests {
         let json = serde_json::to_string(&sample).unwrap();
         assert!(json.contains("\"retrieval_activated\":false"));
         assert!(json.contains("\"retrieval_profile\":\"deepseek-experiment\""));
+        assert!(json.contains("\"retrieval_skip_reason\":\"no_objective\""));
     }
 
     #[test]
@@ -726,5 +1075,258 @@ mod tests {
         assert!(json.contains("ses_x"));
         assert!(!json.contains("prompt"));
         assert!(!json.contains("response"));
+    }
+
+    fn temp_perf_path(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "opencode-perf-query-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("samples.jsonl")
+    }
+
+    fn turn_line(
+        created_at: i64,
+        session_id: &str,
+        activated: bool,
+        provider: &str,
+        fallback_reason: Option<&str>,
+        freshness: Option<&str>,
+        skip_reason: Option<&str>,
+        latency_ms: Option<f64>,
+        candidates: Option<u64>,
+        injected_tokens: Option<u64>,
+    ) -> String {
+        serde_json::to_string(&PerfSample {
+            schema_version: PERF_SCHEMA_VERSION,
+            record_type: "turn".to_string(),
+            created_at,
+            session_id: Some(session_id.to_string()),
+            retrieval_activated: Some(activated),
+            retrieval_provider: Some(provider.to_string()),
+            retrieval_profile: Some("qwen-ollama-experiment".to_string()),
+            retrieval_representation: if activated {
+                Some("search".to_string())
+            } else {
+                None
+            },
+            retrieval_candidate_count: candidates,
+            retrieval_budget: Some(400),
+            retrieval_skip_reason: skip_reason.map(str::to_string),
+            retrieval_fallback_reason: fallback_reason.map(str::to_string),
+            retrieval_freshness: freshness.map(str::to_string),
+            retrieval_latency_ms: latency_ms,
+            retrieval_injected_tokens: injected_tokens,
+            tokens_input: Some(if activated { 100 } else { 50 }),
+            tokens_output: Some(if activated { 20 } else { 10 }),
+            cost: Some(if activated { 0.01 } else { 0.005 }),
+            turn_latency_ms: Some(if activated { 500.0 } else { 300.0 }),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn parse_since_accepts_unix_seconds_and_rfc3339() {
+        assert_eq!(parse_since_ms("42").unwrap(), 42_000);
+        assert_eq!(parse_since_ms("1970-01-01T00:00:02Z").unwrap(), 2_000);
+        assert!(parse_since_ms("not-a-time").is_err());
+        assert!(parse_since_ms("  ").is_err());
+    }
+
+    #[test]
+    fn query_summary_filters_percentiles_and_counts_parse_errors() {
+        let path = temp_perf_path("summary");
+        let content = [
+            turn_line(
+                1000,
+                "ses_1",
+                true,
+                "scopemux",
+                Some("none"),
+                Some("fresh"),
+                None,
+                Some(10.0),
+                Some(5),
+                Some(100),
+            ),
+            turn_line(
+                2000,
+                "ses_1",
+                false,
+                "none",
+                None,
+                None,
+                Some("no_objective"),
+                None,
+                None,
+                None,
+            ),
+            turn_line(
+                3000,
+                "ses_2",
+                true,
+                "generic",
+                Some("stale_map"),
+                Some("stale"),
+                None,
+                Some(30.0),
+                Some(0),
+                None,
+            ),
+            serde_json::to_string(&PerfSample {
+                schema_version: PERF_SCHEMA_VERSION,
+                record_type: "tui".to_string(),
+                created_at: 4000,
+                session_id: Some("ses_1".to_string()),
+                ..Default::default()
+            })
+            .unwrap(),
+            "not-json".to_string(),
+            String::new(),
+        ]
+        .join("\n");
+        std::fs::write(&path, format!("{content}\n")).unwrap();
+
+        let mut query = PerfQuery {
+            record_type: "turn".to_string(),
+            ..Default::default()
+        };
+        let result = query_perf_samples(&path, &query).unwrap();
+        let summary = &result.summary;
+        assert_eq!(summary.sample_count, 3);
+        assert_eq!(summary.parse_error_count, 2);
+        assert_eq!(summary.retrieval_sample_count, 3);
+        assert_eq!(summary.by_provider.get("scopemux"), Some(&1));
+        assert_eq!(summary.by_provider.get("none"), Some(&1));
+        assert_eq!(summary.by_provider.get("generic"), Some(&1));
+        assert_eq!(summary.by_profile.get("qwen-ollama-experiment"), Some(&3));
+        assert_eq!(summary.by_representation.get("search"), Some(&2));
+        assert_eq!(summary.by_freshness.get("fresh"), Some(&1));
+        assert_eq!(summary.by_freshness.get("stale"), Some(&1));
+        assert_eq!(summary.by_skip_reason.get("no_objective"), Some(&1));
+        assert_eq!(summary.by_fallback_reason.get("none"), Some(&1));
+        assert_eq!(summary.by_fallback_reason.get("stale_map"), Some(&1));
+        assert_eq!(summary.by_activated.get("true"), Some(&2));
+        assert_eq!(summary.by_activated.get("false"), Some(&1));
+        assert_eq!(summary.by_activated.get("absent"), Some(&0));
+        assert_eq!(summary.retrieval_latency_ms.count, 2);
+        assert_eq!(summary.retrieval_latency_ms.p50, Some(10.0));
+        assert_eq!(summary.retrieval_latency_ms.p95, Some(30.0));
+        assert_eq!(summary.retrieval_latency_ms.max, Some(30.0));
+        assert_eq!(summary.retrieval_candidate_count.count, 2);
+        assert_eq!(summary.retrieval_candidate_count.sum, 5);
+        assert_eq!(summary.retrieval_candidate_count.min, Some(0));
+        assert_eq!(summary.retrieval_candidate_count.max, Some(5));
+        assert_eq!(summary.retrieval_injected_tokens.count, 1);
+        assert_eq!(summary.retrieval_injected_tokens.sum, 100);
+        assert_eq!(summary.tokens_input_sum, 250);
+        assert_eq!(summary.tokens_output_sum, 50);
+        assert!((summary.cost_sum - 0.025).abs() < 1e-9);
+        assert_eq!(summary.turn_latency_ms.count, 3);
+        assert_eq!(summary.turn_latency_ms.p50, Some(500.0));
+        assert_eq!(summary.turn_latency_ms.p95, Some(500.0));
+
+        let json = serde_json::to_string(summary).unwrap();
+        assert!(json.contains("\"by_activated\""));
+        assert!(json.contains("\"retrieval_latency_ms\""));
+        assert!(!json.contains("prompt"));
+        assert!(!json.contains("response"));
+
+        query.session_id = Some("ses_1".to_string());
+        let filtered = query_perf_samples(&path, &query).unwrap();
+        assert_eq!(filtered.summary.sample_count, 2);
+
+        query.session_id = None;
+        query.provider = Some("generic".to_string());
+        assert_eq!(
+            query_perf_samples(&path, &query)
+                .unwrap()
+                .summary
+                .sample_count,
+            1
+        );
+
+        query.provider = None;
+        query.activated = Some(false);
+        assert_eq!(
+            query_perf_samples(&path, &query)
+                .unwrap()
+                .summary
+                .sample_count,
+            1
+        );
+
+        query.activated = None;
+        query.fallback_reason = Some("stale_map".to_string());
+        assert_eq!(
+            query_perf_samples(&path, &query)
+                .unwrap()
+                .summary
+                .sample_count,
+            1
+        );
+
+        query.fallback_reason = None;
+        query.skip_reason = Some("no_objective".to_string());
+        assert_eq!(
+            query_perf_samples(&path, &query)
+                .unwrap()
+                .summary
+                .sample_count,
+            1
+        );
+
+        query.skip_reason = None;
+        query.since_ms = Some(2000);
+        assert_eq!(
+            query_perf_samples(&path, &query)
+                .unwrap()
+                .summary
+                .sample_count,
+            2
+        );
+
+        query.since_ms = None;
+        query.record_type = "tui".to_string();
+        let tui = query_perf_samples(&path, &query).unwrap();
+        assert_eq!(tui.summary.sample_count, 1);
+        assert_eq!(tui.summary.retrieval_sample_count, 0);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn query_treats_missing_file_as_empty_and_rejects_non_files() {
+        let path = temp_perf_path("missing");
+        let summary = query_perf_samples(
+            &path,
+            &PerfQuery {
+                record_type: "turn".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.summary.sample_count, 0);
+        assert_eq!(summary.summary.parse_error_count, 0);
+        assert_eq!(summary.summary.by_activated.get("absent"), Some(&0));
+        assert!(summary.samples.is_empty());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+        let dir = std::env::temp_dir();
+        let err = query_perf_samples(
+            &dir,
+            &PerfQuery {
+                record_type: "turn".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("not a file"));
     }
 }

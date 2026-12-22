@@ -42,6 +42,7 @@ Turn fresh-context review quality into a repeatable judged surface instead of an
 - Blocked until the repo has a larger body of real functionality transcripts and collected OpenCode OG sessions to analyze.
 - When resumed, derive fixtures from actual work traces and real review situations rather than fabricated examples.
 - Use all available generated transcripts to identify which reviewer behaviors are worth scoring.
+- Evaluation track convention: see `wiki/agent-evaluation-strategy.md#evaluation-tracks`. Tracks are separate pure evaluation methods; this rubric/fixture work is downstream evaluation infrastructure/promotion, not an evaluation track.
 
 ## Related Items
 

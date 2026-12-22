@@ -72,6 +72,10 @@ commit and policy version for both harnesses.
 - `FUTURE-PROOFING-001`
 - `FUTURE-PROOFING-006`
 - `DECISION-001`
-- `wiki/agent-evaluation-strategy.md`
+- `wiki/agent-evaluation-strategy.md` (`#evaluation-tracks`)
 - `wiki/harness-substrate.md`
+
+## Evaluation tracks
+
+See `wiki/agent-evaluation-strategy.md#evaluation-tracks`. Evaluation tracks are the separate pure evaluation methods (ORT sessions ad-hoc/surgical; raven-1 thorough). This efficiency scoreboard is downstream promotion/application measurement, not an evaluation track.
 - `INFRA-007` published binary (footprint evidence)

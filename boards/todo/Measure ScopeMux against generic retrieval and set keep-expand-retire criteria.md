@@ -107,4 +107,8 @@ Options retained for future review:
 - `DECISION-006` per-class decision evaluation
 - `SCOPE-007` subagent-scoped workspace intelligence
 - `wiki/workspace-intelligence.md`
-- `wiki/agent-evaluation-strategy.md`
+- `wiki/agent-evaluation-strategy.md` (`#evaluation-tracks`)
+
+## Evaluation tracks
+
+Convention: `wiki/agent-evaluation-strategy.md#evaluation-tracks` — evaluation tracks are the separate pure evaluation methods (ORT sessions ad-hoc/surgical; raven-1 thorough); promotion/application work happens after evaluation.

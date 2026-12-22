@@ -75,6 +75,29 @@ interface AuthHook {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+const stdinQueue: Uint8Array[] = [];
+let stdinQueued = 0;
+let stdinEnded = false;
+const stdinWaiters: Array<() => void> = [];
+
+function wakeStdinWaiters(): void {
+  const waiters = stdinWaiters.splice(0);
+  for (const wake of waiters) wake();
+}
+
+process.stdin.on("data", (chunk: Buffer) => {
+  // Copy the chunk: Node/Bun may reuse the underlying buffer.
+  const bytes = new Uint8Array(chunk);
+  stdinQueue.push(bytes);
+  stdinQueued += bytes.length;
+  wakeStdinWaiters();
+});
+
+process.stdin.on("end", () => {
+  stdinEnded = true;
+  wakeStdinWaiters();
+});
+
 function encodeResponse(response: JsonRpcResponse): Uint8Array {
   const body = JSON.stringify(response);
   const header = `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n`;
@@ -85,32 +108,35 @@ function encodeResponse(response: JsonRpcResponse): Uint8Array {
  * Read exactly `n` bytes from stdin.
  */
 async function readExact(n: number): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = [];
-  let remaining = n;
+  if (n === 0) return new Uint8Array(0);
 
-  const reader = process.stdin as unknown as {
-    read(size: number): Uint8Array | null;
-    once(event: string, cb: () => void): void;
-  };
+  while (stdinQueued < n && !stdinEnded) {
+    await new Promise<void>((resolve) => stdinWaiters.push(resolve));
+  }
 
-  while (remaining > 0) {
-    const chunk: Uint8Array | null = reader.read(remaining);
-    if (chunk !== null) {
-      chunks.push(chunk);
-      remaining -= chunk.length;
+  if (stdinQueued < n) {
+    // EOF before the frame completed.
+    return new Uint8Array(0);
+  }
+
+  const out = new Uint8Array(n);
+  let offset = 0;
+  while (offset < n) {
+    const chunk = stdinQueue[0];
+    const need = n - offset;
+    if (chunk.length <= need) {
+      out.set(chunk, offset);
+      offset += chunk.length;
+      stdinQueue.shift();
+      stdinQueued -= chunk.length;
     } else {
-      await new Promise<void>((resolve) => reader.once("readable", resolve));
+      out.set(chunk.subarray(0, need), offset);
+      stdinQueue[0] = chunk.subarray(need);
+      stdinQueued -= need;
+      offset += need;
     }
   }
-
-  if (chunks.length === 1) return chunks[0];
-  const result = new Uint8Array(n);
-  let offset = 0;
-  for (const c of chunks) {
-    result.set(c, offset);
-    offset += c.length;
-  }
-  return result;
+  return out;
 }
 
 /**
@@ -661,11 +687,7 @@ async function handleAuthFetchStream(
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  // Set stdin to raw binary mode
-  if (typeof process.stdin.setEncoding === "function") {
-    // Don't call setEncoding — we want raw bytes
-  }
-  process.stdin.resume();
+  // stdin is consumed via the data-listener queue above as raw bytes.
 
   while (true) {
     let msg: JsonRpcRequest | null;

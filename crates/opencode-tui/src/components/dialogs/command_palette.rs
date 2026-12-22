@@ -40,7 +40,7 @@ impl CommandPalette {
             Command {
                 action: CommandAction::ClearPrompt,
                 title: "Clear prompt".to_string(),
-                keybind: Some("ctrl+u".to_string()),
+                keybind: Some("ctrl+c".to_string()),
                 category: "Prompt".to_string(),
             },
             Command {

@@ -505,6 +505,7 @@ mod tests {
             representation: Some("search".to_string()),
             candidate_count: Some(4),
             budget: Some(400),
+            skip_reason: None,
             fallback_reason: Some("none".to_string()),
             freshness: Some("fresh".to_string()),
             latency_ms: Some(3.5),
@@ -515,6 +516,7 @@ mod tests {
         assert_eq!(sample.retrieval_provider.as_deref(), Some("scopemux"));
         assert_eq!(sample.retrieval_candidate_count, Some(4));
         assert_eq!(sample.retrieval_budget, Some(400));
+        assert_eq!(sample.retrieval_skip_reason, None);
         assert_eq!(sample.retrieval_injected_tokens, Some(120));
         perf.emitted = true;
     }
