@@ -325,6 +325,8 @@ This should be simple enough to maintain manually at first and easy to structure
 
 ## Evaluation tracks
 
+Cross-repo policy: `~/standards/docs/evaluation-conventions.md`.
+
 Evaluation tracks are **pure evaluation methods used to dig through real work and surface
 improvement findings**. They are not stages of one pipeline, and they are not promotion work.
 
@@ -345,7 +347,23 @@ without contaminating one method's raw results with another method's steps.
   - failure mining / weak labels
   - any further pure raven-1 variant
 
-### Rules
+### Evaluation goals
+
+Evaluation **goals** state what improvement the findings feed. Every evaluation run has
+exactly one goal, and goals are strictly separated:
+
+- **`product-improvement`** — ScopeMux / ORT findings (harness behavior, context/retrieval
+  quality, tool/loop failures, workflow friction, completion/efficiency). Outputs go to
+  product cards/repos.
+- **`fine-tuning`** — training data, dataset quality, model capability, or
+  training/promotion decisions. Outputs go to `agent-benchmarks` / `model-training`, not
+  product cards. Fine-tuning itself is promotion after evaluation, not a track.
+
+Current locked placement: `RESEARCH-011` (raven-1 breadth pilot) is
+`track: raven-1`, `subbranch: breadth real-session review`,
+`goal: product-improvement (ScopeMux/ORT)`.
+
+### Strict rules
 
 1. A track is an evaluation method for finding improvements. Adding a track means adding
    another pure evaluation method (like raven-1), not a promotion step.
@@ -355,9 +373,16 @@ without contaminating one method's raw results with another method's steps.
    Pure raven-1 consensus depends on raven-1 producing its own results untouched.
 4. ORT may evaluate raven-1 results **after** raven-1 generation completes, as a downstream
    consumer/validation step; that is not part of the raven-1 track.
-5. Tracks remain separate so their methods can be compared and adapted (agreement,
-   calibration, coverage, cost/latency/throughput) at the output level.
-6. Track outputs are findings, evidence, failure taxonomy, and method assessments.
+5. Every evaluation run, card, or report must declare `track`, `subbranch` (if any),
+   `goal` (`product-improvement` or `fine-tuning`), `rubric`/question pack, `project`,
+   `agent_model` (or explicit "mixed / not stratified"), and owner repo/board. Unlabeled
+   evaluation runs are invalid.
+6. One run has one goal. Never mix product-improvement findings and fine-tuning findings in
+   one result set, consensus, rubric, or score. Separate rubrics, corpora, ground truth,
+   and destinations by goal.
+7. Tracks remain separate so their methods can be compared and adapted (agreement,
+   calibration, coverage, cost/latency/throughput) only at the output level.
+8. Track outputs are findings, evidence, failure taxonomy, and method assessments.
    Project-specific evaluation cases stay owned by the consuming repo's board.
 
 ### Promotion (not tracks)

@@ -321,6 +321,11 @@ Full response recorded from the 2026-12-21 operator review of this pilot.
 
 ## 9. Evaluation track placement
 
+- **track:** raven-1
+- **subbranch:** breadth real-session review
+- **goal:** `product-improvement` (ScopeMux/ORT)
+- **owner:** `opencode-modded-rust` (`RESEARCH-011`)
+
 This pilot is locked in as the **breadth real-session review subbranch of the raven-1
 evaluation track**. The raven-1 track is thorough evaluation using **pure raven-1 result
 generation** — no ORT step is inserted in the middle of raven-1 generation.
@@ -330,7 +335,11 @@ evaluation of real ORT sessions, e.g. 3-5 sessions). Tracks may share the same s
 inputs, but they do not share a pipeline. ORT may evaluate raven-1 results downstream after
 pure raven-1 generation completes, but never during raven-1 generation.
 
-Canonical convention and rules: `wiki/agent-evaluation-strategy.md#evaluation-tracks`.
-Promotion work — fine-tuning/distillation, agent-benchmarks task packs/model arms, applying
-research findings, and ORT efficiency/product changes — happens after evaluation and is not
-an evaluation track.
+This run is strictly `goal: product-improvement` only; it does not produce fine-tuning
+labels or pooled cross-goal findings.
+
+Cross-repo policy: `~/standards/docs/evaluation-conventions.md`. Repo-side convention and
+rules: `wiki/agent-evaluation-strategy.md#evaluation-tracks`. Promotion work —
+fine-tuning/distillation, agent-benchmarks task packs/model arms, applying research
+findings, and ORT efficiency/product changes — happens after evaluation and is not an
+evaluation track.

@@ -24,11 +24,14 @@ requested yet. A null result ("not useful or not worth integrating") is valid.
 
 - **Locked track:** raven-1 evaluation track.
 - **Subbranch:** breadth real-session review (this pilot).
+- **Goal:** `product-improvement` (ScopeMux/ORT) — strictly this goal only; no fine-tuning
+  labels or pooled cross-goal findings from this pilot.
 - **Not** part of the separate **ORT sessions** evaluation track (ad hoc / surgical,
   e.g. 3-5 sessions).
 - Pure raven-1 result generation: no ORT step is inserted in the middle of raven-1
   generation. ORT may evaluate raven-1 results downstream.
-- Canonical convention: `wiki/agent-evaluation-strategy.md#evaluation-tracks`.
+- Cross-repo policy: `~/standards/docs/evaluation-conventions.md`.
+- Repo-side convention: `wiki/agent-evaluation-strategy.md#evaluation-tracks`.
 
 ## Source / summary card
 
