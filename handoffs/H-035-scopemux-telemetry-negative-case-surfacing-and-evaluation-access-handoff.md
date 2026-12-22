@@ -1,7 +1,7 @@
 ---
 id: "H-035"
 title: "SCOPE-024..026 ScopeMux telemetry negative-case surfacing and evaluation access - Handoff"
-status: "in_progress"
+status: "complete"
 created: "2026-12-22"
 updated: "2026-12-22"
 owner: ""
@@ -234,3 +234,14 @@ created for this handoff work:
    on the cards. Leave `SCOPE-023`, `SCOPE-020`, `SCOPE-008`, and
    `FUTURE-PROOFING-017` in their current lanes, and flag the `STD-246`
    extension to the standards-owning workflow.
+
+## Completion — 2026-12-22
+
+- PR #311 merged `SCOPE-024` + `SCOPE-025` into `development` (`79f526d`);
+  required CI checks passed.
+- PR #312 merged `SCOPE-026` into `development` (`863e8ce`); required CI checks
+  passed.
+- All three cards moved to `qa` on `development`; post-merge QA remains there.
+- Temporary worktrees and handoff branches cleaned up after merge.
+- Standards-owned `STD-246` remains the external archive ingest/query follow-up;
+  `SCOPE-020` (owner live-usage gate) and `SCOPE-008` remain untouched.

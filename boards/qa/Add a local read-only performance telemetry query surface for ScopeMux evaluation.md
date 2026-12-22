@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "SCOPE"
 spec: "wiki/agent-evaluation-strategy.md"
-status: "doing"
+status: "qa"
 created: "2026-12-22"
 updated: "2026-12-22"
 ---
@@ -134,25 +134,25 @@ deterministic; when there are no present values the object has `count: 0` and
 
 ## Acceptance criteria
 
-- [ ] A read-only reader/summary helper exists in `opencode-util` and reads
+- [x] A read-only reader/summary helper exists in `opencode-util` and reads
       `PerfSample` JSONL from `--path`, `OPENCODE_PERF_TELEMETRY_PATH`, or
       `store_path()`, never creating or modifying files.
-- [ ] `opencode-modded-rust debug perf` supports the filters and
+- [x] `opencode-modded-rust debug perf` supports the filters and
       `--format summary|json|jsonl` above; invalid values exit non-zero with a
       clear error.
-- [ ] The JSON summary includes every field in the output contract, with
+- [x] The JSON summary includes every field in the output contract, with
       deterministic nearest-rank p50/p95 and empty-input handling.
-- [ ] Missing input file yields a zero-sample summary and exit 0; malformed,
+- [x] Missing input file yields a zero-sample summary and exit 0; malformed,
       truncated, and blank lines are skipped and counted in
       `parse_error_count` without panic.
-- [ ] `--format jsonl` emits only matching parsed `PerfSample` lines; no
+- [x] `--format jsonl` emits only matching parsed `PerfSample` lines; no
       prompt/response text, transcript data, or candidate paths are introduced
       by the command.
-- [ ] `--session` filtering enables correlating telemetry with the transcript
+- [x] `--session` filtering enables correlating telemetry with the transcript
       metadata from `SCOPE-025`.
-- [ ] Unit tests cover filters, percentiles, malformed/missing/unreadable input,
+- [x] Unit tests cover filters, percentiles, malformed/missing/unreadable input,
       formats, and the no-write/no-text behavior; existing tests stay green.
-- [ ] `docs/opencode-cli.md` and `wiki/agent-evaluation-strategy.md` are
+- [x] `docs/opencode-cli.md` and `wiki/agent-evaluation-strategy.md` are
       updated.
 
 ## Verification
@@ -184,3 +184,15 @@ deterministic; when there are no present values the object has `count: 0` and
 - `FUTURE-PROOFING-018` — continuous performance telemetry
 - `STD-246` — standards archive ingest/query follow-up (external)
 - `docs/opencode-cli.md`, `wiki/agent-evaluation-strategy.md`
+
+## Work note — 2026-12-22 (implementation merged)
+
+- Implemented in PR #312 (`4f97819`) on
+  `feature/SCOPE-026-local-perf-telemetry-query`, merged into `development`
+  (`863e8ce`); all required CI checks passed.
+- Verification: `cargo test -p opencode-util --lib perf` (9 passed),
+  `cargo fmt --all --check`, `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo clippy -p
+  opencode-util -p opencode-cli --all-targets`, `SCOPEMUX_SKIP_NATIVE_BUILD=1
+  cargo build -p opencode-cli`; CLI smoke-tested summary/json/jsonl, filters,
+  missing file, parse errors, and RFC3339 `--since` on a synthetic fixture.
+- Post-merge QA on `development` remains in this lane.

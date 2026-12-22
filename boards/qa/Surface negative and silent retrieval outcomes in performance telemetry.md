@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "SCOPE"
 spec: "wiki/workspace-intelligence.md"
-status: "doing"
+status: "qa"
 created: "2026-12-22"
 updated: "2026-12-22"
 ---
@@ -120,28 +120,28 @@ the no-text contract is unchanged.
 
 ## Acceptance criteria
 
-- [ ] `PerfSample` has optional `retrieval_skip_reason`; `PERF_SCHEMA_VERSION`
+- [x] `PerfSample` has optional `retrieval_skip_reason`; `PERF_SCHEMA_VERSION`
       remains `1`; turns with no matching profile still emit no `retrieval_*`
       fields.
-- [ ] An active profile with skipped retrieval emits
+- [x] An active profile with skipped retrieval emits
       `retrieval_activated = false`, `retrieval_provider = "none"`, and
       `retrieval_skip_reason` (`no_objective` or `no_seeds`), while keeping the
       existing profile and budget fields.
-- [ ] A turn where retrieval was attempted and returned `None` emits
+- [x] A turn where retrieval was attempted and returned `None` emits
       `retrieval_provider = "none"`,
       `retrieval_fallback_reason = "provider_unavailable"`, and
       `retrieval_injected_tokens = 0`.
-- [ ] A stale/unknown map fallback emits `retrieval_provider = "generic"`,
+- [x] A stale/unknown map fallback emits `retrieval_provider = "generic"`,
       `retrieval_fallback_reason = "stale_map"`, and
       `retrieval_freshness = "stale" | "unknown"`.
-- [ ] A zero-candidate response with no other reason emits
+- [x] A zero-candidate response with no other reason emits
       `retrieval_fallback_reason = "no_matches"`.
-- [ ] Unit tests cover every skip/fallback label and assert serialized samples
+- [x] Unit tests cover every skip/fallback label and assert serialized samples
       contain no prompt text, response text, candidate paths, snippets, code, or
       provider error text.
-- [ ] The `OPENCODE_PERF_TELEMETRY=0` kill switch and bounded non-blocking
+- [x] The `OPENCODE_PERF_TELEMETRY=0` kill switch and bounded non-blocking
       writer are unchanged; existing `SCOPE-023` telemetry tests stay green.
-- [ ] `wiki/agent-evaluation-strategy.md` and `wiki/workspace-intelligence.md`
+- [x] `wiki/agent-evaluation-strategy.md` and `wiki/workspace-intelligence.md`
       are updated.
 
 ## Verification
@@ -173,3 +173,16 @@ the no-text contract is unchanged.
 - `FUTURE-PROOFING-018` — continuous fleet-wide performance telemetry
 - `STD-246` — standards archive ingest/query follow-up (external)
 - `wiki/agent-evaluation-strategy.md`, `wiki/workspace-intelligence.md`
+
+## Work note — 2026-12-22 (implementation merged)
+
+- Implemented in PR #311 (`fb59910`) on
+  `feature/SCOPE-024-025-retrieval-negative-case-telemetry-and-metadata`,
+  merged into `development` (`79f526d`); all required CI checks passed.
+- Verification: `cargo test -p opencode-util --lib perf` (6 passed),
+  `cargo test -p opencode-session --lib retrieval` (27 passed),
+  `cargo test -p opencode-session --lib perf` (7 passed), focused prompt
+  retrieval tests passed, `cargo fmt --all --check` and
+  `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo clippy --workspace --all-targets` passed.
+- Post-merge QA on `development` remains in this lane; `STD-246` (standards)
+  remains the external archive-ingest follow-up.

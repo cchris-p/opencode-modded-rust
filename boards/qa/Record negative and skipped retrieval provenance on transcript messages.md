@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "SCOPE"
 spec: "wiki/workspace-intelligence.md"
-status: "doing"
+status: "qa"
 created: "2026-12-22"
 updated: "2026-12-22"
 ---
@@ -104,27 +104,27 @@ Rules:
 
 ## Acceptance criteria
 
-- [ ] A turn with a matched profile always writes `retrieval_activated`,
+- [x] A turn with a matched profile always writes `retrieval_activated`,
       `retrieval_provider`, and `retrieval_profile` on the user message,
       including skipped and failed retrieval.
-- [ ] A skipped retrieval writes `retrieval_activated = false`,
+- [x] A skipped retrieval writes `retrieval_activated = false`,
       `retrieval_provider = "none"`, and `retrieval_skip_reason`, with no
       fabricated representation/candidates/freshness keys.
-- [ ] A failed retrieval writes `retrieval_provider = "none"` and
+- [x] A failed retrieval writes `retrieval_provider = "none"` and
       `retrieval_fallback_reason = "provider_unavailable"`, with no candidate
       paths.
-- [ ] A stale/unknown map fallback writes
+- [x] A stale/unknown map fallback writes
       `retrieval_fallback_reason = "stale_map"` and `retrieval_freshness` =
       `stale` or `unknown`.
-- [ ] Successful, lagging, and no-match responses write the expected existing
+- [x] Successful, lagging, and no-match responses write the expected existing
       keys plus the new labels; existing key names and value serialization are
       preserved.
-- [ ] A turn with no matching profile writes no `retrieval_*` keys (the
+- [x] A turn with no matching profile writes no `retrieval_*` keys (the
       existing test stays green); unrelated message metadata keys are
       preserved.
-- [ ] No prompt/response text, snippets, or code are added; tests serialize
+- [x] No prompt/response text, snippets, or code are added; tests serialize
       the metadata and assert the label/key set.
-- [ ] `wiki/workspace-intelligence.md` is updated.
+- [x] `wiki/workspace-intelligence.md` is updated.
 
 ## Verification
 
@@ -153,3 +153,14 @@ Rules:
 - `SCOPE-008` — full retrieval provenance / outcome data contract
 - `STD-246` — standards archive ingest/query follow-up (external)
 - `wiki/workspace-intelligence.md`
+
+## Work note — 2026-12-22 (implementation merged)
+
+- Implemented with `SCOPE-024` in PR #311 (`fb59910`), merged into
+  `development` (`79f526d`); all required CI checks passed.
+- Verification: focused prompt/retrieval tests passed (including new
+  skip/failure/stale-map/no-match metadata assertions), `cargo fmt --all
+  --check` and `SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo clippy --workspace
+  --all-targets` passed.
+- Post-merge QA on `development` remains in this lane; `STD-246` (standards)
+  must expose the new message metadata.
