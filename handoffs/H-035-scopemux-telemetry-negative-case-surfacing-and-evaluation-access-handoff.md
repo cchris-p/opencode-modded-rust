@@ -1,7 +1,7 @@
 ---
 id: "H-035"
 title: "SCOPE-024..026 ScopeMux telemetry negative-case surfacing and evaluation access - Handoff"
-status: "open"
+status: "in_progress"
 created: "2026-12-22"
 updated: "2026-12-22"
 owner: ""
