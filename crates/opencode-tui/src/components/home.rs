@@ -42,7 +42,7 @@ const HOME_TIPS: &[&str] = &[
     "Use {highlight}/stash{/highlight} to save current draft",
     "Use {highlight}/export{/highlight} to export chat transcript",
     "Use {highlight}Esc{/highlight} twice to interrupt running tasks",
-    "Use {highlight}Alt+Up{/highlight} and {highlight}Alt+Down{/highlight} for prompt history",
+    "Use {highlight}Up{/highlight}/{highlight}Down{/highlight} or {highlight}Alt+Up{/highlight}/{highlight}Alt+Down{/highlight} for prompt history",
     "Use {highlight}Ctrl+V{/highlight} to paste into the prompt",
     "Use {highlight}Ctrl+Shift+C{/highlight} to copy selected text",
     "Use {highlight}@path{/highlight} to reference files in prompt",
