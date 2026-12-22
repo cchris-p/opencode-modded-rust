@@ -16,6 +16,7 @@ The wiki contains architecture direction, version planning, and product-boundary
 - `reference-strategy.md` explains how the TypeScript repo is used as a reference line.
 - `agent-evaluation-strategy.md` defines how the Rust runtime is judged across V1 through V3, including decision quality and harness efficiency.
 - `harness-substrate.md` defines the absorption-resistant substrate: the flywheel, stable core versus volatile policy, the decision boundary, capability profiles, shim retirement, and the eight future-proofing tests.
+- `capability-stewardship.md` registers harness-level capabilities and candidate external tools for evaluation, optional adoption, and retirement.
 - `decision-layer.md` defines the System-1 decision layer (Jev/Laya), the decision inventory, authority tiers, waves, evaluation, and rollout.
 - `decision-log-egress.md` defines the decision-log schema, sensitivity tiers, egress rules, retention, deletion, and fine-tune export policy.
 - `post-jev-roadmap.md` defines the phases after the first Jev implementation, including Laya fine-tuning, engine swap, absorption review, and the next frontier.
