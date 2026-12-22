@@ -58,6 +58,31 @@ Track skills: `.opencode/skills/raven-1-evaluation/` and global
 - Mixing or pooling product-improvement and fine-tuning findings.
 - Inserting ORT or another track inside raven-1 result generation.
 
+## Next Agent Instructions
+
+**Current state:** Evaluation conventions, global/ORT/fine-tuning skills, the
+`RESEARCH-011` pilot, and the raven-1 scaffolding/pilot cards are committed and
+pushed; no child implementation has started. ORT sessions stays ad hoc-only and
+gets no scaffolding or test cards.
+
+**Start here:** read `~/standards/docs/evaluation-conventions.md`,
+`wiki/agent-evaluation-strategy.md#evaluation-tracks`,
+`.opencode/skills/raven-1-evaluation/SKILL.md`, then pick up `EVAL-002` through
+`EVAL-006`; run pilots `EVAL-007` through `EVAL-010` after foundations.
+
+**Verify:** `bd --check-duplicates`; cards stay in `todo` until implemented/QA'd.
+
+**Known issues:** the session archive strips tool payloads (`text: null`) and
+model metadata; the raven-1 free window ends 2027-01-01 00:00 UTC; full-tool
+payload egress requires standards `INFRA-155` approval first.
+
+**Gates:** product-improvement goal only for ORT `EVAL-*`; fine-tuning goal is
+separate in `agent-benchmarks` `FINETUNE-003`; never insert ORT inside raven-1
+result generation or pool goals.
+
+**Do not:** scaffold/run ORT sessions track here; commit raw transcripts,
+secrets, or content-bearing results; promote cards to `done` without evidence/QA.
+
 ## Related
 
 - `RESEARCH-011` — existing raven-1 breadth pilot and report
