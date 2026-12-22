@@ -131,3 +131,22 @@ recover old local history.
 ## Disposition
 
 _Open — unverdicted._
+
+## Implementation notes (2026-12-22)
+
+- Standards side landed the canonical post-sync reset: `standards-session-archive
+  reset` (`session-archive/standards_session_archive/reset.py`, CLI `reset`,
+  tests `tests/test_reset.py`) verifies every removable session against all
+  `--target`s, refuses while any process holds the store/`-wal`/`-shm` open,
+  copies the store + WAL, deletes only non-kept sessions in the temp copy,
+  `VACUUM` + `PRAGMA integrity_check`, atomically swaps in a fresh DB, removes
+  stale sidecars. `--keep-session` retains sessions still in use / not yet
+  migrated (never dropped).
+- Locked into conventions as a required step: `invariants/centralized-session-archive.md`
+  ("Post-sync whole-file store reset"), `session-archive/docs/session-archive.md`,
+  and `opencode/skills/oizg-session-archive-sync/SKILL.md` step 6.
+- OIZG local reset is pending: the store is currently the recovered copy with
+  only `ses_d64f15a3c81f4f58ba9a910d2d3c7f63` to keep; the two live ORT
+  `serve` processes (ports 3187/3188) must close before `reset` can run.
+- ORT product work still required: fail fast with the server's real error and
+  clean-slate startup on missing/malformed local stores.
