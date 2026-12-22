@@ -7,7 +7,7 @@ area: "SCOPE"
 spec: "wiki/workspace-intelligence.md"
 status: "todo"
 created: "2026-12-06"
-updated: "2026-12-16"
+updated: "2026-12-18"
 attention: "Owner-only gate: live ScopeMux usage + explicit owner QA sign-off; also blocks all DECISION-* implementation until passed"
 ---
 
@@ -41,6 +41,14 @@ implemented and unit-tested" into "it actually helps in the daily driver".
 
 - Owner runs ORT as the real daily driver for a meaningful window with the
   ScopeMux / workspace-intelligence capability profile active.
+- QA covers text-only workspace prompts (no `@file` seed) as well as
+  file-seeded prompts: a matching ScopeMux profile must drive retrieval from the
+  prompt/task objective without requiring attachments (`BUG-120`).
+- Before driving with ScopeMux, the owner tests two required precondition
+  items: `SCOPE-021` (init-time workspace scan, collection reuse, refresh
+  cadence) and `SCOPE-022` (candidate core-idea keyword pull). Both are
+  required gates for this card; the `(2)` quality test blocks the path forward
+  and is not optional.
 - Deterministic checks green: `scripts/qa/ort-qa.sh all` plus any ScopeMux
   self-QA (`scopemux-self-qa` skill).
 - Quality/latency/cost acceptable vs the generic provider; no wedges, no
@@ -52,6 +60,10 @@ implemented and unit-tested" into "it actually helps in the daily driver".
 - [ ] `scripts/qa/ort-qa.sh all` green on the shipped artifact.
 - [ ] No regression: sessions do not wedge/hang; retrieval quality acceptable;
       latency/cost acceptable.
+- [ ] `SCOPE-021` pre-drive test passes (init-time scan, collection reuse,
+      refresh cadence).
+- [ ] `SCOPE-022` pre-drive quality test passes (core-idea keyword pull
+      acceptable vs grep/generic on text-only prompts).
 - [ ] Owner explicit sign-off recorded on this card.
 
 ## On pass (cascade)
@@ -66,6 +78,8 @@ Move each open ScopeMux-scoped card to `done` (record the pass + date on each):
 - `FUTURE-PROOFING-015` - Replace hardcoded Qwen-only ScopeMux activation with capability-profile policy
 - `FUTURE-PROOFING-016` - Package the native workspace-intelligence provider as an artifact
 - `FUTURE-PROOFING-017` - Measure ScopeMux against generic retrieval; keep-expand-retire criteria
+- `SCOPE-021` - Init-time workspace scan and refresh cadence (required pre-drive gate)
+- `SCOPE-022` - Candidate core-idea keyword pull (required pre-drive gate)
 
 Out of scope for the cascade (do not auto-close): `DECISION-*`,
 `FUTURE-PROOFING-001`/`013` program epics, and any card that merely mentions
@@ -74,7 +88,8 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
 ## Dependencies
 
 - Blocks: all `DECISION-*` implementation; `DECISION-019` (DECISION-CONFIRMATION).
-- Blocked by: nothing (this is the root gate).
+- Blocked by: `SCOPE-021`, `SCOPE-022` (owner pre-drive tests; required gates).
+  This remains the root gate for `DECISION-*`.
 
 ## Verification
 
@@ -85,6 +100,9 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
 ## Related
 
 - `SCOPE-005`, `SCOPE-019`, `SCOPE-018` (done ScopeMux foundations)
+- `SCOPE-021` - Init-time workspace scan and refresh cadence (created 2026-12-18; required gate)
+- `SCOPE-022` - Candidate core-idea keyword pull (created 2026-12-18; required gate)
+- `H-033` - ScopeMux pre-drive scan + keyword pull implementation handoff
 - `FUTURE-PROOFING-013` (Workspace Intelligence Protocol program)
 - `DECISION-019` (DECISION-CONFIRMATION)
 - `wiki/workspace-intelligence.md`, `invariants/workspace-intelligence.md`
@@ -130,26 +148,107 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
   owner-gated; live-usefulness pass needs either text-only retrieval or an
   explicit owner decision that ScopeMux is file-seeded only.
 
-## Work note — 2026-12-17 (BUG-120 text-only retrieval implementation)
+## Work note — 2026-12-17 (agent self-QA prep; owner gate still open)
 
-- `BUG-120` implements the preferred policy: when a matching capability profile
-  selects `scopemux`, text-only prompts without `seed_files` run ScopeMux
-  retrieval with a query/objective derived from the prompt text or task state.
-  Budget, language bound, freshness/fallback behavior, and the
-  `retrieval provider selected` log line are preserved; provider-unavailable or
-  unsupported workspaces record explicit fallback metadata.
-- Search refinement deduplicates repeated core hits, drops empty-path
-  relationship placeholders, ranks and caps results to one candidate per file,
-  and injects bounded source snippets for non-attached candidates (attached
-  files are not re-injected).
-- Updated owner-QA expectation for this gate: a no-`@file` workspace question
-  with `qwen-sail-experiment` active must record `retrieval_provider=scopemux`
-  with relevant candidates and usable injected context, or an explicit fallback
-  reason. BUG-120 self-QA on the worktree binary verified this live in
-  `/home/matrillo/apps/c-cpp-projects` with `sail/Qwen/Qwen3.6-35B-A3B`:
-  text-only session `ses_5ff25d758f674d158d68f4e2e9196389` recorded
-  `provider=scopemux` with 10 candidates including `include/account.h` and
-  `src/main.c`, and the no-tools answer stated `DATA_FILE`, `Account` fields,
-  and menu options `1/2/3/0 Exit`. Attached-file regression also passed on
-  `sail/Qwen/Qwen3.6-35B-A3B`. This card remains `todo` and owner-gated; do not
-  close or cascade until the owner records explicit sign-off.
+- Full evidence: `work-logs/2026-12-17-scope-020-self-qa.md`.
+- **`ort-qa.sh all` on shipped artifact:** PASS (16 PASS lines) against stable
+  `v0.1.21` (`~/.local/share/ort/bin/current/opencode-modded-rust`, sha256
+  `9b17eecd...`); all interrupt, queue, pause, TUI-settings, thinking, and mouse
+  checks passed.
+- **ScopeMux self-QA:** PASS on the working-tree build
+  (`target/debug/opencode-modded-rust`, v0.1.21 + Sail flex/background support
+  since merged as `8a57579` / PR #290 / `BUG-119`, sha256 `a43d4770...`):
+  - positive: `provider=scopemux profile="qwen-sail-experiment" candidates=20
+    budget=400 fallback_reason="none"` with `sail/Qwen/Qwen3.6-35B-A3B` on
+    `@sample.rs` (session `ses_79014337ab314a2da9b1cae7ec5558cb`, PASS);
+  - generic: non-matching `opencode-go/deepseek-v4.1-flash` observed
+    `provider=generic profile="none" candidates=0 fallback_reason="no_matches"`
+    (PASS).
+  - QA harness fixes made to run the check (unset leaked `OPENCODE_CONFIG_DIR`/
+    `OPENCODE_CONFIG_FILE`/`OPENCODE_CONFIG` in `scripts/scopemux-qa-server.sh`;
+    read `/config` and require `candidates > 0` only for scopemux in
+    `scripts/scopemux-qa-check.sh`) resolved in PR #293 (`5089f75`).
+  - `ort-sail` launcher/docs/profile committed in standards `development` as
+    `6d82b53` (STD-234 addendum).
+  - Both QA servers stopped; no orphans; local daily-driver sessions untouched.
+- **Still owner-only:** live daily-driver usage window with the ScopeMux profile
+  active, recorded window/sessions/help, no wedges/orphans, acceptable
+  quality/latency/cost, and explicit owner sign-off. Do not move this card to
+  `done` until that is recorded.
+
+## Work note — 2026-12-18 (pre-drive test gate mapping)
+
+- Owner added two pre-drive test items to the ScopeMux path: (1) init-time
+  scan/refresh cadence and (2) candidate core-idea keyword pull.
+- Created `SCOPE-021` (init-time workspace scan and refresh cadence) and
+  `SCOPE-022` (candidate core-idea keyword pull, recording the full design
+  response) in `todo` and mapped both to this gate as required prerequisites.
+- The `(2)` quality test blocks the path forward and is intentionally part of
+  the main gate, not a separate optional test.
+- `SCOPE-022` scopes v1 to deterministic lexical keyword postings inside the
+  existing map search index (no embeddings/LLM layer; grep remains fallback).
+- This card remains owner-gated and `todo`; `SCOPE-021` and `SCOPE-022` must
+  pass before a ScopeMux pass is recorded.
+
+## Work note — 2026-12-18 (pre-drive implementation merged to development)
+
+- `PR #300` (`ea3fd9f`, merge of `9379d79`) implements `SCOPE-021` and
+  `SCOPE-022` and is merged to `development`; core changes merged as
+  `cchris-p/scopemux-core#41` (`015e792`, pinned here).
+- Both cards moved to `qa` with evidence; CI (fmt/check/clippy/test/native
+  Linux/macOS build) passed, 57 native scopemux tests passed, core C example
+  tests passed in Docker.
+- `SCOPE-021` delivers init prewarm, `workspaceIntelligence.map` config,
+  explicit relevant-repo maps, persisted derived snapshot cache, periodic
+  reconcile tick and lifecycle cleanup.
+- `SCOPE-022` delivers core keyword postings/IDF ranking, required top-8
+  per-block core-idea keywords, matched-term provenance and single-query
+  provider search.
+- **Remaining:** production deploy `development -> main` for mb1, then owner
+  pre-drive tests for both cards and owner live-usage/sign-off on this card.
+  This card remains `todo`/owner-gated and must not move to `done` yet.
+
+## Work note — 2026-12-19 (v0.1.23 released + fleet deployed; owner QA ready)
+
+- Release PR #302 (`development -> main`) merged at `204c3ff`; immutable
+  `v0.1.23` published (manifest commit `204c3ff`, version `0.1.23`,
+  `scopemux_pin=015e7929c403592ca75176fc9888b2f83af8d51b`, queries key
+  `73aa2ff86776cc85`).
+- Release workflow run `50474286545`: Linux + macOS builds and publish
+  succeeded; all release assets/checksums/sidecars present.
+- Deploy poller report `standards-deploy-ort-20261219T102003Z.tsv`: all active
+  reachable machines verified at `204c3ff`, including `matrillobase1` (mb1) and
+  canary `jasper`; `matrillosub2` and `panda-express` remain active but
+  unreachable/skipped.
+- Owner pre-drive QA for `SCOPE-021`/`SCOPE-022` is now unblocked on mb1
+  (`v0.1.23`). Record results here; this card remains open/owner-gated until
+  live daily-driver usage and explicit sign-off.
+
+## Work note — 2026-12-20 (v0.1.24 released + fleet deployed)
+
+- Release PR #304 (`development -> main`) merged at `efa5855`; immutable
+  `v0.1.24` published with all assets/checksums/manifest
+  (`scopemux_pin=015e7929c403592ca75176fc9888b2f83af8d51b`,
+  `queries_key=73aa2ff86776cc85`). Includes `BUG-124` top-level permission
+  config fix (`147bc05`) and its live QA regression check (PR #303).
+- Release workflow run `50591384333` succeeded (Linux + macOS publish).
+- Fleet deploy report `standards-deploy-ort-20261220T064007Z.tsv`: `jasper`,
+  `webapps`, `matrillobase1`, `matrillosub1`, `j8rsxy` verified at `efa5855`;
+  inactive/unreachable machines reported/skipped as before. Owner pre-drive QA
+  for `SCOPE-021`/`SCOPE-022` remains open on this card.
+
+## Work note — 2026-12-20 (v0.1.25 released + fleet deployed)
+
+- Release PR #306 (`development -> main`) merged at `fa20a87`; immutable
+  `v0.1.25` published at
+  https://github.com/cchris-p/opencode-modded-rust/releases/tag/v0.1.25
+  with all assets/checksums/manifest (`scopemux_pin=015e7929c403592ca75176fc9888b2f83af8d51b`,
+  `queries_key=73aa2ff86776cc85`). Includes `SCOPE-023` retrieval telemetry
+  dimensions (`PR #305`) and workspace-intelligence Qwen4 docs (`251605e`).
+- Release workflow run `50680240676` succeeded (Linux + macOS publish).
+- Fleet deploy report `standards-deploy-ort-20261220T212503Z.tsv`: `jasper`,
+  `webapps`, `matrillobase1`, `matrillosub1`, `j8rsxy` verified at `fa20a87`;
+  inactive/unreachable machines reported/skipped as before. `matrillobase1`
+  confirmed at `opencode-modded-rust 0.1.25`.
+- Owner pre-drive QA for `SCOPE-021`/`SCOPE-022` and owner live-usage QA for
+  `SCOPE-020` remain open on this card.

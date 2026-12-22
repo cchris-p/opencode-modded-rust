@@ -135,6 +135,35 @@ first use, so the printed path works without a checkout, build tree, or native a
 cache. An explicit `SCMU_QUERIES_DIR` that points at a directory takes precedence; the
 command exits non-zero when no usable query set is available.
 
+### `opencode-modded-rust debug perf`
+
+Read-only query and summary over the local performance-telemetry JSONL store written by
+`FUTURE-PROOFING-018` (`store_path()`, overridden by `OPENCODE_PERF_TELEMETRY_PATH` or
+`--path`). It never writes to the store, reads transcripts/SQLite, or contacts the
+archive.
+
+Options:
+- `--path <FILE>` selects the JSONL file; otherwise the env/default local path is used.
+- `--record-type <turn|tui|runtime>` defaults to `turn`.
+- `--session <ID>`, `--provider <scopemux|generic|none>`, `--activated <true|false>`,
+  `--fallback-reason <LABEL>`, `--skip-reason <LABEL>`, `--freshness <LABEL>`,
+  `--profile <NAME>`, and `--representation <LABEL>` filter matching samples.
+- `--since <RFC3339|UNIX_SECONDS>` keeps samples with `created_at` at or after the value.
+- `--format <summary|json|jsonl>` defaults to a compact human summary; `json` emits the
+  stable summary object (`sample_count`, `parse_error_count`, `by_*` count maps,
+  `retrieval_latency_ms`/`turn_latency_ms` nearest-rank p50/p95/max, candidate and token
+  stats), and `jsonl` prints matching parsed samples one per line.
+
+A missing file yields a zero-sample summary with exit 0; malformed/truncated/blank lines
+are skipped and counted in `parse_error_count`; unreadable/non-file paths exit non-zero.
+Examples:
+
+```bash
+opencode-modded-rust debug perf --session ses_123 --format json
+opencode-modded-rust debug perf --provider scopemux --freshness stale --format jsonl
+opencode-modded-rust debug perf --activated false --skip-reason no_objective
+```
+
 ## Source entrypoint
 
 - `crates/opencode-cli/src/main.rs`

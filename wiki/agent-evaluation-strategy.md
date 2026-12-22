@@ -248,6 +248,45 @@ response text is ever present.
 - GPU host (best-effort, local endpoints only, sampled off-thread after the
   turn): `gpu_vram_used_mb`, `gpu_vram_total_mb`, `gpu_util_pct`,
   `cold_prefill`.
+- Retrieval dimensions (`SCOPE-023`/`SCOPE-024`, additive on `turn` records;
+  absent when no workspace-intelligence profile matched): `retrieval_activated`,
+  `retrieval_provider` (`scopemux` | `generic` | `none`),
+  `retrieval_profile`, `retrieval_representation`,
+  `retrieval_candidate_count`, `retrieval_budget`, `retrieval_skip_reason`,
+  `retrieval_fallback_reason`, `retrieval_freshness`,
+  `retrieval_latency_ms`, `retrieval_injected_tokens`. Counts, labels, and
+  timings only; no candidate paths, snippets, code, provider error text, or
+  prompt/response text. A matching profile whose retrieval is skipped emits
+  `retrieval_activated=false`, `retrieval_provider=none`, and
+  `retrieval_skip_reason` (`no_objective` | `no_seeds`). Attempted retrieval
+  that returns no response emits `retrieval_provider=none` with
+  `retrieval_fallback_reason=provider_unavailable`; a zero-candidate result
+  with no more specific reason emits `retrieval_fallback_reason=no_matches`;
+  a stale/unknown map fallback emits `retrieval_provider=generic`,
+  `retrieval_fallback_reason=stale_map`, and preserves the measured freshness
+  (`stale` | `unknown`). Transcript message metadata mirrors the same labels,
+  including skipped and failed cases, on the user message for matched-profile
+  turns (`SCOPE-025`).
+
+**Local read surface (`SCOPE-026`).** `opencode-modded-rust debug perf` reads
+the local JSONL store read-only and prints a summary or matching samples, so
+ScopeMux evaluation and owner QA do not have to wait for the standards archive
+(`STD-246`) or hand-parse JSONL. It supports `--session` correlation with the
+transcript metadata above, retrieval filters (`--provider`, `--activated`,
+`--skip-reason`, `--fallback-reason`, `--freshness`, `--profile`,
+`--representation`), `--record-type`, `--since`, and
+`--format summary|json|jsonl`. The summary reports counts by those dimensions,
+nearest-rank p50/p95/max latency, candidate/injected-token stats, and parse
+errors. Examples:
+
+```bash
+opencode-modded-rust debug perf --session <ses_id> --format json
+opencode-modded-rust debug perf --provider scopemux --freshness stale --format jsonl
+opencode-modded-rust debug perf --activated false --skip-reason no_objective
+```
+
+The command is read-only: it never writes samples, reads transcripts/SQLite, or
+writes into the archive.
 
 All FEAT-102 fields are optional/additive; `PERF_SCHEMA_VERSION` stays `1`.
 The standards archive ingest/schema/rollup/query update for the new `runtime`
@@ -312,6 +351,86 @@ This should be simple enough to maintain manually at first and easy to structure
 - broader workflow coverage remains reliable under the same evaluation language
 - new adopted capabilities are added to the corpus only when they improve real use
 - evaluation evidence drives feature uptake and prioritization
+
+## Evaluation tracks
+
+Cross-repo policy: `~/standards/docs/evaluation-conventions.md`.
+
+Skills: `.opencode/skills/ort-session-evaluation/` (ORT sessions track),
+`.opencode/skills/raven-1-evaluation/` (raven-1 track), and global gate
+`evaluation-conventions` (standards `opencode/skills/`).
+
+Evaluation tracks are **pure evaluation methods used to dig through real work and surface
+improvement findings**. They are not stages of one pipeline, and they are not promotion work.
+
+The tracks are kept separate so the project can adapt and compare the methods themselves
+without contaminating one method's raw results with another method's steps.
+
+### Current tracks
+
+- **ORT sessions track** — ad hoc / surgical evaluation of real ORT sessions (for example
+  3-5 sessions per pass), carried out with ORT, human review, and deterministic checks.
+  Findings are qualitative and deep.
+- **raven-1 track** — thorough automated trajectory evaluation using pure raven-1 result
+  generation. Its subbranches live under raven-1 only:
+  - breadth real-session review (pilot:
+    `docs/research/RESEARCH-011-raven-1-trajectory-evaluation.md`)
+  - full-trajectory validation (tool payloads)
+  - rubric + calibration
+  - failure mining / weak labels
+  - any further pure raven-1 variant
+
+### Evaluation goals
+
+Evaluation **goals** state what improvement the findings feed. Every evaluation run has
+exactly one goal, and goals are strictly separated:
+
+- **`product-improvement`** — ScopeMux / ORT findings (harness behavior, context/retrieval
+  quality, tool/loop failures, workflow friction, completion/efficiency). Outputs go to
+  product cards/repos.
+- **`fine-tuning`** — training data, dataset quality, model capability, or
+  training/promotion decisions. Outputs go to `agent-benchmarks` / `model-training`, not
+  product cards. Fine-tuning itself is promotion after evaluation, not a track.
+
+Current locked placement: `RESEARCH-011` (raven-1 breadth pilot) is
+`track: raven-1`, `subbranch: breadth real-session review`,
+`goal: product-improvement (ScopeMux/ORT)`.
+
+### Strict rules
+
+1. A track is an evaluation method for finding improvements. Adding a track means adding
+   another pure evaluation method (like raven-1), not a promotion step.
+2. Tracks may share the same session corpus/inputs, but they do not share a pipeline.
+   Sharing inputs is not mixing.
+3. Never insert ORT (or another track's steps) in the middle of raven-1 result generation.
+   Pure raven-1 consensus depends on raven-1 producing its own results untouched.
+4. ORT may evaluate raven-1 results **after** raven-1 generation completes, as a downstream
+   consumer/validation step; that is not part of the raven-1 track.
+5. Every evaluation run, card, or report must declare `track`, `subbranch` (if any),
+   `goal` (`product-improvement` or `fine-tuning`), `rubric`/question pack, `project`,
+   `agent_model` (or explicit "mixed / not stratified"), and owner repo/board. Unlabeled
+   evaluation runs are invalid.
+6. One run has one goal. Never mix product-improvement findings and fine-tuning findings in
+   one result set, consensus, rubric, or score. Separate rubrics, corpora, ground truth,
+   and destinations by goal.
+7. Tracks remain separate so their methods can be compared and adapted (agreement,
+   calibration, coverage, cost/latency/throughput) only at the output level.
+8. Track outputs are findings, evidence, failure taxonomy, and method assessments.
+   Project-specific evaluation cases stay owned by the consuming repo's board.
+
+### Promotion (not tracks)
+
+Everything that acts on evaluation findings happens **after** evaluation and is
+promotion/application, not an evaluation track:
+
+- fine-tuning and distillation
+- agent-benchmarks task packs and model arms
+- applying research findings
+- ORT efficiency/product changes
+
+These consume track outputs; they do not define or subsume the tracks. Benchmark and
+fine-tuning promotion work belongs in `~/apps/agent-benchmarks` and `~/apps/model-training`
+(see `agent-benchmarks/docs/board-triage.md`).
 
 ## Immediate follow-up work
 

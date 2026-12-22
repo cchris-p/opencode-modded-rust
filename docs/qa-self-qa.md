@@ -17,7 +17,8 @@ It is distinct from:
   live DeepSeek smoke script. Those are provider/model-specific and do not drive
   the integrated abort/TUI paths.
 - `.opencode/skills/scopemux-self-qa/` - scoped to the ScopeMux retrieval
-  provider (local Qwen via Ollama), not general ORT behavior.
+  provider (Sail Research `Qwen/Qwen3.6-35B-A3B`, flex tier via background
+  Responses), not general ORT behavior.
 
 ## Design
 
@@ -44,6 +45,12 @@ It is distinct from:
   - `question-pause` / `permission-pause` - a pending `question` tool call or
     permission ask must issue **no further provider step** and no assistant
     growth until it is answered, then resume (BUG-056 / BUG-084).
+  - `permission-config` - a fresh session must honor top-level
+    `permission.external_directory` allow/deny rules from workspace or global
+    `opencode.json`: with an allow rule the out-of-workspace read runs with no
+    pending ask and reaches the follow-up model step; with a deny rule it
+    completes without asking and the tool result reports denial (BUG-124).
+    Args: `workspace` (default), `global`, `deny`.
   - `tui-question-pause` / `tui-permission-pause` - the real TUI shows the
     prompt, the run stays parked, and it resumes after the answer.
   - `child-permission-pause` - a permission ask inside a `task` subagent parks
@@ -76,6 +83,9 @@ scripts/qa/ort-qa.sh tui-interrupt
 scripts/qa/ort-qa.sh tui-interrupt-queue
 scripts/qa/ort-qa.sh question-pause
 scripts/qa/ort-qa.sh permission-pause
+scripts/qa/ort-qa.sh permission-config workspace
+scripts/qa/ort-qa.sh permission-config global
+scripts/qa/ort-qa.sh permission-config deny
 scripts/qa/ort-qa.sh tui-question-pause
 scripts/qa/ort-qa.sh tui-permission-pause
 scripts/qa/ort-qa.sh child-permission-pause

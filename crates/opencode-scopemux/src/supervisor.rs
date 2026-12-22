@@ -11,7 +11,7 @@
 //! writes task state.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -23,7 +23,7 @@ use opencode_types::workspace::{
     is_code_path, is_excluded_dir, path_has_excluded_dir, MapFreshness, MapFreshnessReport,
     ReAnchorResult, WorkspaceSearch, WorkspaceSearchRequest, WorkspaceSearchResponse,
 };
-use opencode_types::RetrievalFallbackReason;
+use opencode_types::{RetrievalFallbackReason, WorkspaceIntelligenceMapConfig};
 use opencode_watcher::{FileEvent, FileWatcher, WatcherConfig, WatcherEvent};
 
 use crate::engine::{
@@ -48,16 +48,26 @@ pub const BUILD_TIMEOUT_ENV: &str = "OPENCODE_SCOPEMUX_BUILD_TIMEOUT_MS";
 /// Default bounded wait for an initial map build before falling back to generic.
 pub const DEFAULT_BUILD_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Default background reconcile cadence for the persistent map.
+pub const DEFAULT_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Derived snapshot cache format version.
+const MAP_CACHE_SCHEMA_VERSION: u32 = 1;
+
+/// Resolve the bounded initial map-build timeout override from the environment.
+pub fn build_timeout_override_from_env() -> Option<Duration> {
+    std::env::var(BUILD_TIMEOUT_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(Duration::from_millis)
+}
+
 /// Resolve the bounded initial map-build timeout from the environment.
 ///
 /// Unset or invalid values use [`DEFAULT_BUILD_TIMEOUT`]. Zero is allowed and
 /// means do not wait at all (useful for tests and diagnostics).
 pub fn build_timeout_from_env() -> Duration {
-    std::env::var(BUILD_TIMEOUT_ENV)
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .map(Duration::from_millis)
-        .unwrap_or(DEFAULT_BUILD_TIMEOUT)
+    build_timeout_override_from_env().unwrap_or(DEFAULT_BUILD_TIMEOUT)
 }
 
 /// Classify a completed update batch into the shared freshness vocabulary.
@@ -439,8 +449,16 @@ impl Drop for MapHandle {
 /// One map per canonical workspace root, with idle eviction and shutdown.
 pub struct WorkspaceMapRegistry {
     maps: Mutex<HashMap<PathBuf, Arc<MapEntry>>>,
+    config: RwLock<RegistryRuntimeConfig>,
+}
+
+#[derive(Debug, Clone)]
+struct RegistryRuntimeConfig {
     debounce: Duration,
     ttl: Duration,
+    refresh_interval: Duration,
+    build_timeout: Duration,
+    relevant_roots: HashMap<PathBuf, Vec<PathBuf>>,
 }
 
 impl Default for WorkspaceMapRegistry {
@@ -453,9 +471,94 @@ impl WorkspaceMapRegistry {
     pub fn new(debounce: Duration, ttl: Duration) -> Self {
         Self {
             maps: Mutex::new(HashMap::new()),
-            debounce,
-            ttl,
+            config: RwLock::new(RegistryRuntimeConfig {
+                debounce,
+                ttl,
+                refresh_interval: DEFAULT_REFRESH_INTERVAL,
+                build_timeout: DEFAULT_BUILD_TIMEOUT,
+                relevant_roots: HashMap::new(),
+            }),
         }
+    }
+
+    /// Apply validated map settings for one workspace root and its configured
+    /// relevant repo roots.
+    pub fn configure_workspace(
+        &self,
+        workspace_root: &str,
+        map_config: &WorkspaceIntelligenceMapConfig,
+    ) {
+        let config = map_config.normalized();
+        let canonical =
+            canonical_root(workspace_root).unwrap_or_else(|_| PathBuf::from(workspace_root));
+        let mut relevant = Vec::new();
+        for raw in &config.relevant_repos {
+            let candidate = PathBuf::from(raw);
+            let candidate = if candidate.is_absolute() {
+                candidate
+            } else {
+                canonical.join(candidate)
+            };
+            match std::fs::canonicalize(&candidate) {
+                Ok(path) if path.is_dir() && path != canonical => {
+                    if !relevant.contains(&path) {
+                        relevant.push(path);
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        path = %candidate.display(),
+                        %error,
+                        "scopemux: ignoring unavailable relevant repo root"
+                    );
+                }
+            }
+        }
+        let mut runtime = self
+            .config
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        runtime.debounce = Duration::from_millis(config.debounce_ms.max(1));
+        runtime.ttl = Duration::from_millis(config.idle_ttl_ms.max(1));
+        runtime.refresh_interval = Duration::from_millis(config.refresh_interval_ms);
+        runtime.build_timeout = Duration::from_millis(config.build_timeout_ms);
+        runtime.relevant_roots.insert(canonical, relevant);
+    }
+
+    /// Workspace root plus configured relevant roots, in query order.
+    pub fn configured_roots(&self, workspace_root: &str) -> Vec<PathBuf> {
+        let canonical =
+            canonical_root(workspace_root).unwrap_or_else(|_| PathBuf::from(workspace_root));
+        let mut roots = vec![canonical.clone()];
+        let runtime = self
+            .config
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(relevant) = runtime.relevant_roots.get(&canonical) {
+            for root in relevant {
+                if !roots.contains(root) {
+                    roots.push(root.clone());
+                }
+            }
+        }
+        roots
+    }
+
+    /// Configured bounded initial build wait.
+    pub fn build_timeout(&self) -> Duration {
+        self.config
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .build_timeout
+    }
+
+    /// Configured refresh interval (`Duration::ZERO` disables periodic tick).
+    pub fn refresh_interval(&self) -> Duration {
+        self.config
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .refresh_interval
     }
 
     /// Acquire the persistent map for `root`, waiting unbounded for readiness.
@@ -478,6 +581,7 @@ impl WorkspaceMapRegistry {
         timeout: Option<Duration>,
     ) -> Result<MapHandle, SupervisorError> {
         let canonical = canonical_root(root)?;
+        self.sweep_idle();
         let entry = {
             let mut maps = self
                 .maps
@@ -576,7 +680,12 @@ impl WorkspaceMapRegistry {
 
     /// Evict idle maps using the registry's configured TTL.
     pub fn sweep_idle(&self) {
-        self.sweep(self.ttl);
+        let ttl = self
+            .config
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .ttl;
+        self.sweep(ttl);
     }
 
     /// Stop every map and join its worker.
@@ -602,7 +711,13 @@ impl WorkspaceMapRegistry {
         let worker_events = event_tx.clone();
         let worker_freshness = freshness.clone();
         let worker_init = init.clone();
-        let debounce = self.debounce;
+        let (debounce, refresh_interval) = {
+            let config = self
+                .config
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (config.debounce, config.refresh_interval)
+        };
         let worker = thread::Builder::new()
             .name(format!("scopemux-map:{}", root.display()))
             .spawn(move || {
@@ -612,6 +727,7 @@ impl WorkspaceMapRegistry {
                     event_rx,
                     worker_freshness,
                     debounce,
+                    refresh_interval,
                     worker_init,
                 )
             })
@@ -653,39 +769,74 @@ impl RegistryWorkspaceSearch {
 
 impl WorkspaceSearch for RegistryWorkspaceSearch {
     fn search_code(&self, request: &WorkspaceSearchRequest) -> WorkspaceSearchResponse {
-        let Ok(map) = self
-            .registry
-            .acquire_with_timeout(&request.workspace_root, Some(build_timeout_from_env()))
-        else {
-            return WorkspaceSearchResponse {
-                candidates: Vec::new(),
-                freshness: MapFreshness::Unknown,
-                fallback_reason: Some(RetrievalFallbackReason::ProviderUnavailable),
+        let timeout =
+            build_timeout_override_from_env().unwrap_or_else(|| self.registry.build_timeout());
+        let roots = self.registry.configured_roots(&request.workspace_root);
+        let mut candidates: Vec<opencode_types::RetrievalCandidate> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut freshness = MapFreshness::Unknown;
+        let mut any_map = false;
+
+        for (index, root) in roots.iter().enumerate() {
+            let root_string = root.to_string_lossy().to_string();
+            let Ok(map) = self
+                .registry
+                .acquire_with_timeout(&root_string, Some(timeout))
+            else {
+                continue;
             };
-        };
-        let freshness = map.freshness().state;
-        match map.search(SearchRequest {
-            query: request.query.clone(),
-            anchor_file: None,
-            max_hits: request.max_results,
-        }) {
-            Ok(hits) => {
-                let candidates: Vec<_> =
-                    hits.into_iter().filter_map(search_hit_candidate).collect();
-                let fallback_reason = candidates
-                    .is_empty()
-                    .then_some(RetrievalFallbackReason::NoMatches);
-                WorkspaceSearchResponse {
-                    candidates,
-                    freshness,
-                    fallback_reason,
+            any_map = true;
+            if index == 0 {
+                freshness = map.freshness().state;
+            }
+            let Ok(hits) = map.search(SearchRequest {
+                query: request.query.clone(),
+                anchor_file: None,
+                max_hits: request.max_results,
+            }) else {
+                continue;
+            };
+            for hit in hits {
+                let Some(candidate) = search_hit_candidate(hit) else {
+                    continue;
+                };
+                let key = format!(
+                    "{}|{}|{}",
+                    candidate.path,
+                    candidate.symbol.as_deref().unwrap_or(""),
+                    candidate.block_id.as_deref().unwrap_or("")
+                );
+                if seen.insert(key) {
+                    candidates.push(candidate);
                 }
             }
-            Err(_) => WorkspaceSearchResponse {
-                candidates: Vec::new(),
-                freshness,
-                fallback_reason: Some(RetrievalFallbackReason::ProviderUnavailable),
-            },
+        }
+
+        candidates.sort_by(|left, right| {
+            right
+                .score
+                .partial_cmp(&left.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| left.path.cmp(&right.path))
+                .then_with(|| left.symbol.cmp(&right.symbol))
+        });
+        candidates.truncate(request.max_results);
+        let fallback_reason = if candidates.is_empty() {
+            if any_map {
+                Some(RetrievalFallbackReason::NoMatches)
+            } else {
+                Some(RetrievalFallbackReason::ProviderUnavailable)
+            }
+        } else {
+            None
+        };
+        if !any_map {
+            freshness = MapFreshness::Unknown;
+        }
+        WorkspaceSearchResponse {
+            candidates,
+            freshness,
+            fallback_reason,
         }
     }
 }
@@ -702,12 +853,329 @@ fn canonical_root(root: &str) -> Result<PathBuf, SupervisorError> {
     Ok(path)
 }
 
+fn fnv1a_bytes(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn file_fingerprints(root: &Path) -> Vec<(PathBuf, u64)> {
+    let mut files = Vec::new();
+    discover_supported_files(root, root, &mut files);
+    files.sort();
+    files
+        .into_iter()
+        .map(|path| {
+            let hash = std::fs::read(&path)
+                .map(|bytes| fnv1a_bytes(&bytes))
+                .unwrap_or(0);
+            (path, hash)
+        })
+        .collect()
+}
+
+fn cache_dir_for(root: &Path) -> Option<PathBuf> {
+    let cache = dirs::cache_dir()?;
+    let root_key = format!("{:016x}", fnv1a_bytes(root.to_string_lossy().as_bytes()));
+    Some(
+        cache
+            .join("opencode")
+            .join("scopemux")
+            .join("maps")
+            .join(root_key),
+    )
+}
+
+fn cache_key(root: &Path) -> String {
+    format!(
+        "v{}|{}|{}|{}",
+        MAP_CACHE_SCHEMA_VERSION,
+        env!("CARGO_PKG_VERSION"),
+        env!("SCOPEMUX_QUERIES_KEY"),
+        root.to_string_lossy()
+    )
+}
+
+fn cache_manifest_path(dir: &Path) -> PathBuf {
+    dir.join("manifest.txt")
+}
+
+fn cache_snapshot_path(dir: &Path) -> PathBuf {
+    dir.join("snapshot.bin")
+}
+
+fn read_cache_manifest(root: &Path, dir: &Path) -> Option<Vec<(PathBuf, u64)>> {
+    let text = std::fs::read_to_string(cache_manifest_path(dir)).ok()?;
+    let mut lines = text.lines();
+    let key_line = lines.next()?;
+    if key_line != format!("key={}", cache_key(root)) {
+        return None;
+    }
+    let mut files = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(3, '\t');
+        if parts.next()? != "file" {
+            return None;
+        }
+        let hash = u64::from_str_radix(parts.next()?, 16).ok()?;
+        let path = PathBuf::from(parts.next()?);
+        files.push((path, hash));
+    }
+    Some(files)
+}
+
+fn write_cache_manifest(root: &Path, dir: &Path, files: &[(PathBuf, u64)]) -> bool {
+    let mut text = format!("key={}\n", cache_key(root));
+    for (path, hash) in files {
+        text.push_str(&format!(
+            "file\t{:016x}\t{}\n",
+            hash,
+            path.to_string_lossy()
+        ));
+    }
+    let temp = dir.join(format!(".manifest-{}.tmp", std::process::id()));
+    if std::fs::write(&temp, text).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return false;
+    }
+    if std::fs::rename(&temp, cache_manifest_path(dir)).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return false;
+    }
+    true
+}
+
+fn try_restore_from_cache(
+    engine: &mut WorkspaceEngine,
+    root: &Path,
+) -> Option<Vec<(PathBuf, u64)>> {
+    let dir = cache_dir_for(root)?;
+    let manifest = read_cache_manifest(root, &dir)?;
+    let current = file_fingerprints(root);
+    if manifest != current {
+        return None;
+    }
+    let snapshot = cache_snapshot_path(&dir);
+    if !snapshot.is_file() {
+        return None;
+    }
+    if engine.load_derived_snapshot(&snapshot.to_string_lossy()) {
+        tracing::debug!(
+            root = %root.display(),
+            files = current.len(),
+            "scopemux supervisor: restored derived map cache"
+        );
+        Some(current)
+    } else {
+        tracing::warn!(
+            root = %root.display(),
+            "scopemux supervisor: derived map cache load failed; rebuilding"
+        );
+        None
+    }
+}
+
+fn save_derived_cache(engine: &WorkspaceEngine, root: &Path) {
+    let Some(dir) = cache_dir_for(root) else {
+        return;
+    };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let files = file_fingerprints(root);
+    let snapshot = cache_snapshot_path(&dir);
+    let temp_snapshot = dir.join(format!(".snapshot-{}.tmp", std::process::id()));
+    if !engine.save_derived_snapshot(&temp_snapshot.to_string_lossy()) {
+        let _ = std::fs::remove_file(&temp_snapshot);
+        return;
+    }
+    if std::fs::rename(&temp_snapshot, &snapshot).is_err() {
+        let _ = std::fs::remove_file(&temp_snapshot);
+        return;
+    }
+    let _ = write_cache_manifest(root, &dir, &files);
+}
+
+fn set_fresh_report(
+    freshness: &RwLock<MapFreshnessReport>,
+    revision: u64,
+    duration_ms: u64,
+    watcher_lag_ms: Option<u64>,
+) {
+    let mut report = freshness
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let prior_re_anchor = report.re_anchor;
+    report.state = MapFreshness::Fresh;
+    report.last_revision = Some(revision);
+    report.dirty_set_size = 0;
+    report.watcher_lag_ms = watcher_lag_ms;
+    report.last_rebuild_duration_ms = Some(duration_ms);
+    report.re_anchor = prior_re_anchor;
+}
+
+fn mark_stale(freshness: &RwLock<MapFreshnessReport>) {
+    let mut report = freshness
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    report.state = MapFreshness::Stale;
+}
+
+fn populate_engine_from_source(
+    engine: &mut WorkspaceEngine,
+    root: &Path,
+) -> Result<Vec<PathBuf>, SupervisorError> {
+    let mut files = Vec::new();
+    discover_supported_files(root, root, &mut files);
+    for file in &files {
+        engine.add_file(&file.to_string_lossy());
+    }
+    if !engine.parse_all() {
+        return Err(SupervisorError::Unavailable(
+            "initial project parse failed".to_string(),
+        ));
+    }
+    if !engine.resolve_references() {
+        tracing::warn!("scopemux supervisor: reference resolution returned false");
+    }
+    if !engine.rebuild_ir() || !engine.rebuild_info_blocks() {
+        return Err(SupervisorError::Unavailable(
+            "initial map build failed".to_string(),
+        ));
+    }
+    Ok(files)
+}
+
+fn rebuild_full_engine(
+    engine: &mut WorkspaceEngine,
+    root: &Path,
+    freshness: &RwLock<MapFreshnessReport>,
+) -> Result<Vec<PathBuf>, SupervisorError> {
+    let started = Instant::now();
+    let prior_revision = freshness
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .last_revision
+        .unwrap_or(0);
+    let mut fresh_engine = WorkspaceEngine::open(&root.to_string_lossy())
+        .map_err(|error| SupervisorError::Unavailable(error.0))?;
+    let files = populate_engine_from_source(&mut fresh_engine, root)?;
+    *engine = fresh_engine;
+    set_fresh_report(
+        freshness,
+        prior_revision + 1,
+        started.elapsed().as_millis() as u64,
+        Some(0),
+    );
+    save_derived_cache(engine, root);
+    Ok(files)
+}
+
+fn run_periodic_reconcile(
+    engine: &mut WorkspaceEngine,
+    root: &Path,
+    known_files: &mut BTreeSet<PathBuf>,
+    restored: &mut bool,
+    restored_files: &mut Option<Vec<(PathBuf, u64)>>,
+    freshness: &RwLock<MapFreshnessReport>,
+) {
+    let started = Instant::now();
+    if *restored {
+        let current = file_fingerprints(root);
+        let unchanged = restored_files
+            .as_ref()
+            .is_some_and(|cached| *cached == current);
+        if unchanged {
+            let next_revision = freshness
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .last_revision
+                .unwrap_or(0)
+                + 1;
+            set_fresh_report(
+                freshness,
+                next_revision,
+                started.elapsed().as_millis() as u64,
+                Some(0),
+            );
+            return;
+        }
+        match rebuild_full_engine(engine, root, freshness) {
+            Ok(files) => {
+                *restored = false;
+                *restored_files = None;
+                *known_files = files.into_iter().collect();
+            }
+            Err(error) => {
+                tracing::warn!(%error, "scopemux supervisor: periodic rebuild failed");
+                mark_stale(freshness);
+            }
+        }
+        return;
+    }
+
+    let mut current_files = Vec::new();
+    discover_supported_files(root, root, &mut current_files);
+    let current_set: BTreeSet<PathBuf> = current_files.iter().cloned().collect();
+    let mut applied = false;
+    let mut failed = false;
+    for file in &current_files {
+        match engine.update_file(&file.to_string_lossy()) {
+            Ok(changed) => applied |= changed,
+            Err(error) => {
+                failed = true;
+                tracing::warn!(path = %file.display(), %error, "scopemux supervisor: periodic update failed");
+            }
+        }
+    }
+    for old in known_files.iter() {
+        if !current_set.contains(old) && engine.remove_file(&old.to_string_lossy()).is_ok() {
+            applied = true;
+        }
+    }
+    let rebuild_started = Instant::now();
+    if applied && !engine.rebuild_ir() {
+        failed = true;
+    }
+    if applied && !engine.rebuild_info_blocks() {
+        failed = true;
+    }
+    let rebuild_ms = rebuild_started.elapsed().as_millis() as u64;
+    if applied && !failed {
+        save_derived_cache(engine, root);
+    }
+    let next_revision = freshness
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .last_revision
+        .unwrap_or(0)
+        + 1;
+    let mut report = freshness
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let prior_re_anchor = report.re_anchor;
+    report.state = classify_freshness(failed, 0, rebuild_ms);
+    report.last_revision = Some(next_revision);
+    report.dirty_set_size = 0;
+    report.watcher_lag_ms = Some(0);
+    report.last_rebuild_duration_ms = Some(rebuild_ms);
+    report.re_anchor = prior_re_anchor;
+    *known_files = current_set;
+}
+
 fn worker_main(
     root: PathBuf,
     event_tx: Sender<MapEvent>,
     event_rx: Receiver<MapEvent>,
     freshness: Arc<RwLock<MapFreshnessReport>>,
     debounce: Duration,
+    refresh_interval: Duration,
     init: Arc<InitState>,
 ) {
     let mut engine = match WorkspaceEngine::open(&root.to_string_lossy()) {
@@ -718,7 +1186,11 @@ fn worker_main(
         }
     };
 
-    let watcher = match FileWatcher::new(WatcherConfig::default()) {
+    let watcher_config = WatcherConfig {
+        debounce_ms: debounce.as_millis().max(1) as u64,
+        ..WatcherConfig::default()
+    };
+    let watcher = match FileWatcher::new(watcher_config) {
         Ok(watcher) => watcher,
         Err(error) => {
             init.complete_failed(SupervisorError::Unavailable(format!(
@@ -752,18 +1224,79 @@ fn worker_main(
         })
         .ok();
 
-    if let Err(error) = build_initial(&mut engine, &root, &freshness) {
-        let mut report = freshness
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        report.state = MapFreshness::Unknown;
-        drop(report);
-        init.complete_failed(error);
-        return;
+    let restore_started = Instant::now();
+    let mut restored_files = try_restore_from_cache(&mut engine, &root);
+    let mut restored = restored_files.is_some();
+    let mut known_files: BTreeSet<PathBuf> = if let Some(files) = &restored_files {
+        files.iter().map(|(path, _)| path.clone()).collect()
+    } else {
+        match build_initial(&mut engine, &root, &freshness) {
+            Ok(files) => files.into_iter().collect(),
+            Err(error) => {
+                let mut report = freshness
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                report.state = MapFreshness::Unknown;
+                drop(report);
+                init.complete_failed(error);
+                return;
+            }
+        }
+    };
+    if restored {
+        set_fresh_report(
+            &freshness,
+            1,
+            restore_started.elapsed().as_millis() as u64,
+            None,
+        );
     }
     init.complete_ready();
 
-    while let Ok(first) = event_rx.recv() {
+    let mut next_reconcile = if refresh_interval.is_zero() {
+        None
+    } else {
+        Some(Instant::now() + refresh_interval)
+    };
+
+    loop {
+        let first = if let Some(deadline) = next_reconcile {
+            let now = Instant::now();
+            if now >= deadline {
+                run_periodic_reconcile(
+                    &mut engine,
+                    &root,
+                    &mut known_files,
+                    &mut restored,
+                    &mut restored_files,
+                    &freshness,
+                );
+                next_reconcile = Some(Instant::now() + refresh_interval);
+                continue;
+            }
+            match event_rx.recv_timeout(deadline - now) {
+                Ok(event) => event,
+                Err(RecvTimeoutError::Timeout) => {
+                    run_periodic_reconcile(
+                        &mut engine,
+                        &root,
+                        &mut known_files,
+                        &mut restored,
+                        &mut restored_files,
+                        &freshness,
+                    );
+                    next_reconcile = Some(Instant::now() + refresh_interval);
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match event_rx.recv() {
+                Ok(event) => event,
+                Err(_) => break,
+            }
+        };
+
         match first {
             MapEvent::Shutdown => break,
             MapEvent::Command(command) => handle_command(&mut engine, command),
@@ -789,7 +1322,36 @@ fn worker_main(
                         }
                     }
                 }
-                apply_file_batch(&mut engine, &root, batch, &freshness);
+                if restored {
+                    match rebuild_full_engine(&mut engine, &root, &freshness) {
+                        Ok(files) => {
+                            known_files = files.into_iter().collect();
+                            restored = false;
+                            restored_files = None;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "scopemux supervisor: rebuild after cached map change failed");
+                            mark_stale(&freshness);
+                        }
+                    }
+                } else {
+                    for (watcher_event, _) in &batch {
+                        if !is_code_path(&watcher_event.file.to_string_lossy())
+                            || is_ignored(&root, &watcher_event.file)
+                        {
+                            continue;
+                        }
+                        match watcher_event.event {
+                            FileEvent::Add | FileEvent::Change => {
+                                known_files.insert(watcher_event.file.clone());
+                            }
+                            FileEvent::Unlink => {
+                                known_files.remove(&watcher_event.file);
+                            }
+                        }
+                    }
+                    apply_file_batch(&mut engine, &root, batch, &freshness);
+                }
                 for command in commands {
                     handle_command(&mut engine, command);
                 }
@@ -805,36 +1367,12 @@ fn build_initial(
     engine: &mut WorkspaceEngine,
     root: &Path,
     freshness: &RwLock<MapFreshnessReport>,
-) -> Result<(), SupervisorError> {
+) -> Result<Vec<PathBuf>, SupervisorError> {
     let started = Instant::now();
-    let mut files = Vec::new();
-    discover_supported_files(root, root, &mut files);
-    for file in &files {
-        engine.add_file(&file.to_string_lossy());
-    }
-    if !engine.parse_all() {
-        return Err(SupervisorError::Unavailable(
-            "initial project parse failed".to_string(),
-        ));
-    }
-    if !engine.resolve_references() {
-        tracing::warn!("scopemux supervisor: reference resolution returned false");
-    }
-    if !engine.rebuild_ir() || !engine.rebuild_info_blocks() {
-        return Err(SupervisorError::Unavailable(
-            "initial map build failed".to_string(),
-        ));
-    }
-
-    let mut report = freshness
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    report.state = MapFreshness::Fresh;
-    report.last_revision = Some(1);
-    report.dirty_set_size = 0;
-    report.watcher_lag_ms = None;
-    report.last_rebuild_duration_ms = Some(started.elapsed().as_millis() as u64);
-    Ok(())
+    let files = populate_engine_from_source(engine, root)?;
+    set_fresh_report(freshness, 1, started.elapsed().as_millis() as u64, None);
+    save_derived_cache(engine, root);
+    Ok(files)
 }
 
 fn discover_supported_files(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
@@ -911,16 +1449,24 @@ fn apply_file_batch(
     for (path, event) in &events {
         let path = path.to_string_lossy();
         match event {
-            FileEvent::Add | FileEvent::Change => match engine.update_file(&path) {
-                Ok(changed) => applied |= changed,
-                Err(error) => {
-                    failed = true;
-                    tracing::warn!(
-                        path = %path,
-                        "scopemux supervisor: incremental update failed: {error}"
-                    );
+            FileEvent::Add | FileEvent::Change => {
+                if !Path::new(path.as_ref()).exists() {
+                    // Some watcher backends report a delete as a modify/change.
+                    let _ = engine.remove_file(&path);
+                    applied = true;
+                    continue;
                 }
-            },
+                match engine.update_file(&path) {
+                    Ok(changed) => applied |= changed,
+                    Err(error) => {
+                        failed = true;
+                        tracing::warn!(
+                            path = %path,
+                            "scopemux supervisor: incremental update failed: {error}"
+                        );
+                    }
+                }
+            }
             FileEvent::Unlink => {
                 // A removed file that was never in the map is not an error.
                 let _ = engine.remove_file(&path);
@@ -937,6 +1483,9 @@ fn apply_file_batch(
     if applied && !engine.rebuild_info_blocks() {
         failed = true;
         tracing::warn!("scopemux supervisor: incremental InfoBlock rebuild failed");
+    }
+    if applied && !failed {
+        save_derived_cache(engine, root);
     }
     let rebuild_duration = rebuild_started.elapsed();
 
@@ -1345,5 +1894,133 @@ mod tests {
             .acquire("/definitely/not/a/workspace")
             .expect_err("missing root must fail");
         assert!(matches!(error, SupervisorError::Unavailable(_)));
+    }
+    #[test]
+    fn derived_cache_is_reused_and_refreshed_on_change() {
+        let _guard = native_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.rs", "pub fn cached_symbol() {}\n");
+        let root = dir.path().to_string_lossy().to_string();
+        let cache_dir = cache_dir_for(&canonical_root(&root).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&cache_dir);
+
+        {
+            let registry =
+                WorkspaceMapRegistry::new(Duration::from_millis(20), Duration::from_secs(60));
+            let handle = registry.acquire(&root).unwrap();
+            assert!(!search(&handle, "cached_symbol").is_empty());
+            assert!(cache_snapshot_path(&cache_dir).is_file());
+            assert!(cache_manifest_path(&cache_dir).is_file());
+            registry.shutdown();
+        }
+
+        {
+            let registry =
+                WorkspaceMapRegistry::new(Duration::from_millis(20), Duration::from_secs(60));
+            let handle = registry.acquire(&root).unwrap();
+            assert!(
+                !search(&handle, "cached_symbol").is_empty(),
+                "restored cache must serve search without reparsing"
+            );
+            assert_eq!(
+                handle.counters().unwrap().last_rebuild_file_count,
+                0,
+                "cache restore must not run a full source rebuild"
+            );
+
+            write(
+                dir.path(),
+                "a.rs",
+                "pub fn cached_symbol() {}\npub fn fresh_symbol() {}\n",
+            );
+            wait_until(|| handle.freshness().last_revision.unwrap_or(0) >= 2);
+            assert!(!search(&handle, "fresh_symbol").is_empty());
+            registry.shutdown();
+        }
+
+        {
+            let registry =
+                WorkspaceMapRegistry::new(Duration::from_millis(20), Duration::from_secs(60));
+            let handle = registry.acquire(&root).unwrap();
+            assert!(
+                !search(&handle, "fresh_symbol").is_empty(),
+                "refreshed cache must be reused on the next start"
+            );
+            assert_eq!(
+                handle.counters().unwrap().last_rebuild_file_count,
+                0,
+                "second restart should restore the refreshed cache"
+            );
+            registry.shutdown();
+        }
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn periodic_refresh_tick_runs_on_configured_cadence() {
+        let _guard = native_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.rs", "pub fn periodic_symbol() {}\n");
+        let root = dir.path().to_string_lossy().to_string();
+
+        let registry =
+            WorkspaceMapRegistry::new(Duration::from_millis(20), Duration::from_secs(60));
+        registry.configure_workspace(
+            &root,
+            &WorkspaceIntelligenceMapConfig {
+                refresh_interval_ms: 40,
+                ..Default::default()
+            },
+        );
+        let handle = registry.acquire(&root).unwrap();
+        wait_until(|| handle.freshness().last_revision.unwrap_or(0) >= 2);
+        let report = handle.freshness();
+        assert_eq!(report.watcher_lag_ms, Some(0));
+        assert_eq!(report.state, MapFreshness::Fresh);
+        assert!(!search(&handle, "periodic_symbol").is_empty());
+        registry.shutdown();
+    }
+
+    #[test]
+    fn workspace_search_merges_configured_relevant_repos() {
+        let _guard = native_test_lock();
+        let workspace = tempfile::tempdir().unwrap();
+        let related = tempfile::tempdir().unwrap();
+        write(workspace.path(), "a.rs", "pub fn alpha_symbol() {}\n");
+        write(related.path(), "b.rs", "pub fn beta_symbol() {}\n");
+        let root = workspace.path().to_string_lossy().to_string();
+
+        let registry = Arc::new(WorkspaceMapRegistry::new(
+            Duration::from_millis(20),
+            Duration::from_secs(60),
+        ));
+        registry.configure_workspace(
+            &root,
+            &WorkspaceIntelligenceMapConfig {
+                relevant_repos: vec![related.path().to_string_lossy().to_string()],
+                ..Default::default()
+            },
+        );
+        let capability = RegistryWorkspaceSearch::new(registry.clone());
+        let response = capability.search_code(&WorkspaceSearchRequest::new(
+            root.clone(),
+            "beta_symbol",
+            10,
+        ));
+        assert!(
+            response
+                .candidates
+                .iter()
+                .any(|candidate| candidate.path.ends_with("b.rs")),
+            "relevant repo candidate missing: {:?}",
+            response
+        );
+        let response =
+            capability.search_code(&WorkspaceSearchRequest::new(root, "alpha_symbol", 10));
+        assert!(response
+            .candidates
+            .iter()
+            .any(|candidate| candidate.path.ends_with("a.rs")));
+        registry.shutdown();
     }
 }

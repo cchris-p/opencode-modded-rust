@@ -366,25 +366,86 @@ first validated matching profile wins. Invalid profiles are rejected and fall ba
 generic. The active profile, budget, and rungs are recorded on the session
 (`workspace_intelligence_profile`) and in the `retrieval provider selected` log line.
 
-### Prompt activation boundary
+### Default activation and local Qwen4
 
-- A matching profile whose `provider` is `scopemux` activates retrieval for both
-  attached-file prompts and **text-only** workspace questions. With no seed files, the
-  runtime derives the request objective from the prompt text (or the task objective when
-  one exists) and still honors the profile's token budget, rung/language bounds,
-  freshness check, and generic fallback.
-- The native search matches one literal term per query, so the provider splits a prompt
-  objective into a small deterministic set of code-like terms (for example `DATA_FILE`,
-  `Account`, a path token) with literal fallbacks. Results are deduplicated, ranked, and
-  capped to one candidate per file for search, and candidates that are not already
-  attached receive a bounded source snippet so the injected context is usable without a
-  tool call. Already attached files are not re-read or re-injected as duplicate content.
-- A profile whose `provider` is `generic`, or no matching profile, keeps the generic
-  repository-local provider. Generic retrieval has no workspace map, so text-only
-  prompts neither call ScopeMux nor claim map candidates; explicit seed files still use
-  the existing generic path. If a selected map provider is unavailable, errors, is stale
-  or unknown, or cannot parse the workspace, the turn records an explicit fallback
-  reason and continues generically.
+When the effective config has no `workspaceIntelligence` section, ORT uses the built-in
+`qwen-ollama-experiment` profile as the default. That profile selects ScopeMux for the
+model selector `ollama/qwen*`; it is the preserved behavior of the original Qwen
+experiment, not a Qwen4-specific rule.
+
+Consequences to know when enabling local Qwen4:
+
+- The local Qwen4 ORT launchers (`orti`, `ortii`) pass models as
+  `ollama/qwen4-35b-a3b-unc-*`, so they match `ollama/qwen*` and select ScopeMux
+  automatically in any workspace whose effective config has no `workspaceIntelligence`
+  section.
+- A workspace config that defines `workspaceIntelligence.profiles` replaces the
+  built-in default. For example, this repo's `opencode.jsonc` lists only the
+  `deepseek-experiment` profile, so Qwen4 does not match there unless a matching profile
+  is added.
+- An explicit empty list (`"workspaceIntelligence": { "profiles": [] }`) disables
+  workspace intelligence. Adding `"models": ["ollama/qwen*"]` to a profile enables the
+  same behavior explicitly.
+- Colab Qwen4 uses the `colab-q4km` / `colab-iq2xs` providers, so it does not match the
+  built-in `ollama/qwen*` selector unless a profile for it is added.
+
+### Map runtime settings (`workspaceIntelligence.map`)
+
+Map lifecycle/cadence settings are optional config; defaults preserve the previous
+behavior plus init-time prewarm and a periodic reconcile tick:
+
+```jsonc
+{
+  "workspaceIntelligence": {
+    "map": {
+      "scanOnInit": true,
+      "relevantRepos": ["../shared-lib"],
+      "refreshIntervalMs": 60000,
+      "debounceMs": 100,
+      "idleTtlMs": 1800000,
+      "buildTimeoutMs": 5000
+    }
+  }
+}
+```
+
+- `scanOnInit` starts the workspace map build in the background at server/TUI init when
+  the resolved profile selects ScopeMux; startup stays non-blocking and generic profiles
+  do not prewarm.
+- `relevantRepos` lists explicit additional repo roots (relative paths resolve against
+  the workspace root). Each root keeps its own map/cache/watcher; the retrieval provider
+  queries and merges candidates. No automatic repo discovery, no cross-root graph edges.
+- `refreshIntervalMs` is the periodic reconcile cadence (`0` disables). Watcher-driven
+  incremental updates remain the fast path; the tick catches missed/out-of-band changes
+  and updates revision/freshness like a normal batch.
+- `debounceMs` and `idleTtlMs` configure watcher batching and idle eviction; zero/invalid
+  values normalize to their defaults.
+- `buildTimeoutMs` is the bounded initial build wait; `OPENCODE_SCOPEMUX_BUILD_TIMEOUT_MS`
+  still overrides it.
+- The derived map/search registry is cached per canonical root under
+  `dirs::cache_dir()/opencode/scopemux/maps/<root-key>/`, keyed by root, binary/query-key
+  version, and file content fingerprints. A valid cache is loaded without reparsing; a
+  missing/corrupt/version-mismatched cache rebuilds cleanly. Only derived state is
+  cached; durable plan nodes are never stored in or wiped by this cache.
+
+Text-only and anchorless `Search`/`code_search` queries use the core's tokenized keyword
+index (field-weighted postings, workspace IDF/BM25-style ranking, required top-8
+deterministic core-idea keywords per InfoBlock) and return matched terms alongside
+block evidence. Existing anchored/exact-symbol boosts, grep fallback for exact/regex and
+prose/unsupported paths, and all evidence-only/fallback invariants remain unchanged.
+
+When a matching profile selects `scopemux`, activation also covers text-only prompts with
+no `@file` seeds (BUG-120): the runtime uses the prompt text as the retrieval objective
+(or the authoritative task objective when a task exists) and searches the workspace map.
+A text-only request is supported when the workspace contains at least one parseable
+source file; prose-only workspaces remain unsupported and fall back explicitly.
+File-seeded prompts keep their explicit seeds and existing objective behavior. A profile
+with `languages` still filters map candidates to the allowed languages. Map search
+results are deduplicated (empty-path relationship placeholders dropped, duplicate hits
+keep the highest score), ranked, and capped to one candidate per file (max 10); candidates
+that are not already attached receive a bounded source snippet, and already attached files
+are not re-read or re-injected as duplicate content. With no matching profile, text-only
+prompts do not activate ScopeMux; the generic provider remains the default and fallback.
 
 ## System-1 runtime governance
 
@@ -487,7 +548,28 @@ Record for every retrieval:
 This feeds the decision log and the owned data flywheel. It is subject to
 `wiki/decision-log-egress.md`; code content is sensitive and local-first.
 
-Tracked by `SCOPE-008`.
+The emit slice (`SCOPE-023`/`SCOPE-024`) records retrieval dimensions on the
+existing ORT performance telemetry `turn` sample (`retrieval_activated`,
+`retrieval_provider`, `retrieval_profile`, `retrieval_representation`,
+`retrieval_candidate_count`, `retrieval_budget`, `retrieval_skip_reason`,
+`retrieval_fallback_reason`, `retrieval_freshness`, `retrieval_latency_ms`,
+`retrieval_injected_tokens`): counts, labels, and timings only, with no paths
+or code. Skipped matched-profile turns record `retrieval_skip_reason`
+(`no_objective` | `no_seeds`); failed retrieval records
+`provider_unavailable`; empty results record `no_matches`; stale/unknown map
+fallback records `stale_map` and preserves the measured freshness. See
+`wiki/agent-evaluation-strategy.md`.
+
+The transcript surface (`SCOPE-025`) records the same provenance labels on the
+user message metadata for every matched-profile turn, including skipped and
+failed retrieval: `retrieval_activated`, `retrieval_provider`,
+`retrieval_profile`, `retrieval_representation`, `retrieval_candidates`,
+`retrieval_fallback_reason`, `retrieval_freshness`, `retrieval_skip_reason`.
+Candidate paths remain only in the existing `retrieval_candidates` key for
+responses; skipped/failed turns add no candidates. The full outcome-joined data
+contract remains `SCOPE-008`.
+
+Tracked by `SCOPE-008` and `SCOPE-023`.
 
 ## Packaging and schema versioning
 

@@ -9,7 +9,6 @@ use opencode_provider::{
     ToolErrorKind as StreamToolErrorKind,
 };
 
-use crate::compaction::{CompactionConfig, CompactionEngine, ModelLimits, TokenUsage};
 use crate::message_v2::{CompletedTime, ErrorTime, RunningTime, ToolState};
 use crate::retry::{self, ApiErrorInfo};
 use crate::{MessageError, MessageInfo, MessageUsage, MessageWithParts, Part};
@@ -86,8 +85,6 @@ pub struct StreamOutput {
 /// The outcome of a single `StreamProcessor::process` invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessResult {
-    /// Triggers session compaction.
-    Compact,
     /// Stops processing (blocked by permission or error).
     Stop,
     /// Normal completion — caller may continue the agentic loop.
@@ -151,8 +148,6 @@ pub struct StreamProcessor {
     blocked: bool,
     /// Current retry attempt counter.
     attempt: u32,
-    /// Whether compaction is needed.
-    needs_compaction: bool,
     /// Session ID.
     session_id: String,
     /// Assistant message ID.
@@ -165,10 +160,6 @@ pub struct StreamProcessor {
     finish_reason: Option<String>,
     /// Error from the stream, if any.
     error: Option<MessageError>,
-    /// Compaction policy engine (uses model-specific limits).
-    compaction_engine: CompactionEngine,
-    /// Resolved model limits for the active stream.
-    model_limits: Option<ModelLimits>,
 }
 
 pub struct LlmProcessor;
@@ -182,15 +173,12 @@ impl StreamProcessor {
             current_text: None,
             blocked: false,
             attempt: 0,
-            needs_compaction: false,
             session_id,
             _assistant_message_id: assistant_message_id,
             cost: 0.0,
             tokens: None,
             finish_reason: None,
             error: None,
-            compaction_engine: CompactionEngine::new(CompactionConfig::default()),
-            model_limits: None,
         }
     }
 
@@ -227,15 +215,12 @@ impl StreamProcessor {
     }
 
     /// Run the full stream processing loop with retry support.
-    /// Returns `ProcessResult` matching the TS "compact" | "stop" | "continue".
+    /// Returns `ProcessResult` matching the TS "stop" | "continue".
     pub async fn process(
         &mut self,
         stream_input: StreamInput,
         provider: Arc<dyn Provider>,
     ) -> ProcessResult {
-        self.needs_compaction = false;
-        self.model_limits = Some(resolve_model_limits(&stream_input, provider.as_ref()));
-
         loop {
             match self.process_stream(&stream_input, provider.clone()).await {
                 Ok(()) => {}
@@ -293,9 +278,6 @@ impl StreamProcessor {
             // Mark any incomplete tool parts as error (abort handling)
             self.abort_incomplete_tools();
 
-            if self.needs_compaction {
-                return ProcessResult::Compact;
-            }
             if self.blocked || self.error.is_some() {
                 return ProcessResult::Stop;
             }
@@ -579,14 +561,6 @@ impl StreamProcessor {
                     usage_with_cost.total_cost = step_cost;
                     self.tokens = Some(usage_with_cost.clone());
                     self.finish_reason = finish_reason;
-
-                    // Check compaction using model-specific context limits.
-                    if let Some(ref limits) = self.model_limits {
-                        let token_usage = token_usage_from_message_usage(&usage_with_cost);
-                        if self.compaction_engine.is_overflow(&token_usage, limits) {
-                            self.needs_compaction = true;
-                        }
-                    }
                 }
 
                 // ============================================================
@@ -603,10 +577,6 @@ impl StreamProcessor {
                 }
 
                 StreamEvent::Usage { .. } => {}
-            }
-
-            if self.needs_compaction {
-                break;
             }
         }
 
@@ -984,37 +954,6 @@ fn extract_text_from_hook_payload(payload: &serde_json::Value) -> Option<String>
         .map(|text| text.to_string())
 }
 
-fn resolve_model_limits(input: &StreamInput, provider: &dyn Provider) -> ModelLimits {
-    let model = provider.get_model(&input.model.model_id);
-    ModelLimits {
-        // No name-based guessing: an unknown model resolves to a 0 context,
-        // which disables overflow compaction here rather than assuming a window
-        // that may not exist (BUG-076). The interactive prompt loop refuses to
-        // run such a model before reaching this path.
-        context: model.map(|info| info.context_window).unwrap_or(0),
-        max_input: None,
-        max_output: input
-            .agent
-            .max_tokens
-            .or_else(|| model.map(|info| info.max_output_tokens))
-            .unwrap_or(OUTPUT_TOKEN_MAX),
-    }
-}
-
-fn token_usage_from_message_usage(usage: &MessageUsage) -> TokenUsage {
-    TokenUsage {
-        input: usage.input_tokens,
-        output: usage.output_tokens + usage.reasoning_tokens,
-        cache_read: usage.cache_read_tokens,
-        cache_write: usage.cache_write_tokens,
-        total: usage.input_tokens
-            + usage.output_tokens
-            + usage.reasoning_tokens
-            + usage.cache_read_tokens
-            + usage.cache_write_tokens,
-    }
-}
-
 /// Convert `StreamUsage` from the provider into session-level `MessageUsage`.
 fn usage_from_stream(
     usage: &StreamUsage,
@@ -1031,7 +970,7 @@ fn usage_from_stream(
         output_tokens: usage.completion_tokens,
         reasoning_tokens: usage.reasoning_tokens,
         // Anthropic/Bedrock `input_tokens` do not include cached usage; keep cache
-        // tokens explicit so total usage and compaction logic can account for them.
+        // tokens explicit so total usage can account for them.
         cache_write_tokens,
         cache_read_tokens,
         total_cost: 0.0, // Cost is computed separately
@@ -1605,23 +1544,10 @@ mod tests {
     }
 
     #[test]
-    fn test_overflow_detection_uses_model_limits() {
-        let usage = MessageUsage {
-            input_tokens: 124_000,
-            output_tokens: 2_000,
-            reasoning_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            total_cost: 0.0,
-        };
-        let limits = ModelLimits {
-            context: 128_000,
-            max_input: None,
-            max_output: 4_096,
-        };
-        let token_usage = token_usage_from_message_usage(&usage);
-        let engine = CompactionEngine::new(CompactionConfig::default());
-        assert!(engine.is_overflow(&token_usage, &limits));
+    fn test_default_compaction_policy_is_disabled() {
+        let config = crate::compaction::CompactionConfig::default();
+        assert!(!config.auto);
+        assert!(!config.prune);
     }
 
     #[test]

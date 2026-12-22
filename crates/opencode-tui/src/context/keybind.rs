@@ -165,7 +165,10 @@ impl KeybindRegistry {
         self.register("input_submit", Keybind::key(KeyCode::Enter));
         self.register("input_newline", Keybind::ctrl(KeyCode::Char('j')));
         self.register("input_newline_alt", Keybind::alt(KeyCode::Enter));
-        self.register("input_clear", Keybind::ctrl(KeyCode::Char('u')));
+        self.register(
+            "input_delete_to_line_start",
+            Keybind::ctrl(KeyCode::Char('u')),
+        );
         self.register("input_paste", Keybind::ctrl(KeyCode::Char('v')));
         self.register("input_copy", Keybind::ctrl_shift(KeyCode::Char('c')));
         self.register("input_cut", Keybind::ctrl_shift(KeyCode::Char('x')));
@@ -327,6 +330,22 @@ mod tests {
             "session_child_cycle",
             KeyCode::Char('j'),
             KeyModifiers::CONTROL,
+        ));
+    }
+
+    #[test]
+    fn input_delete_to_line_start_defaults_to_ctrl_u() {
+        let registry = KeybindRegistry::new();
+
+        assert!(registry.match_key(
+            "input_delete_to_line_start",
+            KeyCode::Char('u'),
+            KeyModifiers::CONTROL
+        ));
+        assert!(!registry.match_key(
+            "input_delete_to_line_start",
+            KeyCode::Char('u'),
+            KeyModifiers::NONE
         ));
     }
 

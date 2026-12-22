@@ -639,6 +639,7 @@ fn seed_hook_output(event: HookEvent, output: &mut Map<String, Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn test_parse_npm_spec() {
@@ -646,5 +647,70 @@ mod tests {
         assert_eq!(parse_npm_spec("foo"), ("foo", "*"));
         assert_eq!(parse_npm_spec("@scope/foo@2.0"), ("@scope/foo", "2.0"));
         assert_eq!(parse_npm_spec("@scope/foo"), ("@scope/foo", "*"));
+    }
+
+    fn test_runtime() -> Option<JsRuntime> {
+        match detect_runtime()? {
+            JsRuntime::Bun | JsRuntime::Deno => Some(detect_runtime()?),
+            JsRuntime::Node => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn large_frames_round_trip_through_plugin_host() {
+        let Some(runtime) = test_runtime() else {
+            eprintln!("skipping: bun/deno runtime not available");
+            return;
+        };
+
+        let dir = std::env::temp_dir().join(format!(
+            "opencode-plugin-host-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host_path = dir.join("plugin-host.ts");
+        std::fs::write(&host_path, HOST_SCRIPT).unwrap();
+        let plugin_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/echo-plugin.ts");
+        let plugin_spec = format!("file://{}", plugin_path.display());
+        let context = PluginContext {
+            worktree: "/tmp".to_string(),
+            directory: "/tmp".to_string(),
+            server_url: "http://127.0.0.1:1".to_string(),
+        };
+
+        let client = PluginSubprocess::spawn(
+            runtime,
+            host_path.to_str().unwrap(),
+            &plugin_spec,
+            context,
+            None,
+        )
+        .await
+        .expect("plugin host should start");
+
+        for size in [20_000usize, 128_000usize] {
+            let value = "x".repeat(size);
+            let input = serde_json::json!({ "tool": "bash", "big": value });
+            let output = serde_json::json!({ "args": { "command": value } });
+            let result = tokio::time::timeout(
+                Duration::from_secs(10),
+                client.invoke_hook("tool.execute.before", input, output),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("frame of {size} chars timed out"))
+            .expect("large hook frame should round-trip");
+            assert_eq!(result["args"]["command"].as_str().map(str::len), Some(size));
+        }
+
+        client
+            .shutdown()
+            .await
+            .expect("plugin host should shut down");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

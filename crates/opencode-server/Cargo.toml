@@ -39,3 +39,4 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 once_cell = { workspace = true }
 portable-pty = { workspace = true }
+libc = "0.2"

@@ -1551,13 +1551,26 @@ fn apply_post_load_transforms(config: &mut Config) {
         config.share = Some(crate::schema::ShareMode::Auto);
     }
 
-    // Apply flag overrides for compaction settings
-    if env::var("OPENCODE_DISABLE_AUTOCOMPACT").is_ok() {
-        let compaction = config.compaction.get_or_insert_with(Default::default);
-        compaction.auto = Some(false);
+    // Compaction is exclusively user-initiated via `/compact`; automatic
+    // compaction and pruning are permanently disabled (BUG-128). Keep the
+    // legacy config fields parse-compatible but inert so existing configs do
+    // not break, and warn once per load when they request automatic behavior.
+    if env::var("OPENCODE_DISABLE_AUTOCOMPACT").is_ok()
+        || env::var("OPENCODE_DISABLE_PRUNE").is_ok()
+    {
+        tracing::warn!(
+            "OPENCODE_DISABLE_AUTOCOMPACT/OPENCODE_DISABLE_PRUNE are deprecated and inert: \
+             ORT never compacts automatically; use /compact"
+        );
     }
-    if env::var("OPENCODE_DISABLE_PRUNE").is_ok() {
-        let compaction = config.compaction.get_or_insert_with(Default::default);
+    if let Some(compaction) = config.compaction.as_mut() {
+        if compaction.auto == Some(true) || compaction.prune == Some(true) {
+            tracing::warn!(
+                "compaction.auto/compaction.prune are deprecated and ignored: ORT never \
+                 compacts automatically; use /compact"
+            );
+        }
+        compaction.auto = Some(false);
         compaction.prune = Some(false);
     }
 
@@ -3096,5 +3109,55 @@ theme = "dark"
             Some("anthropic/claude-3-5-sonnet")
         );
         assert_eq!(written.theme.as_deref(), Some("dark"));
+    }
+
+    #[test]
+    fn automatic_compaction_config_is_parse_compatible_but_inert() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let old_config_dir = std::env::var_os("OPENCODE_CONFIG_DIR");
+        let old_config_content = std::env::var_os("OPENCODE_CONFIG_CONTENT");
+        let old_autocompact = std::env::var_os("OPENCODE_DISABLE_AUTOCOMPACT");
+        let old_prune = std::env::var_os("OPENCODE_DISABLE_PRUNE");
+        let temp = TestDir::new("opencode_compaction_inert");
+        std::env::remove_var("OPENCODE_CONFIG_DIR");
+        std::env::set_var(
+            "OPENCODE_CONFIG_CONTENT",
+            r#"{"compaction":{"auto":true,"prune":true}}"#,
+        );
+        std::env::set_var("OPENCODE_DISABLE_AUTOCOMPACT", "1");
+        std::env::set_var("OPENCODE_DISABLE_PRUNE", "1");
+
+        let loaded = {
+            let mut loader = ConfigLoader::new();
+            loader.load_all(&temp.path).map(|_| loader.config().clone())
+        };
+
+        if let Some(value) = old_config_dir {
+            std::env::set_var("OPENCODE_CONFIG_DIR", value);
+        } else {
+            std::env::remove_var("OPENCODE_CONFIG_DIR");
+        }
+        if let Some(value) = old_config_content {
+            std::env::set_var("OPENCODE_CONFIG_CONTENT", value);
+        } else {
+            std::env::remove_var("OPENCODE_CONFIG_CONTENT");
+        }
+        if let Some(value) = old_autocompact {
+            std::env::set_var("OPENCODE_DISABLE_AUTOCOMPACT", value);
+        } else {
+            std::env::remove_var("OPENCODE_DISABLE_AUTOCOMPACT");
+        }
+        if let Some(value) = old_prune {
+            std::env::set_var("OPENCODE_DISABLE_PRUNE", value);
+        } else {
+            std::env::remove_var("OPENCODE_DISABLE_PRUNE");
+        }
+
+        let config = loaded.expect("config should load");
+        let compaction = config
+            .compaction
+            .expect("compaction section remains parseable");
+        assert_eq!(compaction.auto, Some(false));
+        assert_eq!(compaction.prune, Some(false));
     }
 }

@@ -2027,8 +2027,8 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                         }
                         MessagePart::Compaction { summary } => {
                             // Render a distinct "Session compacted" block so a
-                            // manual `/compact` and automatic compaction look the
-                            // same and the user can see history was replaced.
+                            // manual `/compact` is visible and the user can see
+                            // history was replaced.
                             if prev_was_text || prev_was_tool {
                                 append_message_lines(
                                     &mut lines,

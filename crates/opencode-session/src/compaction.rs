@@ -34,9 +34,9 @@ pub struct CompactionConfig {
 impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
-            auto: true,
+            auto: false,
             reserved: None,
-            prune: true,
+            prune: false,
         }
     }
 }
@@ -1143,9 +1143,46 @@ mod tests {
     #[test]
     fn test_compaction_config_default() {
         let config = CompactionConfig::default();
-        assert!(config.auto);
-        assert!(config.prune);
+        assert!(!config.auto);
+        assert!(!config.prune);
         assert!(config.reserved.is_none());
+    }
+
+    #[test]
+    fn test_default_config_disables_overflow_and_prune() {
+        let engine = CompactionEngine::default();
+        let usage = TokenUsage::new(1_000, 5_000);
+        let limits = ModelLimits {
+            context: 1000,
+            max_input: None,
+            max_output: 100,
+        };
+        assert!(!engine.is_overflow(&usage, &limits));
+
+        let mut messages = vec![
+            MessageForPrune {
+                role: "user".to_string(),
+                parts: vec![],
+                summary: false,
+            },
+            MessageForPrune {
+                role: "user".to_string(),
+                parts: vec![],
+                summary: false,
+            },
+            MessageForPrune {
+                role: "assistant".to_string(),
+                parts: vec![PruneToolPart {
+                    id: "p1".to_string(),
+                    tool: "read_file".to_string(),
+                    output: "x".repeat(200_000),
+                    status: ToolPartStatus::Completed,
+                    compacted: None,
+                }],
+                summary: false,
+            },
+        ];
+        assert!(engine.prune(&mut messages).is_empty());
     }
 
     #[test]
@@ -1177,7 +1214,10 @@ mod tests {
 
     #[test]
     fn test_is_overflow_exceeded() {
-        let engine = CompactionEngine::default();
+        let engine = CompactionEngine::new(CompactionConfig {
+            auto: true,
+            ..Default::default()
+        });
         let usage = TokenUsage::new(120000, 5000);
         let limits = ModelLimits {
             context: 128000,
@@ -1281,7 +1321,10 @@ mod tests {
 
     #[test]
     fn test_prune_skips_non_completed() {
-        let engine = CompactionEngine::default();
+        let engine = CompactionEngine::new(CompactionConfig {
+            prune: true,
+            ..Default::default()
+        });
         let mut messages = vec![
             MessageForPrune {
                 role: "user".to_string(),
@@ -1311,7 +1354,10 @@ mod tests {
 
     #[test]
     fn test_is_overflow_total_fallback() {
-        let engine = CompactionEngine::default();
+        let engine = CompactionEngine::new(CompactionConfig {
+            auto: true,
+            ..Default::default()
+        });
         // total is 0, so fallback to input + output + cache_read + cache_write
         let usage = TokenUsage {
             input: 100_000,

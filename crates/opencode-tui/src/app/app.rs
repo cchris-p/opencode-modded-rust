@@ -76,6 +76,14 @@ fn can_start_stream_sync(last_sync: Instant, now: Instant) -> bool {
     now.saturating_duration_since(last_sync) >= STREAM_SYNC_MIN_INTERVAL
 }
 
+/// True when a server `tui.exit` request targets the TUI's active session.
+///
+/// A close event for any other session id must be ignored so one session's
+/// close request can never close another session's TUI.
+fn session_close_matches_active(active_session_id: Option<&str>, requested: &str) -> bool {
+    active_session_id == Some(requested)
+}
+
 /// True when `session_id` is `active_session_id` or descends from it through
 /// parent links. Used so an external reply to a child/subagent permission ask
 /// refreshes the parent session's TUI prompt without touching unrelated sessions.
@@ -772,7 +780,7 @@ impl App {
                         return Ok(());
                     }
                     self.slash_popup.close();
-                    self.prompt.clear();
+                    self.prompt.clear_with_retention();
                     return Ok(());
                 }
 
@@ -994,8 +1002,8 @@ impl App {
                     self.context.toggle_terminal_output();
                     return Ok(());
                 }
-                if self.matches_keybind("input_clear", *key) {
-                    self.prompt.clear();
+                if self.matches_keybind("input_delete_to_line_start", *key) {
+                    self.prompt.delete_to_line_start();
                     return Ok(());
                 }
                 if self.matches_keybind("input_newline", *key)
@@ -1256,6 +1264,15 @@ impl App {
                         }
                     }
                 }
+                CustomEvent::StateChanged(StateChange::SessionCloseRequested { session_id }) => {
+                    if session_close_matches_active(
+                        self.current_session_id().as_deref(),
+                        session_id,
+                    ) {
+                        self.state = AppState::Exiting;
+                        self.event_caused_change = true;
+                    }
+                }
                 CustomEvent::StateChanged(StateChange::SessionUpdated(session_id)) => {
                     trace::record_session_updated();
                     if let Route::Session { session_id: active } = self.context.current_route() {
@@ -1345,10 +1362,8 @@ impl App {
                                 self.pending_update = None;
                                 self.context.set_update_notice(None);
                                 if self.update_dialog.is_open() {
-                                    self.update_dialog.set_available(None);
-                                    self.update_dialog.set_status(Some(
-                                        "Installed. Restart the session to apply.".to_string(),
-                                    ));
+                                    self.update_dialog
+                                        .set_installed("Installed. Restart the session to apply.");
                                 }
                                 self.event_caused_change = true;
                                 return Ok(());
@@ -1358,8 +1373,9 @@ impl App {
                             if update.dismissed {
                                 self.context.set_update_notice(None);
                             } else {
+                                let display_version = update::display_version(&update.version);
                                 self.context.set_update_notice(Some(UpdateNotice {
-                                    version: update.version.clone(),
+                                    version: display_version.to_string(),
                                     rev: update.rev.clone(),
                                     hotkey: hotkey.clone(),
                                 }));
@@ -1367,7 +1383,7 @@ impl App {
                                     ToastVariant::Info,
                                     &format!(
                                         "Update available: {} ({}) - press {}",
-                                        update.version,
+                                        display_version,
                                         short_rev(&update.rev),
                                         hotkey
                                     ),
@@ -2484,7 +2500,7 @@ impl App {
     fn execute_command_action(&mut self, action: CommandAction) -> anyhow::Result<()> {
         match action {
             CommandAction::SubmitPrompt => self.submit_prompt()?,
-            CommandAction::ClearPrompt => self.prompt.clear(),
+            CommandAction::ClearPrompt => self.prompt.clear_with_retention(),
             CommandAction::PasteClipboard => self.paste_clipboard_to_prompt(),
             CommandAction::CopyPrompt => self.copy_prompt_to_clipboard(),
             CommandAction::CutPrompt => self.cut_prompt_to_clipboard(),
@@ -3049,15 +3065,18 @@ impl App {
             self.pending_update = None;
             self.context.set_update_notice(None);
             self.toast.show(ToastVariant::Success, &message, 8000);
+            if self.update_dialog.is_open() {
+                self.update_dialog.set_installed(message);
+            }
         } else {
             self.toast.show(
                 ToastVariant::Error,
                 &format!("Update failed: {}", message),
                 8000,
             );
-        }
-        if self.update_dialog.is_open() {
-            self.update_dialog.set_status(Some(message));
+            if self.update_dialog.is_open() {
+                self.update_dialog.set_status(Some(message));
+            }
         }
         self.event_caused_change = true;
     }
@@ -3082,6 +3101,7 @@ impl App {
     }
 
     fn open_update_dialog(&mut self) {
+        self.installed_info = update::installed_info(&self.update_config);
         self.update_dialog.open(
             &self.installed_info.version,
             self.installed_info.rev.as_deref(),
@@ -3708,7 +3728,7 @@ impl App {
             input_command_action(self.prompt.get_input())
         };
         if let Some(action) = command {
-            self.prompt.clear();
+            let _ = self.prompt.take_input();
             return self.execute_command_action(action);
         }
         let input = self.prompt.take_input();
@@ -6955,6 +6975,16 @@ fn forward_server_event(data_lines: &[String], event_tx: &Sender<Event>) {
         .and_then(|item| item.as_str())
         .or_else(|| value.get("sessionId").and_then(|item| item.as_str()));
     match event_type {
+        Some("tui.exit") => {
+            let Some(session_id) = session_id else {
+                return;
+            };
+            let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+                StateChange::SessionCloseRequested {
+                    session_id: session_id.to_string(),
+                },
+            )));
+        }
         Some("session.updated") => {
             let Some(session_id) = session_id else {
                 return;
@@ -7352,6 +7382,35 @@ mod tests {
             }
             other => panic!("unexpected event: {:?}", other),
         }
+    }
+
+    #[test]
+    fn tui_exit_event_forwards_session_close_requested() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        forward_server_event(
+            &[r#"{"type":"tui.exit","sessionID":"ses_close"}"#.to_string()],
+            &tx,
+        );
+        match rx.try_recv() {
+            Ok(Event::Custom(CustomEvent::StateChanged(StateChange::SessionCloseRequested {
+                session_id,
+            }))) => assert_eq!(session_id, "ses_close"),
+            other => panic!("unexpected event: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn tui_exit_event_without_session_id_is_ignored() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        forward_server_event(&[r#"{"type":"tui.exit"}"#.to_string()], &tx);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn session_close_only_matches_the_active_session() {
+        assert!(session_close_matches_active(Some("ses_a"), "ses_a"));
+        assert!(!session_close_matches_active(Some("ses_a"), "ses_b"));
+        assert!(!session_close_matches_active(None, "ses_a"));
     }
 
     #[test]

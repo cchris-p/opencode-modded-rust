@@ -5,9 +5,9 @@ priority: "P1"
 type: "chore"
 area: "INFRA"
 spec: "README.md"
-status: "qa"
+status: "done"
 created: "2026-11-05"
-updated: "2026-11-08"
+updated: "2026-12-17"
 ---
 
 # Make The Stable Main Release The Default ORT Channel
@@ -99,3 +99,19 @@ Verified locally (`ort-install --dry-run`): stable (bootstrap) and preview resol
 Remaining QA gate: after the first stable release exists, re-run `ort-install --dry-run`
 with the default channel and confirm it resolves `v*` (not `native-artifacts`), and confirm a
 stable-configured machine does not move when the rolling tag changes.
+
+## QA Pass — 2026-12-17
+
+- Re-ran the remaining channel gate with `~/standards/utilities/ort-install`:
+  - Empty `ORT_BIN_ROOT` + default channel: `ort-install --dry-run` resolved
+    `https://github.com/cchris-p/opencode-modded-rust/releases/download/v0.1.21/...`
+    (stable `v*`, not `native-artifacts`).
+  - Empty `ORT_BIN_ROOT` + `--channel preview --dry-run`: resolved
+    `https://github.com/cchris-p/opencode-modded-rust/releases/download/native-artifacts/...`
+  - Real host root (installed stable rev `cd98299b...`): default stable dry-run
+    printed the current binary path (no update); `--channel preview --dry-run`
+    reported `update available: cd98299b... -> 672792ba...` (rolling rev), and
+    `~/.local/share/ort/.channel` remained `stable` (dry-run does not persist).
+- Confirms: default resolves stable, preview is opt-in, and a stable-configured
+  machine does not follow a rolling-tag move. Passed the remaining QA gate;
+  promotion `qa -> done` recorded 2026-12-17.

@@ -187,6 +187,15 @@ pub fn short_rev(rev: &str) -> &str {
     &rev[..end]
 }
 
+/// Human-readable version label without a leading `v` on numeric tags.
+pub fn display_version(version: &str) -> &str {
+    version
+        .strip_prefix('v')
+        .or_else(|| version.strip_prefix('V'))
+        .filter(|rest| rest.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .unwrap_or(version)
+}
+
 pub fn check(config: &UpdateConfig) -> CheckOutcome {
     check_impl(config, now_unix(), false)
 }
@@ -213,7 +222,7 @@ fn check_impl(config: &UpdateConfig, now: i64, force: bool) -> CheckOutcome {
         && cache.channel == config.channel.as_str()
         && is_throttled(cache.last_attempt, now, config.interval)
     {
-        return cached_outcome(&cache, installed_rev, config.channel);
+        return cached_outcome(&cache, installed_rev, &installed.version, config.channel);
     }
 
     let client = match reqwest::blocking::Client::builder()
@@ -283,11 +292,21 @@ pub fn install(config: &UpdateConfig, update: &AvailableUpdate) -> InstallReport
         }
     };
     if output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if install_stdout_is_noop(&stdout) {
+            return InstallReport {
+                success: true,
+                message: format!(
+                    "Already up to date ({}). No restart needed.",
+                    display_version(&update.version)
+                ),
+            };
+        }
         InstallReport {
             success: true,
             message: format!(
                 "Installed {} ({}). Restart the session to apply.",
-                update.version,
+                display_version(&update.version),
                 short_rev(&update.rev)
             ),
         }
@@ -301,6 +320,21 @@ pub fn install(config: &UpdateConfig, update: &AvailableUpdate) -> InstallReport
         };
         InstallReport::failure(message)
     }
+}
+
+/// `ort-install --quiet` prints `.../bin/current/...` when the installed
+/// revision already matches the published revision (no-op) and
+/// `.../bin/<rev>/...` when it actually installed a new revision.
+fn install_stdout_is_noop(stdout: &str) -> bool {
+    stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(Path::new)
+        .and_then(|path| path.parent())
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        == Some("current")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -390,6 +424,27 @@ fn get_text(
     response.text().map_err(|_| ())
 }
 
+/// True when the published version should not be offered as an update.
+/// Downgrades are suppressed on every channel; on stable a different revision
+/// carrying the same semantic version is also suppressed so a development
+/// build does not prompt for the same-number release tag. Preview keeps
+/// comparing revisions because its published version is the `preview` label.
+fn version_is_not_an_update(
+    installed_version: &str,
+    published_version: &str,
+    channel: Channel,
+) -> bool {
+    match (
+        parse_version(published_version),
+        parse_version(installed_version),
+    ) {
+        (Some(remote), Some(local)) => {
+            remote < local || (remote == local && channel == Channel::Stable)
+        }
+        _ => false,
+    }
+}
+
 fn decide(
     installed_rev: &str,
     installed_version: &str,
@@ -401,13 +456,8 @@ fn decide(
     if published_rev == installed_rev {
         return CheckOutcome::NoUpdate;
     }
-    if let (Some(remote), Some(local)) = (
-        parse_version(&published.version),
-        parse_version(installed_version),
-    ) {
-        if remote < local {
-            return CheckOutcome::NoUpdate;
-        }
+    if version_is_not_an_update(installed_version, &published.version, channel) {
+        return CheckOutcome::NoUpdate;
     }
     CheckOutcome::Available(AvailableUpdate {
         version: published.version.clone(),
@@ -418,7 +468,12 @@ fn decide(
     })
 }
 
-fn cached_outcome(cache: &Cache, installed_rev: &str, channel: Channel) -> CheckOutcome {
+fn cached_outcome(
+    cache: &Cache,
+    installed_rev: &str,
+    installed_version: &str,
+    channel: Channel,
+) -> CheckOutcome {
     let (Some(tag), Some(version), Some(rev)) = (
         cache.tag.as_deref(),
         cache.version.as_deref(),
@@ -426,7 +481,7 @@ fn cached_outcome(cache: &Cache, installed_rev: &str, channel: Channel) -> Check
     ) else {
         return CheckOutcome::NoUpdate;
     };
-    if rev == installed_rev {
+    if rev == installed_rev || version_is_not_an_update(installed_version, version, channel) {
         return CheckOutcome::NoUpdate;
     }
     CheckOutcome::Available(AvailableUpdate {
@@ -785,7 +840,7 @@ mod tests {
         assert_eq!(loaded.last_attempt, 42);
         assert_eq!(loaded.rev.as_deref(), Some("bbbb2222"));
 
-        let outcome = cached_outcome(&loaded, "aaaa1111", Channel::Stable);
+        let outcome = cached_outcome(&loaded, "aaaa1111", "0.1.4", Channel::Stable);
         match outcome {
             CheckOutcome::Available(update) => {
                 assert_eq!(update.rev, "bbbb2222");
@@ -794,7 +849,7 @@ mod tests {
             other => panic!("expected cached update, got {other:?}"),
         }
         assert_eq!(
-            cached_outcome(&loaded, "bbbb2222", Channel::Stable),
+            cached_outcome(&loaded, "bbbb2222", "0.1.4", Channel::Stable),
             CheckOutcome::NoUpdate
         );
     }
@@ -818,5 +873,86 @@ mod tests {
     fn short_rev_is_seven_chars() {
         assert_eq!(short_rev("cc9befa1"), "cc9befa");
         assert_eq!(short_rev("abc"), "abc");
+    }
+
+    #[test]
+    fn display_version_strips_v_prefix_only_for_versions() {
+        assert_eq!(display_version("v0.1.5"), "0.1.5");
+        assert_eq!(display_version("V1.2.3"), "1.2.3");
+        assert_eq!(display_version("preview"), "preview");
+        assert_eq!(display_version("vendor"), "vendor");
+    }
+
+    #[test]
+    fn decide_suppresses_same_semantic_version_on_stable() {
+        let out = decide(
+            "aaaa1111",
+            "0.1.21",
+            &published("v0.1.21", "v0.1.21"),
+            "bbbb2222",
+            Channel::Stable,
+            None,
+        );
+        assert_eq!(out, CheckOutcome::NoUpdate);
+    }
+
+    #[test]
+    fn cached_outcome_suppresses_same_semantic_version_on_stable() {
+        let cache = Cache {
+            last_attempt: 42,
+            channel: "stable".to_string(),
+            tag: Some("v0.1.21".to_string()),
+            version: Some("v0.1.21".to_string()),
+            rev: Some("bbbb2222".to_string()),
+            dismissed_rev: None,
+        };
+        assert_eq!(
+            cached_outcome(&cache, "aaaa1111", "0.1.21", Channel::Stable),
+            CheckOutcome::NoUpdate
+        );
+    }
+
+    #[test]
+    fn install_stdout_noop_detection() {
+        assert!(install_stdout_is_noop(
+            "/root/bin/current/opencode-modded-rust\n"
+        ));
+        assert!(!install_stdout_is_noop(
+            "/root/bin/bbbb2222/opencode-modded-rust\n"
+        ));
+        assert!(!install_stdout_is_noop(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_reports_noop_as_already_up_to_date() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir("noop-install");
+        let helper = root.join("ort-install");
+        fs::write(
+            &helper,
+            "#!/bin/sh\nprintf '%s\\n' \"$ORT_BIN_ROOT/bin/current/opencode-modded-rust\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = UpdateConfig::for_test(root.join("cache.json"), root.clone());
+        config.ort_install = Some(helper);
+        let report = install(
+            &config,
+            &AvailableUpdate {
+                version: "v0.1.5".to_string(),
+                tag: "v0.1.5".to_string(),
+                rev: "bbbb2222".to_string(),
+                channel: Channel::Stable,
+                dismissed: false,
+            },
+        );
+        assert!(report.success);
+        assert!(
+            report.message.contains("Already up to date"),
+            "{}",
+            report.message
+        );
+        assert!(report.message.contains("0.1.5"), "{}", report.message);
     }
 }

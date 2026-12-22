@@ -153,6 +153,20 @@ The correctness criterion is strict: an incrementally updated map must be equiva
   IR + InfoBlock rebuild per batch. The shared ignore policy (`SCOPE-018`) filters events
   and initial discovery; unsupported/prose paths never enter the code map.
 - Idle eviction uses a TTL (`sweep`/`sweep_idle`) and `shutdown` joins every worker.
+- The derived registry/search snapshot is persisted under the user cache directory
+  (`opencode/scopemux/maps/<root-key>/`) and keyed by the core/query/format version and
+  file content fingerprints. A valid snapshot is restored without reparsing; a
+  changed/missing/corrupt snapshot rebuilds cleanly. The cache holds only disposable
+  derived state, never durable plan nodes.
+- A periodic reconcile tick (`workspaceIntelligence.map.refreshIntervalMs`) complements
+  the watcher and reuses the same incremental path. Explicit `relevantRepos` roots are
+  separate registry maps merged by the retrieval provider, with no cross-root graph
+  edges.
+- The search index includes a tokenized keyword postings index (field weights,
+  workspace IDF/BM25-style scoring) and a compact deterministic top-keyword list per
+  InfoBlock. Core owns tokenization and query scoring; provider search returns matched
+  terms in candidate provenance. Grep remains the fallback for exact/regex and prose or
+  unsupported paths.
 - Creation failure (missing root, engine/watcher failure) is reported as `Unavailable`.
   A failed incremental update keeps the previous map and marks freshness `stale`; it never
   silently presents old nodes as fresh.

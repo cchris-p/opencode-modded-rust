@@ -111,7 +111,7 @@ Show full options:
 Frequently used (both TUI and run):
 
 - `-m, --model <MODEL>` – Set model
-- `-c, --continue` – Continue latest session
+- `-c, --continue` – Continue the most recently exited session (running sessions are skipped)
 - `-s, --session <SESSION>` – Continue specific session
 - `--fork` – Fork session
 - `--agent <AGENT>` – Set agent (default: `build`)

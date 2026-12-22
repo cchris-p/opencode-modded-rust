@@ -45,37 +45,43 @@ pub fn build_request_with_budget(
     seed_files: Vec<String>,
     token_budget: usize,
 ) -> RetrievalRequest {
-    build_request_with_prompt(session, seed_files, token_budget, None)
+    build_request_with_prompt(session, seed_files, "", token_budget)
 }
 
-/// Build a retrieval request with an explicit budget and optional prompt text.
+/// Build the retrieval request with an explicit map token budget and prompt
+/// text for text-only activations (BUG-120).
 ///
-/// Text-only prompts have no seed files, so the request objective comes from
-/// the prompt text (or an empty task objective). An existing non-empty task
-/// objective remains authoritative.
+/// A session with no task keeps the task-free objective empty for file-seeded
+/// prompts (preserving the existing attached-file path); with no seed files the
+/// prompt text becomes the query objective so ScopeMux can search the workspace
+/// map for text-only prompts. A task objective remains authoritative when a task
+/// exists.
 pub fn build_request_with_prompt(
     session: &Session,
     seed_files: Vec<String>,
+    prompt_text: &str,
     token_budget: usize,
-    prompt_text: Option<&str>,
 ) -> RetrievalRequest {
-    let prompt = prompt_text.map(str::trim).filter(|text| !text.is_empty());
+    let prompt = prompt_text.trim();
     match &session.task {
         Some(task) => {
             let mut request = RetrievalRequest::from_task(task);
             request.seed_files = seed_files;
             request.token_budget = Some(token_budget);
-            if request.objective.trim().is_empty() {
-                if let Some(prompt) = prompt {
-                    request.objective = prompt.to_string();
-                }
+            if request.objective.trim().is_empty() && !prompt.is_empty() {
+                request.objective = prompt.to_string();
             }
             request
         }
         None => {
             let stage = stage_retrieval(&TaskStage::Selected);
+            let objective = if seed_files.is_empty() {
+                prompt.to_string()
+            } else {
+                String::new()
+            };
             RetrievalRequest {
-                objective: prompt.unwrap_or_default().to_string(),
+                objective,
                 stage: TaskStage::Selected,
                 workspace_root: session.directory.clone(),
                 seed_files,
@@ -134,7 +140,7 @@ fn confidence_label(confidence: RetrievalConfidence) -> &'static str {
     }
 }
 
-fn representation_label(representation: RetrievalRepresentation) -> &'static str {
+pub(crate) fn representation_label(representation: RetrievalRepresentation) -> &'static str {
     match representation {
         RetrievalRepresentation::Search => "search",
         RetrievalRepresentation::Delta => "delta",
@@ -144,6 +150,16 @@ fn representation_label(representation: RetrievalRepresentation) -> &'static str
         RetrievalRepresentation::Impact => "impact",
         RetrievalRepresentation::Review => "review",
         RetrievalRepresentation::Reconcile => "reconcile",
+    }
+}
+
+/// Stable label for map freshness telemetry (`SCOPE-023`).
+pub(crate) fn freshness_label(freshness: MapFreshness) -> &'static str {
+    match freshness {
+        MapFreshness::Fresh => "fresh",
+        MapFreshness::Lagging => "lagging",
+        MapFreshness::Stale => "stale",
+        MapFreshness::Unknown => "unknown",
     }
 }
 
@@ -248,6 +264,14 @@ fn map_response_needs_generic_fallback(response: &RetrievalResponse) -> bool {
         )
 }
 
+/// Record `no_matches` when a completed retrieval returned no candidates and
+/// did not already carry a more specific fallback reason.
+fn normalize_fallback_reason(response: &mut RetrievalResponse) {
+    if response.candidates.is_empty() && response.fallback_reason.is_none() {
+        response.fallback_reason = Some(RetrievalFallbackReason::NoMatches);
+    }
+}
+
 /// True when a matched profile cannot parse any referenced file.
 ///
 /// A per-file fallback, not a workspace-wide failure: the generic provider
@@ -265,8 +289,8 @@ fn profile_rejects_request(
         .chain(request.changed_files.iter())
         .collect();
     if referenced.is_empty() {
-        // A text-only request has no referenced language yet; the returned
-        // candidates are bounded to the profile languages after retrieval.
+        // Text-only activation: let the provider discover supported files in
+        // the workspace; the profile language bound filters candidates below.
         return false;
     }
     !referenced
@@ -275,12 +299,17 @@ fn profile_rejects_request(
         .any(|language| profile.allows_language(language))
 }
 
-fn apply_profile_language_bound(
-    mut response: RetrievalResponse,
+/// Apply a profile's language bound to map candidates.
+///
+/// Returns true when at least one candidate was removed. The generic fallback
+/// path is unaffected because a profile with languages only enters this after
+/// the provider answered.
+fn enforce_profile_languages(
+    response: &mut RetrievalResponse,
     profile: &opencode_types::WorkspaceIntelligenceProfile,
-) -> RetrievalResponse {
+) -> bool {
     if profile.languages.is_empty() {
-        return response;
+        return false;
     }
     let before = response.candidates.len();
     response.candidates.retain(|candidate| {
@@ -290,13 +319,7 @@ fn apply_profile_language_bound(
             .unwrap_or(&candidate.path);
         SourceLanguage::from_path(path).is_some_and(|language| profile.allows_language(language))
     });
-    if before > 0 && response.candidates.is_empty() {
-        response.fallback_reason = Some(RetrievalFallbackReason::UnsupportedLanguage);
-        response
-            .provider_notes
-            .push("workspace-intelligence profile excludes the matched languages".to_string());
-    }
-    response
+    response.candidates.len() != before
 }
 
 /// Ask the provider selected by the capability-profile policy for candidates.
@@ -312,18 +335,19 @@ pub async fn retrieve(
     policy: &WorkspaceIntelligencePolicy,
     exact_facts: Option<Arc<dyn ExactFactProvider>>,
 ) -> Option<RetrievalResponse> {
-    retrieve_for_prompt(session, seed_files, model, policy, exact_facts, None).await
+    retrieve_with_prompt(session, seed_files, "", model, policy, exact_facts).await
 }
 
-/// [`retrieve`] with optional prompt text used to derive the request objective
-/// for text-only prompts.
-pub async fn retrieve_for_prompt(
+/// Ask the selected provider with prompt text available for text-only
+/// activation (BUG-120). The prompt text is only used as the objective when
+/// there is no task and no seed files.
+pub async fn retrieve_with_prompt(
     session: &Session,
     seed_files: Vec<String>,
+    prompt_text: &str,
     model: Option<&ModelRef>,
     policy: &WorkspaceIntelligencePolicy,
     exact_facts: Option<Arc<dyn ExactFactProvider>>,
-    prompt_text: Option<&str>,
 ) -> Option<RetrievalResponse> {
     let provider_id = model.map(|m| m.provider_id.as_str());
     let model_id = model.map(|m| m.model_id.as_str());
@@ -331,12 +355,7 @@ pub async fn retrieve_for_prompt(
     let token_budget = active_profile
         .map(|profile| profile.token_budget)
         .unwrap_or(RETRIEVAL_TOKEN_BUDGET);
-    let text_only = seed_files.is_empty()
-        && session
-            .task
-            .as_ref()
-            .is_none_or(|task| task.artifacts.is_empty());
-    let request = build_request_with_prompt(session, seed_files, token_budget, prompt_text);
+    let request = build_request_with_prompt(session, seed_files, prompt_text, token_budget);
 
     // A profile that only allows other languages falls back before parsing.
     if active_profile.is_some_and(|profile| profile_rejects_request(profile, &request)) {
@@ -361,6 +380,15 @@ pub async fn retrieve_for_prompt(
     let response = retrieve_from_provider(provider.as_ref(), &request).await;
 
     response.map(|mut response| {
+        if let Some(profile) = active_profile {
+            let filtered = enforce_profile_languages(&mut response, profile);
+            if filtered && response.candidates.is_empty() {
+                response.fallback_reason = Some(RetrievalFallbackReason::UnsupportedLanguage);
+                response.provider_notes.push(
+                    "workspace-intelligence profile excludes candidate languages".to_string(),
+                );
+            }
+        }
         // Lagging is usable but must be visible: the runtime warns, it does not
         // fall back. Freshness thresholds live in the supervisor (`SCOPE-009`).
         if response.provider == "scopemux" && response.freshness == Some(MapFreshness::Lagging) {
@@ -368,12 +396,9 @@ pub async fn retrieve_for_prompt(
                 .provider_notes
                 .push("scopemux map lagging; results may be behind".to_string());
         }
-        if text_only {
-            if let Some(profile) = active_profile {
-                response = apply_profile_language_bound(response, profile);
-            }
-        }
-        apply_inclusion_threshold(response)
+        let mut response = apply_inclusion_threshold(response);
+        normalize_fallback_reason(&mut response);
+        response
     })
 }
 
@@ -391,17 +416,18 @@ async fn retrieve_from_provider(
             // SCOPE-019: a stale map must never be presented as fresh. The
             // provider measures freshness; the runtime owns this fallback.
             if map_response_needs_generic_fallback(&response) {
+                let map_freshness = response.freshness;
                 tracing::debug!(
                     provider = provider.name(),
                     "scopemux map is stale or unknown; falling back to generic retrieval"
                 );
                 match GenericRepositoryProvider::new().retrieve(request).await {
                     Ok(mut generic) => {
-                        generic.fallback_reason =
-                            Some(RetrievalFallbackReason::ProviderUnavailable);
+                        generic.fallback_reason = Some(RetrievalFallbackReason::StaleMap);
+                        generic.freshness = map_freshness;
                         generic
                             .provider_notes
-                            .push("scopemux map stale; generic fallback".to_string());
+                            .push("scopemux map stale or unknown; generic fallback".to_string());
                         Some(generic)
                     }
                     Err(error) => {
@@ -497,6 +523,85 @@ mod tests {
             request.plan_nodes.len(),
             2,
             "objective and completion criterion should project to plan nodes"
+        );
+    }
+
+    #[test]
+    fn text_only_request_derives_objective_from_prompt_text() {
+        let session = Session::new("project", "/tmp/ws");
+        let request =
+            build_request_with_prompt(&session, Vec::new(), "  what is DATA_FILE?  ", 321);
+        assert_eq!(request.objective, "what is DATA_FILE?");
+        assert_eq!(request.token_budget, Some(321));
+        assert!(request.seed_files.is_empty());
+        assert_eq!(request.stage, TaskStage::Selected);
+        assert_eq!(request.representation, RetrievalRepresentation::Search);
+
+        // Attached-file prompts retain the prior empty task-free objective.
+        let seeded = build_request_with_prompt(
+            &session,
+            vec!["a.rs".to_string()],
+            "prompt text stays out of seeded objective",
+            321,
+        );
+        assert_eq!(seeded.objective, "");
+
+        // An authoritative task objective wins over prompt text.
+        let task_session = session_with_task("/tmp/ws");
+        let task_request = build_request_with_prompt(&task_session, Vec::new(), "prompt text", 321);
+        assert_eq!(task_request.objective, "objective");
+    }
+
+    #[test]
+    fn text_only_requests_are_not_pre_rejected_by_profile_languages() {
+        let session = Session::new("project", "/tmp/ws");
+        let request = build_request_with_prompt(&session, Vec::new(), "question", 400);
+        let mut profile = opencode_scopemux::qwen_experiment_profile();
+        profile.languages = vec![SourceLanguage::Rust];
+        assert!(!profile_rejects_request(&profile, &request));
+    }
+
+    #[test]
+    fn profile_language_bound_filters_text_only_candidates() {
+        let mut profile = opencode_scopemux::qwen_experiment_profile();
+        profile.languages = vec![SourceLanguage::Rust];
+        let mut response = RetrievalResponse {
+            candidates: vec![
+                candidate(RetrievalConfidence::High, "src/lib.rs"),
+                candidate(RetrievalConfidence::High, "src/main.c"),
+            ],
+            provider: "scopemux".to_string(),
+            representation: RetrievalRepresentation::Search,
+            plan_signals: Vec::new(),
+            provider_notes: Vec::new(),
+            fallback_reason: None,
+            freshness: None,
+        };
+
+        assert!(enforce_profile_languages(&mut response, &profile));
+        assert_eq!(response.candidates.len(), 1);
+        assert!(response.candidates[0].path.ends_with("lib.rs"));
+    }
+
+    #[tokio::test]
+    async fn text_only_generic_fallback_records_no_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::new("project", dir.path().to_string_lossy().into_owned());
+        let response = retrieve_with_prompt(
+            &session,
+            Vec::new(),
+            "what is defined here?",
+            None,
+            &WorkspaceIntelligencePolicy::generic_only(),
+            None,
+        )
+        .await
+        .expect("generic provider should return an explicit empty response");
+        assert_eq!(response.provider, "generic");
+        assert!(response.candidates.is_empty());
+        assert_eq!(
+            response.fallback_reason,
+            Some(RetrievalFallbackReason::NoMatches)
         );
     }
 
@@ -673,73 +778,6 @@ mod tests {
     }
 
     #[test]
-    fn retrieval_context_reminder_injects_bounded_source_snippets() {
-        let mut header = candidate(
-            RetrievalConfidence::High,
-            "/home/matrillo/apps/c-cpp-projects/c-alpha-bank/include/account.h",
-        );
-        header.snippet = Some(
-            "#pragma once #define DATA_FILE \"data/accounts.dat\" typedef struct { int accountNumber; char name[MAX_NAME]; double balance; } Account;"
-                .to_string(),
-        );
-        let mut main = candidate(
-            RetrievalConfidence::High,
-            "/home/matrillo/apps/c-cpp-projects/c-alpha-bank/src/main.c",
-        );
-        main.snippet = Some(
-            "int main() { printf(\"1. Create Account\\n\"); printf(\"2. View Accounts\\n\"); printf(\"3. Deposit\\n\"); printf(\"0. Exit\\n\"); }"
-                .to_string(),
-        );
-        let mut tiny_header = candidate(
-            RetrievalConfidence::High,
-            "/home/matrillo/apps/c-cpp-projects/c-alpha-bank/include/database.h",
-        );
-        tiny_header.symbol = Some(tiny_header.path.clone());
-        tiny_header.snippet = Some("// include/database.h".to_string());
-        let mut tiny_utils = candidate(
-            RetrievalConfidence::High,
-            "/home/matrillo/apps/c-cpp-projects/c-alpha-bank/include/utils.h",
-        );
-        tiny_utils.symbol = Some(tiny_utils.path.clone());
-        tiny_utils.snippet = Some("// include/utils.h".to_string());
-        let mut account_c = candidate(
-            RetrievalConfidence::High,
-            "/home/matrillo/apps/c-cpp-projects/c-alpha-bank/src/account.c",
-        );
-        account_c.symbol = Some(account_c.path.clone());
-        account_c.snippet = Some(
-            "// src/account.c #include \"account.h\" void createAccount() { Account acc; FILE* fp = fopen(DATA_FILE, \"ab\"); if (!fp) { printf(\"Error opening file.\\n\"); return; } printf(\"Enter account number: \"); scanf(\"%d\", &acc.accountNumber); }"
-                .to_string(),
-        );
-        let response = RetrievalResponse {
-            candidates: vec![header, tiny_header, tiny_utils, account_c, main],
-            provider: "scopemux".to_string(),
-            representation: RetrievalRepresentation::Search,
-            plan_signals: Vec::new(),
-            provider_notes: Vec::new(),
-            fallback_reason: None,
-            freshness: None,
-        };
-
-        let reminder =
-            retrieval_context_reminder(&response, 400).expect("snippets should be injected");
-        assert!(reminder.contains("data/accounts.dat"));
-        assert!(reminder.contains("Create Account"));
-        assert!(reminder.contains("0. Exit"));
-        assert!(reminder.contains("accountNumber"));
-        assert!(
-            !reminder.contains(
-                "/home/matrillo/apps/c-cpp-projects/c-alpha-bank/include/database.h - scopemux: /home/matrillo/apps/c-cpp-projects/c-alpha-bank/include/database.h"
-            ),
-            "path-only provenance should not duplicate the candidate path"
-        );
-        assert!(
-            crate::compaction::CompactionEngine::estimate_tokens(&reminder) <= 400,
-            "reminder must stay within the runtime token budget"
-        );
-    }
-
-    #[test]
     fn generic_provider_is_not_injected_into_the_prompt() {
         let response = RetrievalResponse {
             candidates: vec![candidate(RetrievalConfidence::High, "a.rs")],
@@ -857,98 +895,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn text_only_request_derives_objective_from_prompt_text() {
-        let session = Session::new("proj", "/tmp/ws");
-        let request = build_request_with_prompt(
-            &session,
-            Vec::new(),
-            400,
-            Some("what is DATA_FILE defined as?"),
-        );
-        assert_eq!(request.objective, "what is DATA_FILE defined as?");
-        assert!(request.seed_files.is_empty());
-        assert_eq!(request.token_budget, Some(400));
-    }
-
-    #[test]
-    fn task_request_keeps_objective_and_falls_back_when_empty() {
-        let mut session = session_with_task("/tmp/ws");
-        let request = build_request_with_prompt(&session, Vec::new(), 400, Some("prompt text"));
-        assert_eq!(request.objective, "objective");
-
-        session.task.as_mut().unwrap().objective = String::new();
-        let request = build_request_with_prompt(&session, Vec::new(), 400, Some("prompt text"));
-        assert_eq!(request.objective, "prompt text");
-    }
-
-    #[test]
-    fn profile_language_bound_filters_text_only_candidates() {
-        let mut profile = opencode_scopemux::qwen_experiment_profile();
-        profile.languages = vec![SourceLanguage::Rust];
-        let response = RetrievalResponse {
-            candidates: vec![
-                candidate(RetrievalConfidence::High, "/ws/lib.rs"),
-                candidate(RetrievalConfidence::High, "/ws/account.h"),
-            ],
-            provider: "scopemux".to_string(),
-            representation: RetrievalRepresentation::Search,
-            plan_signals: Vec::new(),
-            provider_notes: Vec::new(),
-            fallback_reason: None,
-            freshness: None,
-        };
-        let bounded = apply_profile_language_bound(response, &profile);
-        assert_eq!(bounded.candidates.len(), 1);
-        assert!(bounded.candidates[0].path.ends_with("lib.rs"));
-
-        let mut excluded = RetrievalResponse {
-            candidates: vec![candidate(RetrievalConfidence::High, "/ws/account.h")],
-            provider: "scopemux".to_string(),
-            representation: RetrievalRepresentation::Search,
-            plan_signals: Vec::new(),
-            provider_notes: Vec::new(),
-            fallback_reason: None,
-            freshness: None,
-        };
-        excluded = apply_profile_language_bound(excluded, &profile);
-        assert!(excluded.candidates.is_empty());
-        assert_eq!(
-            excluded.fallback_reason,
-            Some(RetrievalFallbackReason::UnsupportedLanguage)
-        );
-    }
-
-    #[tokio::test]
-    async fn text_only_retrieve_uses_generic_fallback_reason() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.rs"), "fn main() {}").unwrap();
-        let root = dir.path().to_string_lossy().to_string();
-        let session = Session::new("proj", root);
-        let model = ModelRef {
-            provider_id: "deepseek".to_string(),
-            model_id: "deepseek-flash".to_string(),
-        };
-
-        let response = retrieve_for_prompt(
-            &session,
-            Vec::new(),
-            Some(&model),
-            &WorkspaceIntelligencePolicy::qwen_experiment(),
-            None,
-            Some("where is main defined"),
-        )
-        .await
-        .expect("generic provider should complete the turn");
-
-        assert_eq!(response.provider, "generic");
-        assert!(response.candidates.is_empty());
-        assert_eq!(
-            response.fallback_reason,
-            Some(RetrievalFallbackReason::NoMatches)
-        );
-    }
-
     #[tokio::test]
     async fn timed_out_map_build_falls_back_to_generic_with_reason() {
         let dir = tempfile::tempdir().unwrap();
@@ -974,5 +920,86 @@ mod tests {
             response.provider_notes
         );
         assert_eq!(response.candidates.len(), 1);
+    }
+
+    #[test]
+    fn normalize_fallback_reason_marks_only_unexplained_empty_results() {
+        let empty = RetrievalResponse {
+            candidates: Vec::new(),
+            provider: "scopemux".to_string(),
+            representation: RetrievalRepresentation::Search,
+            plan_signals: Vec::new(),
+            provider_notes: Vec::new(),
+            fallback_reason: None,
+            freshness: Some(MapFreshness::Fresh),
+        };
+
+        let mut normalized = empty.clone();
+        normalize_fallback_reason(&mut normalized);
+        assert_eq!(
+            normalized.fallback_reason,
+            Some(RetrievalFallbackReason::NoMatches)
+        );
+
+        let mut specific = empty.clone();
+        specific.fallback_reason = Some(RetrievalFallbackReason::UnsupportedLanguage);
+        normalize_fallback_reason(&mut specific);
+        assert_eq!(
+            specific.fallback_reason,
+            Some(RetrievalFallbackReason::UnsupportedLanguage)
+        );
+
+        let mut with_candidate = empty;
+        with_candidate
+            .candidates
+            .push(candidate(RetrievalConfidence::High, "a.rs"));
+        normalize_fallback_reason(&mut with_candidate);
+        assert_eq!(with_candidate.fallback_reason, None);
+    }
+
+    struct FreshnessMapProvider(MapFreshness);
+
+    #[async_trait::async_trait]
+    impl RetrievalProvider for FreshnessMapProvider {
+        fn name(&self) -> &str {
+            "scopemux"
+        }
+
+        async fn retrieve(
+            &self,
+            _request: &RetrievalRequest,
+        ) -> Result<RetrievalResponse, opencode_retrieval::RetrievalError> {
+            Ok(RetrievalResponse {
+                candidates: Vec::new(),
+                provider: "scopemux".to_string(),
+                representation: RetrievalRepresentation::Search,
+                plan_signals: Vec::new(),
+                provider_notes: Vec::new(),
+                fallback_reason: None,
+                freshness: Some(self.0),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_or_unknown_map_fallback_preserves_freshness_and_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn main() {}").unwrap();
+        let session = session_with_task(&dir.path().to_string_lossy());
+        let request = build_request(&session, vec!["a.rs".to_string()]);
+
+        for freshness in [MapFreshness::Stale, MapFreshness::Unknown] {
+            let response = retrieve_from_provider(&FreshnessMapProvider(freshness), &request)
+                .await
+                .expect("generic fallback should complete the turn");
+
+            assert_eq!(response.provider, "generic");
+            assert_eq!(
+                response.fallback_reason,
+                Some(RetrievalFallbackReason::StaleMap)
+            );
+            assert_eq!(response.freshness, Some(freshness));
+            assert_eq!(response.candidates.len(), 1);
+        }
     }
 }

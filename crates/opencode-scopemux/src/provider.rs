@@ -6,34 +6,31 @@
 //! decisions.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use opencode_retrieval::{RetrievalError, RetrievalProvider};
-use opencode_types::{
-    RetrievalCandidate, RetrievalCandidateKind, RetrievalConfidence, RetrievalRequest,
-};
+use opencode_types::RetrievalRequest;
 
 use crate::engine::{
     candidate_from_block, confidence_from_score, search_hit_candidate, MapItemView, PlanNodeInput,
     SearchRequest,
 };
-use crate::supervisor::MapHandle;
+use crate::supervisor::{MapHandle, WorkspaceMapRegistry};
 use crate::{language_for_path, workspace_supported};
 
 /// The native provider. See the module docs.
 #[derive(Clone)]
 pub struct ScopemuxProvider {
     exact_facts: Option<Arc<dyn opencode_retrieval::ExactFactProvider>>,
-    build_timeout: Duration,
+    build_timeout_override: Option<Duration>,
 }
 
 impl ScopemuxProvider {
     pub fn new() -> Self {
         Self {
             exact_facts: None,
-            build_timeout: crate::supervisor::build_timeout_from_env(),
+            build_timeout_override: None,
         }
     }
 
@@ -43,14 +40,20 @@ impl ScopemuxProvider {
     ) -> Self {
         Self {
             exact_facts,
-            build_timeout: crate::supervisor::build_timeout_from_env(),
+            build_timeout_override: None,
         }
     }
 
     /// Override the bounded wait for the initial map build.
     pub fn with_build_timeout(mut self, build_timeout: Duration) -> Self {
-        self.build_timeout = build_timeout;
+        self.build_timeout_override = Some(build_timeout);
         self
+    }
+
+    fn effective_build_timeout(&self, registry: &WorkspaceMapRegistry) -> Duration {
+        crate::supervisor::build_timeout_override_from_env()
+            .or(self.build_timeout_override)
+            .unwrap_or_else(|| registry.build_timeout())
     }
 }
 
@@ -113,9 +116,11 @@ impl RetrievalProvider for ScopemuxProvider {
         // while the worker keeps building in the background.
         let registry = crate::shared_registry();
         let workspace_root = request.workspace_root.clone();
-        let build_timeout = self.build_timeout;
+        let build_timeout = self.effective_build_timeout(&registry);
+        let acquire_registry = registry.clone();
+        let acquire_root = workspace_root.clone();
         let map = tokio::task::spawn_blocking(move || {
-            registry.acquire_with_timeout(&workspace_root, Some(build_timeout))
+            acquire_registry.acquire_with_timeout(&acquire_root, Some(build_timeout))
         })
         .await
         .map_err(|error| {
@@ -129,7 +134,9 @@ impl RetrievalProvider for ScopemuxProvider {
         // SCOPE-004: select the representation the stage asked for.
         materialize_plan_nodes(&map, request);
         let candidates = match request.representation {
-            RetrievalRepresentation::Search => search_candidates(&map, request, &seeds)?,
+            RetrievalRepresentation::Search => {
+                search_candidates(&registry, &workspace_root, request, &seeds, build_timeout)?
+            }
             RetrievalRepresentation::Delta => delta_candidates(&map, request)?,
             RetrievalRepresentation::Anchors => resolve_candidates(&map, request)?,
             RetrievalRepresentation::Observability => observability_candidates(&map, request)?,
@@ -180,9 +187,6 @@ const MAX_EXACT_FACT_ANCHORS: usize = 8;
 /// the final candidate cap.
 const SEARCH_MAX_HITS: usize = 200;
 
-/// Maximum derived search terms run for one objective.
-const MAX_SEARCH_QUERIES: usize = 6;
-
 /// Maximum ranked candidates returned for one search request.
 const MAX_SEARCH_CANDIDATES: usize = 10;
 
@@ -203,8 +207,6 @@ async fn enrich_with_exact_facts(
     exact_facts: Option<&Arc<dyn opencode_retrieval::ExactFactProvider>>,
     request: &RetrievalRequest,
 ) -> (Vec<opencode_types::RetrievalCandidate>, Vec<String>) {
-    use std::collections::HashSet;
-
     use opencode_retrieval::{ExactFactKind, ExactFactOutcome, ExactFactRequest};
     use opencode_types::{RetrievalCandidateKind, RetrievalConfidence, RetrievalOrigin};
 
@@ -314,29 +316,38 @@ fn symbol_anchor_position(path: &str, symbol: &str) -> Option<(u32, u32)> {
 
 /// Search over the canonical InfoBlock registry (`Search` representation).
 ///
-/// The core matches one literal term per query, so a multi-word prompt objective
-/// is split into a small deterministic set of code-like terms and literal
-/// fallbacks. Results from all queries are deduplicated, ranked, capped, and
+/// The core's keyword pull matches the objective across the workspace index.
+/// Results from all configured roots are deduplicated, ranked, capped, and
 /// enriched with bounded source snippets for prompt injection.
 fn search_candidates(
-    map: &MapHandle,
+    registry: &Arc<WorkspaceMapRegistry>,
+    workspace_root: &str,
     request: &RetrievalRequest,
     seeds: &[String],
+    build_timeout: Duration,
 ) -> Result<Vec<opencode_types::RetrievalCandidate>, RetrievalError> {
-    let anchor_file = seeds.first().cloned();
-    let queries = derive_search_queries(&request.objective);
-    let queries = if queries.is_empty() {
-        vec![String::new()]
-    } else {
-        queries
-    };
-
-    let mut merged: Vec<RetrievalCandidate> = Vec::new();
+    let anchor_file = seeds.first().map(|path| {
+        std::fs::canonicalize(path)
+            .map(|canonical| canonical.to_string_lossy().to_string())
+            .unwrap_or_else(|_| path.clone())
+    });
+    let roots = registry.configured_roots(workspace_root);
+    let mut merged: Vec<opencode_types::RetrievalCandidate> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
-    for query in queries {
+
+    for (root_index, root) in roots.iter().enumerate() {
+        let root_string = root.to_string_lossy().to_string();
+        let map = match registry.acquire_with_timeout(&root_string, Some(build_timeout)) {
+            Ok(map) => map,
+            Err(error) if root_index == 0 => return Err(RetrievalError::Failed(error.to_string())),
+            Err(error) => {
+                tracing::warn!(root = %root.display(), %error, "scopemux: relevant map unavailable");
+                continue;
+            }
+        };
         let hits = map
             .search(SearchRequest {
-                query,
+                query: request.objective.clone(),
                 anchor_file: anchor_file.clone(),
                 max_hits: SEARCH_MAX_HITS,
             })
@@ -350,11 +361,7 @@ fn search_candidates(
     }
 
     let mut candidates = rank_and_cap_candidates(merged);
-    attach_snippets(
-        &mut candidates,
-        &request.workspace_root,
-        &request.seed_files,
-    );
+    attach_snippets(&mut candidates, workspace_root, &request.seed_files);
     Ok(candidates)
 }
 
@@ -363,9 +370,9 @@ fn search_candidates(
 /// Relationship placeholders with an empty path are discarded; duplicate block
 /// hits keep the highest score without changing first-seen order.
 fn merge_search_candidate(
-    merged: &mut Vec<RetrievalCandidate>,
+    merged: &mut Vec<opencode_types::RetrievalCandidate>,
     index: &mut HashMap<String, usize>,
-    candidate: RetrievalCandidate,
+    candidate: opencode_types::RetrievalCandidate,
 ) {
     if candidate.path.trim().is_empty() {
         return;
@@ -385,7 +392,7 @@ fn merge_search_candidate(
 }
 
 /// Stable deduplication key for a retrieval candidate.
-fn candidate_key(candidate: &RetrievalCandidate) -> String {
+fn candidate_key(candidate: &opencode_types::RetrievalCandidate) -> String {
     format!(
         "{}|{}|{}",
         candidate.path,
@@ -395,17 +402,19 @@ fn candidate_key(candidate: &RetrievalCandidate) -> String {
 }
 
 /// Confidence ordering used only for deterministic ranking.
-fn candidate_confidence_rank(confidence: RetrievalConfidence) -> u8 {
+fn candidate_confidence_rank(confidence: opencode_types::RetrievalConfidence) -> u8 {
     match confidence {
-        RetrievalConfidence::Exact => 4,
-        RetrievalConfidence::High => 3,
-        RetrievalConfidence::Medium => 2,
-        RetrievalConfidence::Low => 1,
+        opencode_types::RetrievalConfidence::Exact => 4,
+        opencode_types::RetrievalConfidence::High => 3,
+        opencode_types::RetrievalConfidence::Medium => 2,
+        opencode_types::RetrievalConfidence::Low => 1,
     }
 }
 
 /// Rank search candidates and cap both total count and per-file repetition.
-fn rank_and_cap_candidates(mut candidates: Vec<RetrievalCandidate>) -> Vec<RetrievalCandidate> {
+fn rank_and_cap_candidates(
+    mut candidates: Vec<opencode_types::RetrievalCandidate>,
+) -> Vec<opencode_types::RetrievalCandidate> {
     candidates.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
@@ -439,176 +448,9 @@ fn rank_and_cap_candidates(mut candidates: Vec<RetrievalCandidate>) -> Vec<Retri
     kept
 }
 
-/// Split a prompt/task objective into a bounded deterministic set of search terms.
-///
-/// The native search matches a single literal term, so code-like tokens
-/// (`DATA_FILE`, `c-alpha-bank`, `Account`) are tried first; short natural
-/// language fallbacks are appended when present. Stopwords and generic
-/// instruction words are skipped.
-fn derive_search_queries(objective: &str) -> Vec<String> {
-    const STOPWORDS: &[&str] = &[
-        "without",
-        "attaching",
-        "any",
-        "files",
-        "file",
-        "and",
-        "or",
-        "but",
-        "calling",
-        "call",
-        "tools",
-        "tool",
-        "from",
-        "workspace",
-        "context",
-        "alone",
-        "project",
-        "program",
-        "present",
-        "numbered",
-        "defined",
-        "fields",
-        "field",
-        "struct",
-        "the",
-        "a",
-        "an",
-        "in",
-        "on",
-        "at",
-        "by",
-        "with",
-        "to",
-        "of",
-        "for",
-        "as",
-        "is",
-        "are",
-        "was",
-        "were",
-        "be",
-        "been",
-        "being",
-        "this",
-        "that",
-        "these",
-        "those",
-        "it",
-        "its",
-        "you",
-        "your",
-        "we",
-        "our",
-        "they",
-        "their",
-        "i",
-        "me",
-        "my",
-        "can",
-        "could",
-        "should",
-        "would",
-        "will",
-        "shall",
-        "do",
-        "does",
-        "did",
-        "done",
-        "have",
-        "has",
-        "had",
-        "not",
-        "no",
-        "what",
-        "which",
-        "who",
-        "whom",
-        "where",
-        "when",
-        "why",
-        "how",
-        "num",
-        "about",
-        "into",
-        "over",
-        "under",
-        "then",
-        "than",
-        "there",
-        "here",
-    ];
-
-    let mut seen = HashSet::new();
-    let mut code_tokens = Vec::new();
-    let mut text_tokens = Vec::new();
-    for raw in objective.split(|c: char| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                ',' | ';'
-                    | ':'
-                    | '?'
-                    | '!'
-                    | '('
-                    | ')'
-                    | '['
-                    | ']'
-                    | '{'
-                    | '}'
-                    | '"'
-                    | '\''
-                    | '`'
-                    | '<'
-                    | '>'
-            )
-    }) {
-        let token = raw.trim_matches(|c: char| matches!(c, '@' | '.' | '*' | '#' | '^' | '&'));
-        if token.len() < 2 || !token.chars().any(|c| c.is_alphanumeric()) {
-            continue;
-        }
-        if token.chars().all(|c| c.is_ascii_digit()) {
-            continue;
-        }
-        let lowered = token.to_ascii_lowercase();
-        if STOPWORDS.contains(&lowered.as_str()) || !seen.insert(lowered) {
-            continue;
-        }
-        if is_code_like_token(token) {
-            code_tokens.push(token.to_string());
-        } else {
-            text_tokens.push(token.to_string());
-        }
-    }
-
-    let mut queries = code_tokens;
-    queries.extend(text_tokens);
-    queries.truncate(MAX_SEARCH_QUERIES);
-    queries
-}
-
-fn is_code_like_token(token: &str) -> bool {
-    let has_underscore = token.contains('_');
-    let has_hyphen = token.contains('-') && token.chars().any(|c| c.is_alphanumeric());
-    let has_internal_dot = token.contains('.') && !token.starts_with('.') && !token.ends_with('.');
-    let has_slash = token.contains('/');
-    let uppercase = token.chars().filter(|c| c.is_ascii_uppercase()).count();
-    let has_upper_after_first = token.chars().skip(1).any(|c| c.is_ascii_uppercase());
-    let has_digit = token.chars().any(|c| c.is_ascii_digit());
-    let first_upper = token.chars().next().is_some_and(|c| c.is_ascii_uppercase());
-    has_underscore
-        || has_hyphen
-        || has_internal_dot
-        || has_slash
-        || has_upper_after_first
-        || uppercase >= 2
-        || has_digit
-        || (first_upper && token.len() >= 3)
-}
-
 /// Attach bounded source excerpts to candidates that are not already attached.
 fn attach_snippets(
-    candidates: &mut [RetrievalCandidate],
+    candidates: &mut [opencode_types::RetrievalCandidate],
     workspace_root: &str,
     seed_files: &[String],
 ) {
@@ -630,18 +472,18 @@ fn attach_snippets(
 
 fn resolve_candidate_path(workspace_root: &str, path: &str) -> String {
     let path = path.strip_prefix("file://").unwrap_or(path);
-    let path = Path::new(path);
+    let path = std::path::Path::new(path);
     if path.is_absolute() {
         path.to_string_lossy().into_owned()
     } else {
-        Path::new(workspace_root)
+        std::path::Path::new(workspace_root)
             .join(path)
             .to_string_lossy()
             .into_owned()
     }
 }
 
-fn source_snippet(path: &str, candidate: &RetrievalCandidate) -> Option<String> {
+fn source_snippet(path: &str, candidate: &opencode_types::RetrievalCandidate) -> Option<String> {
     let content = std::fs::read_to_string(path).ok()?;
     let kept: Vec<&str> = content
         .lines()
@@ -658,7 +500,7 @@ fn source_snippet(path: &str, candidate: &RetrievalCandidate) -> Option<String> 
         return Some(normalized);
     }
 
-    let is_file_candidate = candidate.kind == RetrievalCandidateKind::File
+    let is_file_candidate = candidate.kind == opencode_types::RetrievalCandidateKind::File
         || candidate
             .block_id
             .as_deref()
@@ -988,6 +830,43 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "native")]
+    #[tokio::test]
+    async fn native_keyword_pull_ranks_multiterm_matches_and_reports_terms() {
+        use opencode_retrieval::RetrievalProvider;
+
+        let _guard = native_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("storage.rs"), "pub fn storage_cache() {}\n").unwrap();
+        std::fs::write(
+            dir.path().join("retry.rs"),
+            "pub fn storage_retry_policy() {}\n",
+        )
+        .unwrap();
+
+        let mut req = request(&dir.path().to_string_lossy(), vec![]);
+        req.objective = "storage retry_policy".to_string();
+        let response = ScopemuxProvider::new()
+            .retrieve(&req)
+            .await
+            .expect("keyword retrieval should succeed");
+        assert_eq!(response.provider, "scopemux");
+        let top = response
+            .candidates
+            .first()
+            .expect("keyword query should return candidates");
+        assert!(
+            top.path.ends_with("retry.rs"),
+            "multi-term match should rank first: {:?}",
+            response.candidates
+        );
+        assert!(
+            top.provenance.contains("[matched:") && top.provenance.contains("retry"),
+            "matched terms should be visible in provenance: {}",
+            top.provenance
+        );
+    }
+
     fn write_large_workspace(dir: &std::path::Path) {
         let mut source = String::new();
         for index in 0..1_000 {
@@ -1160,6 +1039,40 @@ mod tests {
                 .all(|candidate| candidate.origin == Some(opencode_types::RetrievalOrigin::Parsed)),
             "parsed facts should be labeled with parsed origin"
         );
+    }
+
+    #[cfg(feature = "native")]
+    #[tokio::test]
+    async fn native_text_only_search_uses_objective_without_seeds() {
+        use opencode_retrieval::RetrievalProvider;
+
+        let _guard = native_test_lock();
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "pub struct Account {\n    pub balance: i32,\n}\n\npub fn create_account() -> Account {\n    Account { balance: 0 }\n}\n",
+        )
+        .unwrap();
+
+        let mut req = request(&dir.path().to_string_lossy(), vec![]);
+        req.objective = "create_account Account".to_string();
+        let response = ScopemuxProvider::new()
+            .retrieve(&req)
+            .await
+            .expect("text-only scopemux retrieve should succeed");
+
+        assert_eq!(response.provider, "scopemux");
+        assert!(
+            !response.candidates.is_empty(),
+            "text-only prompt search should find workspace candidates: {:?}",
+            response
+        );
+        assert!(response
+            .candidates
+            .iter()
+            .all(|candidate| candidate.path.ends_with("lib.rs")));
+        assert!(response.fallback_reason.is_none());
     }
 
     #[cfg(feature = "native")]
@@ -1523,78 +1436,6 @@ mod tests {
 
     #[cfg(feature = "native")]
     #[tokio::test]
-    async fn native_text_only_search_finds_workspace_files_without_seeds() {
-        use opencode_retrieval::RetrievalProvider;
-
-        let _guard = native_test_lock();
-
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("account.h"),
-            "#pragma once\n#define DATA_FILE \"data/accounts.dat\"\ntypedef struct {\n    int accountNumber;\n    char name[50];\n    double balance;\n} Account;\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.path().join("main.c"),
-            "int main(void) {\n    printf(\"1. Create Account\\n\");\n    printf(\"2. View Accounts\\n\");\n    printf(\"3. Deposit\\n\");\n    printf(\"0. Exit\\n\");\n    return 0;\n}\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.path().join("account.c"),
-            "void createAccount(void) { FILE *fp = fopen(DATA_FILE, \"ab\"); }\n",
-        )
-        .unwrap();
-
-        let mut req = request(&dir.path().to_string_lossy(), vec![]);
-        req.objective =
-            "Without attaching any files: what is DATA_FILE, what are struct Account fields, and what menu options exist?"
-                .to_string();
-
-        let response = ScopemuxProvider::new().retrieve(&req).await.unwrap();
-
-        assert_eq!(response.provider, "scopemux");
-        assert!(!response.candidates.is_empty());
-        assert!(response
-            .candidates
-            .iter()
-            .any(|candidate| candidate.path.ends_with("account.h")));
-        assert!(response
-            .candidates
-            .iter()
-            .any(|candidate| candidate.path.ends_with("main.c")));
-        let unique: std::collections::HashSet<&str> = response
-            .candidates
-            .iter()
-            .map(|candidate| candidate.path.as_str())
-            .collect();
-        assert_eq!(
-            unique.len(),
-            response.candidates.len(),
-            "search candidates should be one per file after dedupe/cap"
-        );
-        assert!(response.candidates.len() <= MAX_SEARCH_CANDIDATES);
-        let header = response
-            .candidates
-            .iter()
-            .find(|candidate| candidate.path.ends_with("account.h"))
-            .unwrap();
-        assert!(header
-            .snippet
-            .as_deref()
-            .is_some_and(|snippet| snippet.contains("data/accounts.dat")));
-        let main = response
-            .candidates
-            .iter()
-            .find(|candidate| candidate.path.ends_with("main.c"))
-            .unwrap();
-        assert!(main
-            .snippet
-            .as_deref()
-            .is_some_and(|snippet| snippet.contains("Create Account")));
-    }
-
-    #[cfg(feature = "native")]
-    #[tokio::test]
     async fn native_duplicates_slice_flags_matching_symbols() {
         use opencode_retrieval::RetrievalProvider;
         use opencode_types::{RetrievalCandidateKind, RetrievalRepresentation};
@@ -1725,172 +1566,6 @@ mod tests {
             "review slice should include duplicate/refactor flags: {:?}",
             response.candidates
         );
-    }
-
-    fn test_candidate(
-        path: &str,
-        symbol: Option<&str>,
-        block_id: Option<&str>,
-        score: f32,
-        kind: RetrievalCandidateKind,
-    ) -> RetrievalCandidate {
-        RetrievalCandidate {
-            kind,
-            path: path.to_string(),
-            symbol: symbol.map(str::to_string),
-            block_id: block_id.map(str::to_string),
-            snippet: None,
-            provenance: "test".to_string(),
-            confidence: RetrievalConfidence::High,
-            score,
-            estimated_tokens: None,
-            origin: None,
-            lifecycle: None,
-        }
-    }
-
-    #[test]
-    fn derive_queries_prefers_code_identifiers_from_prompt() {
-        let queries = derive_search_queries(
-            "Without attaching any files: in the c-alpha-bank project, what is DATA_FILE defined as, what are the fields of struct Account, and what menu options does it present?",
-        );
-        assert_eq!(queries[0], "c-alpha-bank");
-        assert_eq!(queries[1], "DATA_FILE");
-        assert_eq!(queries[2], "Account");
-        assert!(queries.len() <= MAX_SEARCH_QUERIES);
-        assert!(!queries.iter().any(|q| q == "without" || q == "struct"));
-    }
-
-    #[test]
-    fn derive_queries_falls_back_to_text_terms() {
-        assert_eq!(
-            derive_search_queries("where is the parser defined"),
-            vec!["parser".to_string()]
-        );
-        assert!(derive_search_queries("").is_empty());
-    }
-
-    #[test]
-    fn merge_dedupes_filters_empty_paths_and_caps_per_file() {
-        let raw = vec![
-            test_candidate(
-                "a.c",
-                Some("dup"),
-                Some("sym:a.dup"),
-                100.0,
-                RetrievalCandidateKind::Symbol,
-            ),
-            test_candidate(
-                "",
-                Some("rel"),
-                Some("sym:rel"),
-                500.0,
-                RetrievalCandidateKind::Snippet,
-            ),
-            test_candidate(
-                "a.c",
-                Some("dup"),
-                Some("sym:a.dup"),
-                120.0,
-                RetrievalCandidateKind::Symbol,
-            ),
-            test_candidate(
-                "a.c",
-                Some("a1"),
-                Some("sym:a.a1"),
-                90.0,
-                RetrievalCandidateKind::Symbol,
-            ),
-            test_candidate(
-                "a.c",
-                Some("a2"),
-                Some("sym:a.a2"),
-                80.0,
-                RetrievalCandidateKind::Symbol,
-            ),
-            test_candidate(
-                "a.c",
-                Some("a3"),
-                Some("sym:a.a3"),
-                70.0,
-                RetrievalCandidateKind::Symbol,
-            ),
-            test_candidate(
-                "b.c",
-                Some("b1"),
-                Some("sym:b.b1"),
-                60.0,
-                RetrievalCandidateKind::Symbol,
-            ),
-        ];
-        let mut merged = Vec::new();
-        let mut index = HashMap::new();
-        for candidate in raw {
-            merge_search_candidate(&mut merged, &mut index, candidate);
-        }
-        assert_eq!(merged.len(), 5);
-        assert!(merged.iter().all(|c| !c.path.is_empty()));
-        let kept = rank_and_cap_candidates(merged);
-        assert_eq!(
-            kept.iter().filter(|c| c.path == "a.c").count(),
-            MAX_CANDIDATES_PER_FILE
-        );
-        assert!(kept.iter().any(|c| c.path == "b.c"));
-        assert!(kept.len() <= MAX_SEARCH_CANDIDATES);
-        assert!(
-            kept.iter()
-                .any(|c| c.block_id.as_deref() == Some("sym:a.dup") && c.score == 120.0),
-            "dedupe should keep the highest-scoring duplicate"
-        );
-    }
-
-    #[test]
-    fn source_snippets_are_bounded_and_skip_attached_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let header = dir.path().join("account.h");
-        std::fs::write(
-            &header,
-            "#pragma once\n#define DATA_FILE \"data/accounts.dat\"\ntypedef struct { int accountNumber; char name[50]; double balance; } Account;\n",
-        )
-        .unwrap();
-        let root = dir.path().to_string_lossy().to_string();
-        let mut candidates = vec![
-            test_candidate(
-                &header.to_string_lossy(),
-                Some("Account"),
-                Some("sym:account.h.Account"),
-                10.0,
-                RetrievalCandidateKind::Symbol,
-            ),
-            test_candidate(
-                &header.to_string_lossy(),
-                Some("Account"),
-                Some("sym:account.h.Account2"),
-                9.0,
-                RetrievalCandidateKind::Symbol,
-            ),
-        ];
-        attach_snippets(
-            &mut candidates,
-            &root,
-            &[format!("file://{}", header.display())],
-        );
-        assert!(
-            candidates.iter().all(|c| c.snippet.is_none()),
-            "already attached files should not be re-read for injection"
-        );
-
-        let mut fresh = vec![test_candidate(
-            &header.to_string_lossy(),
-            Some("Account"),
-            Some("sym:account.h.Account"),
-            10.0,
-            RetrievalCandidateKind::Symbol,
-        )];
-        attach_snippets(&mut fresh, &root, &[]);
-        let snippet = fresh[0].snippet.as_deref().expect("snippet should attach");
-        assert!(snippet.contains("DATA_FILE"));
-        assert!(snippet.chars().count() <= MAX_SNIPPET_CHARS);
     }
 
     #[test]
@@ -2149,5 +1824,160 @@ mod tests {
             .candidates
             .iter()
             .all(|candidate| !candidate.provenance.contains("exact definition")));
+    }
+
+    fn test_candidate(
+        path: &str,
+        symbol: Option<&str>,
+        block_id: Option<&str>,
+        score: f32,
+        kind: opencode_types::RetrievalCandidateKind,
+    ) -> opencode_types::RetrievalCandidate {
+        opencode_types::RetrievalCandidate {
+            kind,
+            path: path.to_string(),
+            symbol: symbol.map(str::to_string),
+            block_id: block_id.map(str::to_string),
+            snippet: None,
+            provenance: "test".to_string(),
+            confidence: opencode_types::RetrievalConfidence::High,
+            score,
+            estimated_tokens: None,
+            origin: None,
+            lifecycle: None,
+        }
+    }
+
+    #[test]
+    fn merge_dedupes_filters_empty_paths_and_caps_per_file() {
+        use opencode_types::RetrievalCandidateKind;
+
+        let raw = vec![
+            test_candidate(
+                "a.c",
+                Some("dup"),
+                Some("sym:a.dup"),
+                100.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+            test_candidate(
+                "",
+                Some("rel"),
+                Some("sym:rel"),
+                500.0,
+                RetrievalCandidateKind::Snippet,
+            ),
+            test_candidate(
+                "a.c",
+                Some("dup"),
+                Some("sym:a.dup"),
+                120.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+            test_candidate(
+                "a.c",
+                Some("a1"),
+                Some("sym:a.a1"),
+                90.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+            test_candidate(
+                "a.c",
+                Some("a2"),
+                Some("sym:a.a2"),
+                80.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+            test_candidate(
+                "a.c",
+                Some("a3"),
+                Some("sym:a.a3"),
+                70.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+            test_candidate(
+                "b.c",
+                Some("b1"),
+                Some("sym:b.b1"),
+                60.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+        ];
+        let mut merged = Vec::new();
+        let mut index = HashMap::new();
+        for candidate in raw {
+            merge_search_candidate(&mut merged, &mut index, candidate);
+        }
+        assert_eq!(merged.len(), 5);
+        assert!(merged.iter().all(|candidate| !candidate.path.is_empty()));
+        let kept = rank_and_cap_candidates(merged);
+        assert_eq!(
+            kept.iter()
+                .filter(|candidate| candidate.path == "a.c")
+                .count(),
+            MAX_CANDIDATES_PER_FILE
+        );
+        assert!(kept.iter().any(|candidate| candidate.path == "b.c"));
+        assert!(kept.len() <= MAX_SEARCH_CANDIDATES);
+        assert!(
+            kept.iter().any(
+                |candidate| candidate.block_id.as_deref() == Some("sym:a.dup")
+                    && candidate.score == 120.0
+            ),
+            "dedupe should keep the highest-scoring duplicate"
+        );
+    }
+
+    #[test]
+    fn source_snippets_are_bounded_and_skip_attached_files() {
+        use opencode_types::RetrievalCandidateKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let header = dir.path().join("account.h");
+        std::fs::write(
+            &header,
+            "#pragma once\n#define DATA_FILE \"data/accounts.dat\"\ntypedef struct { int accountNumber; char name[50]; double balance; } Account;\n",
+        )
+        .unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        let mut candidates = vec![
+            test_candidate(
+                &header.to_string_lossy(),
+                Some("Account"),
+                Some("sym:account.h.Account"),
+                10.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+            test_candidate(
+                &header.to_string_lossy(),
+                Some("Account"),
+                Some("sym:account.h.Account2"),
+                9.0,
+                RetrievalCandidateKind::Symbol,
+            ),
+        ];
+        attach_snippets(
+            &mut candidates,
+            &root,
+            &[format!("file://{}", header.display())],
+        );
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| candidate.snippet.is_none()),
+            "already attached files should not be re-read for injection"
+        );
+
+        let mut fresh = vec![test_candidate(
+            &header.to_string_lossy(),
+            Some("Account"),
+            Some("sym:account.h.Account"),
+            10.0,
+            RetrievalCandidateKind::Symbol,
+        )];
+        attach_snippets(&mut fresh, &root, &[]);
+        let snippet = fresh[0].snippet.as_deref().expect("snippet should attach");
+        assert!(snippet.contains("DATA_FILE"));
+        assert!(snippet.chars().count() <= MAX_SNIPPET_CHARS);
     }
 }

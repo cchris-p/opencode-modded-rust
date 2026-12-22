@@ -13,7 +13,7 @@
 
 use std::time::Instant;
 
-use opencode_util::perf::{self, HistoryStats, PerfSample, PERF_SCHEMA_VERSION};
+use opencode_util::perf::{self, HistoryStats, PerfSample, RetrievalPerf, PERF_SCHEMA_VERSION};
 
 use crate::message::{MessageRole, PartType, SessionMessage};
 use crate::Session;
@@ -60,6 +60,7 @@ pub struct TurnPerf {
     error: Option<String>,
     retry_count: u32,
     history: Option<HistoryStats>,
+    retrieval: Option<RetrievalPerf>,
 
     step_start: Option<Instant>,
     step_first_token: Option<Instant>,
@@ -97,6 +98,7 @@ impl TurnPerf {
             error: None,
             retry_count: 0,
             history: None,
+            retrieval: None,
             step_start: None,
             step_first_token: None,
             step_last_token: None,
@@ -177,6 +179,11 @@ impl TurnPerf {
         self.history = Some(history);
     }
 
+    /// Attach the Workspace Intelligence retrieval dimensions for this turn.
+    pub fn set_retrieval(&mut self, retrieval: Option<RetrievalPerf>) {
+        self.retrieval = retrieval;
+    }
+
     pub fn mark_completed(&mut self) {
         self.outcome = TurnOutcome::Completed;
     }
@@ -229,7 +236,7 @@ impl TurnPerf {
             .directory
             .as_deref()
             .and_then(perf::repo_name_from_directory);
-        PerfSample {
+        let mut sample = PerfSample {
             schema_version: PERF_SCHEMA_VERSION,
             record_type: "turn".to_string(),
             created_at: chrono::Utc::now().timestamp_millis(),
@@ -280,7 +287,11 @@ impl TurnPerf {
             gpu_util_pct: None,
             cold_prefill: None,
             ..Default::default()
+        };
+        if let Some(retrieval) = &self.retrieval {
+            retrieval.apply_to(&mut sample);
         }
+        sample
     }
 
     fn emit(&mut self) {
@@ -479,6 +490,35 @@ mod tests {
         };
         let json = serde_json::to_string(&sample).unwrap();
         assert!(!json.contains("hello world"));
+    }
+
+    #[test]
+    fn turn_sample_carries_retrieval_dimensions() {
+        let generic = TurnPerf::new("ses_g", "m", "p", None, None);
+        assert_eq!(generic.build_sample().retrieval_activated, None);
+
+        let mut perf = TurnPerf::new("ses_r", "m", "p", None, None);
+        perf.set_retrieval(Some(RetrievalPerf {
+            activated: true,
+            provider: Some("scopemux".to_string()),
+            profile: Some("qwen-ollama-experiment".to_string()),
+            representation: Some("search".to_string()),
+            candidate_count: Some(4),
+            budget: Some(400),
+            skip_reason: None,
+            fallback_reason: Some("none".to_string()),
+            freshness: Some("fresh".to_string()),
+            latency_ms: Some(3.5),
+            injected_tokens: Some(120),
+        }));
+        let sample = perf.build_sample();
+        assert_eq!(sample.retrieval_activated, Some(true));
+        assert_eq!(sample.retrieval_provider.as_deref(), Some("scopemux"));
+        assert_eq!(sample.retrieval_candidate_count, Some(4));
+        assert_eq!(sample.retrieval_budget, Some(400));
+        assert_eq!(sample.retrieval_skip_reason, None);
+        assert_eq!(sample.retrieval_injected_tokens, Some(120));
+        perf.emitted = true;
     }
 
     #[test]
