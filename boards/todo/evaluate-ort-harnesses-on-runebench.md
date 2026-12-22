@@ -147,3 +147,7 @@ report it as a failure.
 
 - Renumbered from `RESEARCH-007` to `RESEARCH-010` on 2026-10-25: the id collided with the Qwen
   effectiveness breadth survey (which keeps `RESEARCH-007`). No other card referenced this one by id.
+- Evaluation track convention: see `wiki/agent-evaluation-strategy.md#evaluation-tracks`.
+  Tracks are separate pure evaluation methods (ORT sessions ad-hoc/surgical; raven-1
+  thorough). This card is an external/adversarial benchmark probe and is not currently
+  declared as an evaluation track.

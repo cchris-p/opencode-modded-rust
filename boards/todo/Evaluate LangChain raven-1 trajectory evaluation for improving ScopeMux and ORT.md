@@ -20,6 +20,16 @@ be used to improve **ScopeMux** and **ORT**.
 This is a research/evaluation card only; no implementation or adoption is
 requested yet. A null result ("not useful or not worth integrating") is valid.
 
+## Evaluation track placement
+
+- **Locked track:** raven-1 evaluation track.
+- **Subbranch:** breadth real-session review (this pilot).
+- **Not** part of the separate **ORT sessions** evaluation track (ad hoc / surgical,
+  e.g. 3-5 sessions).
+- Pure raven-1 result generation: no ORT step is inserted in the middle of raven-1
+  generation. ORT may evaluate raven-1 results downstream.
+- Canonical convention: `wiki/agent-evaluation-strategy.md#evaluation-tracks`.
+
 ## Source / summary card
 
 - **Standards summary card:** `NEWS-022` in `~/standards`
@@ -170,5 +180,6 @@ Full research/pilot report:
 - `RESEARCH-009` — regularized recursive self-improvement loop for ORT.
 - `RESEARCH-010` — RuneBench harness evaluation.
 - `FUTURE-PROOFING-017` — ScopeMux keep/expand/retire measurement.
-- `wiki/agent-evaluation-strategy.md`
+- `docs/research/RESEARCH-011-raven-1-trajectory-evaluation.md`
+- `wiki/agent-evaluation-strategy.md` (`#evaluation-tracks`)
 - `wiki/workspace-intelligence.md`

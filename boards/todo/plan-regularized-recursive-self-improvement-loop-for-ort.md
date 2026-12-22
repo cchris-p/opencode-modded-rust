@@ -265,3 +265,7 @@ sufficient?
   optional polish.
 - Keep the human in the loop; a null result ("manual loop is sufficient for now")
   closes this card the same as a positive build recommendation.
+- Evaluation track convention: see `wiki/agent-evaluation-strategy.md#evaluation-tracks`.
+  Tracks are separate pure evaluation methods (ORT sessions ad-hoc/surgical; raven-1
+  thorough). This card plans the harness-improvement loop around evaluation outputs;
+  it is not itself an evaluation track.

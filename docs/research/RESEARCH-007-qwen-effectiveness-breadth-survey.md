@@ -82,14 +82,14 @@ Breadth is organized as the full effectiveness surface; depth is deferred to whi
 
 ## Recommended approach
 
-Two tracks, cheapest-first:
+Two stages, cheapest-first:
 
-- **Track 1 — product scaffolding (in progress as `BUG-065`).** Fix the fallback prompt, the skill
+- **Stage 1 — product scaffolding (in progress as `BUG-065`).** Fix the fallback prompt, the skill
   directive, and an optional loop guard. Cheap, deterministic, and benefits the default DeepSeek model
   too. Decide using the transcript fixture.
-- **Track 2 — bounded qwen A/B.** With `QA-002` + the `BUG-065` transcript/mock fixture, sweep the
+- **Stage 2 — bounded qwen A/B.** With `QA-002` + the `BUG-065` transcript/mock fixture, sweep the
   cheap knobs — {temperature, `num_ctx`, thinking on/off, prompt variant} — and measure tool-loop
-  success and fabrication rate over repeated runs. Only if Track 2 cannot lift reliability, evaluate a
+  success and fabrication rate over repeated runs. Only if Stage 2 cannot lift reliability, evaluate a
   model/quant swap (rows 1–3).
 - **Routing fallback.** If qwen cannot be made reliable for agentic work, narrow its role per
   `invariants/providers.md` (local-model path) rather than let it degrade the daily-driver default.
@@ -119,4 +119,4 @@ Two tracks, cheapest-first:
 ## Notes
 
 - Prefer naming sources by site/section over guessing deep URLs; confirm each before citing.
-- Keep the "instruction-following under conflict" hypothesis falsifiable via the Track 2 A/B.
+- Keep the "instruction-following under conflict" hypothesis falsifiable via the Stage 2 A/B.

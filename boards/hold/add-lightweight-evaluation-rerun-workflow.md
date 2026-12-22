@@ -42,6 +42,7 @@ The evaluation strategy only becomes useful if reruns happen often enough to cat
 - This can begin as an operator runbook before it grows into productized tooling.
 - Blocked until the real evaluation task pack, rubric, and recorded result situations are derived from actual product usage.
 - Use all generated transcripts plus the collected OpenCode OG sessions to determine which real functionality flows are worth rerunning.
+- Evaluation track convention: see `wiki/agent-evaluation-strategy.md#evaluation-tracks`. Tracks are separate pure evaluation methods; this rerun-workflow work is downstream evaluation infrastructure/promotion, not an evaluation track.
 
 ## Related Items
 

@@ -46,9 +46,9 @@ scaffolding**, and what is the cheapest measurable lift — prompt, runtime para
 
 ## Recommended approach (summary)
 
-- **Track 1 — product scaffolding (in progress as `BUG-065`):** fix the fallback prompt, skill
+- **Stage 1 — product scaffolding (in progress as `BUG-065`):** fix the fallback prompt, skill
   directive, and optional loop guard.
-- **Track 2 — bounded qwen A/B:** on `QA-002` + the `BUG-065` fixture, sweep
+- **Stage 2 — bounded qwen A/B:** on `QA-002` + the `BUG-065` fixture, sweep
   {temperature, `num_ctx`, thinking on/off, prompt variant} and measure tool-loop success and
   fabrication rate.
 - **Routing fallback:** if qwen cannot be made reliable, narrow its role per `invariants/providers.md`.

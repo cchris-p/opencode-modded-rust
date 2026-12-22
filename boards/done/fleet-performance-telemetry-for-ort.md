@@ -251,3 +251,10 @@ Phase B continues under `STD-199` (`~/standards`) and does not reopen this card.
 Moved to `done`.
 
 Disposition: Fixed.
+
+## Evaluation tracks
+
+Convention: `wiki/agent-evaluation-strategy.md#evaluation-tracks` — evaluation tracks
+are the separate pure evaluation methods (ORT sessions ad-hoc/surgical; raven-1
+thorough); this performance-telemetry work is downstream promotion/measurement,
+not an evaluation track.
