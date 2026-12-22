@@ -128,3 +128,17 @@ Open — carded for normal board workflow. No code changes yet.
 - Verification: `cargo fmt --all --check`; `cargo test -p opencode-session`;
   `cargo test -p opencode-server`; `cargo clippy -p opencode-session
   --all-targets` (pre-existing warnings only). Moved to `qa`.
+
+## BUG-128 reconciliation (2026-12-22)
+
+Compaction is manual-only and ORT never compacts automatically (owner invariant,
+BUG-128). The proactive `should_compact`/`trigger_compaction` path, the reactive
+overflow compact-and-retry path, and automatic `prune_after_loop` tool-result
+rewriting described above have been removed. The compaction kernel
+(`compact_history` plus current-turn tail trimming and timestamp normalization)
+remains and is reachable only through manual `POST /session/{id}/compaction` ->
+`compact_session_history`. A provider overflow now returns a terminal actionable
+error directing the user to run `/compact` or start a new session, with history
+left intact. BUG-114's automatic-trigger tests were updated to assert the
+manual-only invariant; the manual compaction tests retain the tail-trim and
+pairing coverage.

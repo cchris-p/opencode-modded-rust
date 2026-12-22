@@ -239,3 +239,20 @@ Verification gate:
    `ort-build`/lint; commit, PR, merge, evidence, move to `qa`.
 5. Update `BUG-125` with implementation links/outcome; verify live-shaped
    scenario; move handoff to `complete` when all PRs are merged.
+
+## BUG-128 reconciliation (2026-12-22) — manual-only compaction invariant
+
+Owner invariant (BUG-128): compaction is exclusively user-initiated via `/compact`;
+ORT must never compact automatically for any reason. This supersedes the automatic
+compaction assumptions in the objective, constraints, Phase 1, Phase 2, and
+implementation sequence above:
+
+- BUG-114's compaction kernel (`compact_history`, current-turn tail trim, timestamp
+  normalization) remains, but is reachable only through manual
+  `POST /session/{id}/compaction` -> `compact_session_history`.
+- Proactive `should_compact`/`trigger_compaction`, reactive overflow compact-and-retry,
+  `prune_after_loop`, and the `LlmProcessor` automatic compaction path are removed.
+- BUG-127's overflow contract is now a non-mutating terminal error instructing the user
+  to run `/compact` or start a new session; do not restore automatic compaction or
+  same-turn retry.
+- BUG-126 is unaffected and remains required to bound tool results at the source.

@@ -101,3 +101,12 @@ updated: "2026-12-21"
 - Image attachment path: `START-036`
 - Vision tool route: `FEAT-079`
 - Handoff: `H-034`
+
+## BUG-128 reconciliation (2026-12-22)
+
+Compaction is manual-only and ORT never compacts or prunes automatically (BUG-128).
+Any references above to BUG-114/BUG-127 automatic compaction, reactive retry, or
+end-of-turn tool-result pruning are superseded: `prune_after_loop` no longer exists,
+and tool-result bounds/notices here must not assume automatic compaction will later
+shrink or rewrite results. Bounding oversized tool output at the source and central
+tool-result cap remain required.
