@@ -183,6 +183,8 @@ Full research/pilot report:
 - `RESEARCH-009` — regularized recursive self-improvement loop for ORT.
 - `RESEARCH-010` — RuneBench harness evaluation.
 - `FUTURE-PROOFING-017` — ScopeMux keep/expand/retire measurement.
+- `EVAL-001` — raven-1 evaluation track program (scaffolding, templates, catalog, pilots)
+- `EVAL-007` — pilot: raven-1 full-trajectory validation on approved real sessions
 - `docs/research/RESEARCH-011-raven-1-trajectory-evaluation.md`
 - `wiki/agent-evaluation-strategy.md` (`#evaluation-tracks`)
 - `wiki/workspace-intelligence.md`
