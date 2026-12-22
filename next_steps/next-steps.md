@@ -6,8 +6,9 @@
 `0.1.26 -> 0.1.27`); `main` remains `bf401e2` (`v0.1.26`, release PR #309).
 Production deploy PR **#313** (`development -> main`, "Release v0.1.27:
 ScopeMux telemetry coverage, debug perf, and prompt history") is open,
-mergeable, and has green CI + Main gate checks; it awaits **explicit owner
-approval for this specific release** before merge.
+mergeable, and awaits **explicit owner approval for this specific release**
+before merge; required checks passed before the final docs/sync commits and
+are re-running on the current tip.
 
 What is in the PR #313 range:
 - **#311** `SCOPE-024` / `SCOPE-025` — ScopeMux telemetry negative-case
