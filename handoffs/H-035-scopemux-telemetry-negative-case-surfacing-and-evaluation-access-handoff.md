@@ -253,7 +253,9 @@ created for this handoff work:
 clear the release PR BEHIND state; workspace version `0.1.27`); `main` is still
 `bf401e2` (`v0.1.26`). PRs #311 (`SCOPE-024`/`SCOPE-025`) and #312 (`SCOPE-026`)
 are merged; `H-035` is `complete` and the three covered cards are in `qa`.
-Production deploy PR #313 (`development -> main`, "Release v0.1.27: ScopeMux
+`development` also now contains PR #314 (`BUG-129` plugin-host large-frame
+framing fix; card in `qa`), merged after `H-035` and therefore included in the
+release range. Production deploy PR #313 (`development -> main`, "Release v0.1.27: ScopeMux
 telemetry coverage, debug perf, and prompt history") is open and mergeable; it
 awaits **explicit owner approval for that specific release** before merge.
 Required checks were green on `c4dc9ed`/`d99b6e2` and are re-running after the

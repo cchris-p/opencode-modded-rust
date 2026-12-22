@@ -22,6 +22,8 @@ What is in the PR #313 range:
 - **#310** `FEAT-037` — prompt-history parity: durable vanilla-compatible JSONL
   history with legacy migration, Ctrl+C/Clear draft retention, Ctrl+U, and
   slash-command history/hints.
+- **#314** `BUG-129` — plugin-host Content-Length frame buffering for large
+  frames so OpenAI/Codex OAuth requests stop timing out; card is in `qa`.
 - Evaluation-track docs/skills and Raven-1 scaffolding already on `development`
   (`RESEARCH-011`, `EVAL-001`, `.opencode/skills/...`, `scripts/raven-1-pilot.py`,
   `wiki/agent-evaluation-strategy.md`, `wiki/capability-stewardship.md`).
