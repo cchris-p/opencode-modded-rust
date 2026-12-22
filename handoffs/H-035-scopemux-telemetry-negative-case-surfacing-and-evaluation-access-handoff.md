@@ -248,7 +248,7 @@ created for this handoff work:
 
 ## Next Agent Instructions
 
-**Current state:** `development` is clean and synced at `c4dc9ed` (workspace
+**Current state:** `development` is clean and synced at `58c78b0` (content `d99b6e2`; version bump `c4dc9ed`; `main` synced in for the release PR; workspace
 version `0.1.27`); `main` is still `bf401e2` (`v0.1.26`). PRs #311
 (`SCOPE-024`/`SCOPE-025`) and #312 (`SCOPE-026`) are merged; `H-035` is
 `complete` and the three covered cards are in `qa`. Production deploy PR #313
