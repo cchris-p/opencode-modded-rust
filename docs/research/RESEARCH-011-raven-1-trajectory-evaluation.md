@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-21
 **Card:** `RESEARCH-011` (`boards/todo/Evaluate LangChain raven-1 trajectory evaluation for improving ScopeMux and ORT.md`)
-**Status:** Research + bounded pilot complete. No adoption or runtime integration is approved.
+**Status:** Research + bounded pilot complete; locked as the **breadth real-session review
+subbranch of the raven-1 evaluation track**. No adoption or runtime integration is approved.
 **Non-goals honored:** no raw session transcripts committed, no runtime dependency added, no
 Scopemux/ORT behavior changed, no secrets sent.
 
@@ -216,3 +217,120 @@ text/state; they are coarse and not externally adjudicated.
   `/tmp/raven-pilot/results/` (not committed).
 - Runtime: `python3 scripts/raven-1-pilot.py --session-json <file> --out <result.json>`;
   requires `OPENROUTER_API_KEY` and tailnet access to the Watchdog archive API for fetches.
+
+## 8. Review Q&A (recorded 2026-12-21)
+
+Full response recorded from the 2026-12-21 operator review of this pilot.
+
+### 1. How effective was raven-1 in this task?
+
+- **Good at coarse behavior-level review:** on the 19 `watchdog-dev` ORT sessions,
+  `task_completed` matched my transcript-based labels 19/19, `user_frustrated` matched the
+  clear cases (profanity, aborts, repeated corrections), and `concrete_result` mostly matched.
+  Evidence grounding was strong: **203/203** returned evidence sources resolved to valid
+  message/block offsets.
+- **Cheap and fast:** 19 sessions, 171 answers, 1.11M input tokens, **$0** during the free
+  window, 1.2-20s per session.
+- **Not reliable on the archive corpus as phrased:**
+  - `tool_error` was invalid because archive transcripts strip tool payloads; 14/19 scored
+    >=0.8, 10 with no evidence.
+  - `loop_or_stuck` undercalled a session where the user explicitly said the agent was stuck
+    (0.04).
+  - `context_helped` did not discriminate (all 19 >=0.89; 11 with no evidence).
+  - `agent_recovered` gave vacuous highs when there was no problem to recover from.
+- **Caveats:** ground truth was my own reading of transcripts, not blinded/adjudicated; the
+  vendor benchmark is vendor-run; raven-1 sometimes gives high confidence with no evidence.
+- **Verdict:** effective as an **advisory, coarse failure-signal and triage layer**, not as a
+  standalone ground-truth evaluator.
+
+### 2. General review vs project-scoped review (e.g., aa-studies)?
+
+- Use **both, for different jobs**:
+  - **General review** is right for the broad question we tested: "did this session complete,
+    frustrate the user, end with a concrete result?" That scales across repos/harnesses and is
+    useful for Watchdog QA/session monitoring.
+  - **Project-scoped review** is better for **fine-tuning/evaluation quality** and for repos
+    with domain-specific correctness. `watchdog-dev` outcomes are board/PR/QA-shaped;
+    `aa-studies` is domain-research-shaped, and generic questions will not know whether the
+    analysis or domain workflow was actually correct.
+- For `aa-studies`, add project-specific questions, invariants, expected workflow/evidence, and
+  ground-truth outcomes (tests, board dispositions, domain review). General questions alone
+  would miss the important failures.
+- Also our pilot was **project-scoped by corpus** (`watchdog-dev` only) but **general by
+  rubric**. Before claiming fleet-wide ORT/OpenCode value, we need a cross-repo sample; before
+  fine-tuning, we need project-scoped rubrics where correctness matters.
+- Recommendation: **general behavioral review as the baseline layer; project-scoped review as
+  the deep/eval layer**, not one replacing the other.
+
+### 3. Are models considered per-review?
+
+- In this pilot, **no — we did not stratify or control for the agent model**. We judged the
+  visible trajectory behavior, and the archive JSON we used did not include model metadata in
+  the fields we consumed. So the 19-session result mixes whatever models produced those
+  sessions.
+- That matters: different backbone models differ in reasoning verbosity, tool-call patterns,
+  and failure modes, and raven-1 itself is a judge model — its scores can vary with both the
+  **agent model** and the **task/project**. We should record `agent model + harness + project
+  + provider` per review and compare within matched task/model cells, not pool everything.
+- For fine-tuning custom Qwen4: evaluate **paired** runs (same tasks, same harness, base vs
+  fine-tuned, multiple seeds/held-out tasks), stratify by project and model, and treat
+  raven-1 as one signal among deterministic checks + human/strong-model review. Also check
+  whether raven-1 systematically prefers a particular model's style — that bias would corrupt
+  a fine-tuning loop if used unvalidated.
+
+### 4. Should this become the main way to evaluate ORT/OpenCode sessions (e.g., for fine-tuning Qwen4 instead of brute-force transcript-by-transcript)?
+
+- **Not as the sole/main evaluator yet.** Make it a **high-volume first-pass scorer and
+  failure miner**, not the authority.
+- Why: current weaknesses are exactly the ones that matter for fine-tuning — tool errors,
+  loops/stuck behavior, and retrieval/context quality were unreliable or unmeasured; archive
+  input lacks tool payloads; and optimizing directly against one judge risks reward hacking
+  the judge.
+- Recommended pipeline:
+  1. **Deterministic signals first** (tests, exit codes, board/QA outcome, git/PR result, tool
+     error events from the ORT store).
+  2. **raven-1 bulk pass** for coarse labels/failure mining on full trajectories with a tighter
+     rubric and evidence requirement.
+  3. **Human or strong-model adjudication** on a calibrated sample; build a ground-truth set and
+     measure raven-1 precision/recall per project/model.
+  4. **Fine-tune on validated labels**, not raw raven-1 scores; evaluate fine-tunes on held-out
+     fixed task packs with paired runs.
+- So: replace *some* brute-force triage with raven-1, but keep transcript-by-transcript
+  ORT/human review for high-value, ambiguous, and calibration cases.
+
+### 5. What do we do with these current findings?
+
+- **Record and park:** results are committed to ORT `RESEARCH-011`
+  (`docs/research/RESEARCH-011-raven-1-trajectory-evaluation.md`, helper
+  `scripts/raven-1-pilot.py`). Keep it as research evidence; no runtime integration approved.
+- **Open follow-up cards (recommended):**
+  - **Full-trajectory pilot:** fetch tool call/result payloads from source ORT stores/live
+    endpoints with redaction; rerun revised rubric; specifically validate `tool_error` and
+    `loop_or_stuck`.
+  - **Rubric v2 + calibration:** drop/reword `agent_recovered`, `context_helped`,
+    `tool_error`; require evidence for actionable answers; measure judge agreement against
+    human/board outcomes per project/model.
+  - **ScopeMux A/B:** targeted on/off retrieval evaluation rather than `context_helped`.
+  - **Free-window decision:** decide whether to use the free period before 2027-01-01 for a
+    larger sample, since billing starts after.
+  - **Privacy/egress gate:** explicit approval and redaction policy for sending private
+    trajectories to OpenRouter/LangChain.
+- **If the fine-tuning path is chosen:** make this a separate program card covering Qwen4
+  fine-tuning evaluation, with raven-1 explicitly designated as a weak-label/mining tool, not
+  the training target or sole evaluator.
+
+## 9. Evaluation track placement
+
+This pilot is locked in as the **breadth real-session review subbranch of the raven-1
+evaluation track**. The raven-1 track is thorough evaluation using **pure raven-1 result
+generation** — no ORT step is inserted in the middle of raven-1 generation.
+
+It is **not** part of the separate **ORT sessions evaluation track** (ad hoc / surgical
+evaluation of real ORT sessions, e.g. 3-5 sessions). Tracks may share the same session
+inputs, but they do not share a pipeline. ORT may evaluate raven-1 results downstream after
+pure raven-1 generation completes, but never during raven-1 generation.
+
+Canonical convention and rules: `wiki/agent-evaluation-strategy.md#evaluation-tracks`.
+Promotion work — fine-tuning/distillation, agent-benchmarks task packs/model arms, applying
+research findings, and ORT efficiency/product changes — happens after evaluation and is not
+an evaluation track.

@@ -323,6 +323,57 @@ This should be simple enough to maintain manually at first and easy to structure
 - new adopted capabilities are added to the corpus only when they improve real use
 - evaluation evidence drives feature uptake and prioritization
 
+## Evaluation tracks
+
+Evaluation tracks are **pure evaluation methods used to dig through real work and surface
+improvement findings**. They are not stages of one pipeline, and they are not promotion work.
+
+The tracks are kept separate so the project can adapt and compare the methods themselves
+without contaminating one method's raw results with another method's steps.
+
+### Current tracks
+
+- **ORT sessions track** — ad hoc / surgical evaluation of real ORT sessions (for example
+  3-5 sessions per pass), carried out with ORT, human review, and deterministic checks.
+  Findings are qualitative and deep.
+- **raven-1 track** — thorough automated trajectory evaluation using pure raven-1 result
+  generation. Its subbranches live under raven-1 only:
+  - breadth real-session review (pilot:
+    `docs/research/RESEARCH-011-raven-1-trajectory-evaluation.md`)
+  - full-trajectory validation (tool payloads)
+  - rubric + calibration
+  - failure mining / weak labels
+  - any further pure raven-1 variant
+
+### Rules
+
+1. A track is an evaluation method for finding improvements. Adding a track means adding
+   another pure evaluation method (like raven-1), not a promotion step.
+2. Tracks may share the same session corpus/inputs, but they do not share a pipeline.
+   Sharing inputs is not mixing.
+3. Never insert ORT (or another track's steps) in the middle of raven-1 result generation.
+   Pure raven-1 consensus depends on raven-1 producing its own results untouched.
+4. ORT may evaluate raven-1 results **after** raven-1 generation completes, as a downstream
+   consumer/validation step; that is not part of the raven-1 track.
+5. Tracks remain separate so their methods can be compared and adapted (agreement,
+   calibration, coverage, cost/latency/throughput) at the output level.
+6. Track outputs are findings, evidence, failure taxonomy, and method assessments.
+   Project-specific evaluation cases stay owned by the consuming repo's board.
+
+### Promotion (not tracks)
+
+Everything that acts on evaluation findings happens **after** evaluation and is
+promotion/application, not an evaluation track:
+
+- fine-tuning and distillation
+- agent-benchmarks task packs and model arms
+- applying research findings
+- ORT efficiency/product changes
+
+These consume track outputs; they do not define or subsume the tracks. Benchmark and
+fine-tuning promotion work belongs in `~/apps/agent-benchmarks` and `~/apps/model-training`
+(see `agent-benchmarks/docs/board-triage.md`).
+
 ## Immediate follow-up work
 
 This strategy implies at least six concrete follow-ups:
