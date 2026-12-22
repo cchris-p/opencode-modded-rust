@@ -962,10 +962,11 @@ async fn start_compaction(
     State(state): State<Arc<ServerState>>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>> {
-    // Manual `/compact` must run the exact same compaction the prompt loop uses
-    // for proactive/reactive auto-compaction. Previously this only flipped the
-    // session status to `compacting` and never compacted anything, while the TUI
-    // called a different (non-existent) route, so the command looked broken.
+    // Manual `/compact` is the only permitted compaction path (BUG-128). It
+    // runs the shared compaction kernel directly; ORT never compacts
+    // automatically. Previously this only flipped the session status to
+    // `compacting` and never compacted anything, while the TUI called a
+    // different (non-existent) route, so the command looked broken.
     state
         .ensure_session_loaded(&id)
         .await
@@ -1138,7 +1139,7 @@ fn part_to_info(part: &opencode_session::MessagePart) -> PartInfo {
             opencode_session::PartType::Text { text, .. } => Some(text.clone()),
             opencode_session::PartType::Reasoning { text } => Some(text.clone()),
             // Surface the compaction summary so the transcript renders a visible
-            // "compacted" block for both manual and automatic compaction.
+            // "compacted" block for manual `/compact`.
             opencode_session::PartType::Compaction { summary } => Some(summary.clone()),
             _ => None,
         },
@@ -5404,6 +5405,50 @@ mod session_inspect_tests {
             }
             _ => panic!("expected a read response"),
         }
+    }
+}
+
+#[cfg(test)]
+mod manual_compaction_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn manual_compaction_route_compacts_history() {
+        let state = Arc::new(ServerState::new());
+        let id = {
+            let mut sessions = state.sessions.lock().await;
+            let created = sessions.create("proj", "/tmp/bug128-manual-compact");
+            let session = sessions
+                .get_mut(&created.id)
+                .expect("created session exists");
+            for i in 0..3 {
+                session.add_user_message(format!("old user {i}"));
+                session
+                    .add_assistant_message()
+                    .add_text(format!("old reply {i}"));
+            }
+            session.add_user_message("latest prompt");
+            created.id
+        };
+
+        let Json(response) = start_compaction(State(Arc::clone(&state)), Path(id.clone()))
+            .await
+            .expect("manual compaction route should succeed");
+        assert_eq!(response["compacted"], true, "response: {response}");
+        assert_eq!(response["success"], true, "response: {response}");
+        assert!(response["summary"].as_str().is_some());
+
+        let sessions = state.sessions.lock().await;
+        let session = sessions.get(&id).expect("session still exists");
+        assert!(
+            session
+                .messages
+                .iter()
+                .flat_map(|m| m.parts.iter())
+                .any(|p| matches!(p.part_type, opencode_session::PartType::Compaction { .. })),
+            "manual /compact must insert a visible Compaction part"
+        );
+        assert!(session.time.compacting.is_some());
     }
 }
 

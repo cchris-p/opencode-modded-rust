@@ -288,3 +288,26 @@ In `crates/opencode-session/src/prompt.rs`:
   turn's `perf/samples.jsonl` `turn` record carries `retrieval_*` fields, a
   generic-profile turn omits them, and `OPENCODE_PERF_TELEMETRY=0` suppresses
   them.
+## Release and fleet deploy — 2026-12-20
+
+- Release PR #306 (`development -> main`) merged at `fa20a87`; immutable
+  `v0.1.25` published at
+  https://github.com/cchris-p/opencode-modded-rust/releases/tag/v0.1.25
+  (manifest commit `fa20a8741ee6bfd28de0b377b7e336dd8ceebd9f`, version `0.1.25`,
+  all 14 assets, `scopemux_pin=015e7929c403592ca75176fc9888b2f83af8d51b`,
+  `queries_key=73aa2ff86776cc85`).
+- Release workflow run `50680240676` succeeded (Linux build, macOS build,
+  publish).
+- Fleet deploy via `standards-deploy-ort-poll` on `matrillobase1`: state is now
+  `v0.1.25 fa20a8741ee6bfd28de0b377b7e336dd8ceebd9f`; report
+  `standards-deploy-ort-20261220T212503Z.tsv` shows `jasper`, `webapps`,
+  `matrillobase1`, `matrillosub1`, and `j8rsxy` verified at `fa20a87`
+  (previous `efa5855`).
+- `matrillobase1` verified directly: installed
+  `~/.local/share/ort/bin/fa20a8741ee6bfd28de0b377b7e336dd8ceebd9f/opencode-modded-rust`
+  reports `opencode-modded-rust 0.1.25`; `current` symlink points at that rev.
+- Inactive machines skipped: `webappssub1`/`webappssub2` (disabled),
+  `moldavite` (pending). Active but unreachable and skipped as before:
+  `matrillosub2`, `xp-farmer`, `panda-express`.
+- Card remains in `qa` until a QA report is recorded or the owner explicitly
+  completes it.

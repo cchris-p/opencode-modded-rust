@@ -2723,8 +2723,8 @@ fn config_to_provider_model(
 
     // Token limits must come from the provider catalog or the user's explicit
     // model config. Do NOT invent a window when neither declares one: a guessed
-    // limit (historically 128k) defeats proactive compaction and lets a session
-    // grow past the provider's real window (BUG-076). `0` is the "unspecified"
+    // limit (historically 128k) lets a session grow past the provider's real
+    // window without failing fast (BUG-076). `0` is the "unspecified"
     // sentinel; the session runtime refuses to run a model with a 0 context
     // limit rather than send a request that will overflow.
     let limit = ProviderModelLimit {

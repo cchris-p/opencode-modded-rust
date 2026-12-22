@@ -16,10 +16,7 @@ use opencode_provider::{
     StreamEvent, ToolDefinition,
 };
 
-use crate::compaction::{
-    CompactionConfig, CompactionEngine, MessageForPrune, ModelLimits, PruneToolPart, TokenUsage,
-    ToolPartStatus,
-};
+use crate::compaction::ModelLimits;
 use crate::message_v2::{
     AssistantTime, AssistantTokens, CacheTokens, CompactionPart as V2CompactionPart, MessageInfo,
     MessagePath, MessageWithParts, ModelRef as V2ModelRef, Part as V2Part, StepFinishPart,
@@ -1560,16 +1557,11 @@ impl SessionPrompt {
         );
 
         // Resolve the model's token limits from the provider catalog up front.
-        // ORT must never guess a context window: a wrong guess defeats proactive
-        // compaction and lets the conversation grow past the provider's real
-        // limit (BUG-076). A model without a provider-declared context window is
-        // not runnable, so fail here with an actionable error instead of sending
-        // a request that will eventually wedge the session.
-        let model_limits =
-            Self::resolve_model_limits(provider.as_ref(), &model_id, agent_params.max_tokens)?;
-        // Bound reactive overflow recovery to a single compact-and-retry per
-        // turn so a provider that keeps rejecting the prompt cannot loop forever.
-        let mut reactive_compacted = false;
+        // ORT must never guess a context window (BUG-076): a model without a
+        // provider-declared context window is not runnable, so fail here with an
+        // actionable error instead of sending a request that will eventually
+        // wedge the session. Compaction is never automatic (BUG-128).
+        Self::resolve_model_limits(provider.as_ref(), &model_id, agent_params.max_tokens)?;
 
         loop {
             if token.is_cancelled() {
@@ -1660,25 +1652,6 @@ impl SessionPrompt {
             step += 1;
             turn_perf.begin_step();
 
-            if Self::should_compact(&filtered_messages, &model_limits) {
-                tracing::info!(
-                    "Context overflow detected, triggering compaction for session {}",
-                    session_id
-                );
-                if let Some(summary) = Self::trigger_compaction(session, &filtered_messages) {
-                    tracing::info!("Compaction complete, summary: {}", summary);
-
-                    // Notify plugins that compaction occurred (mirrors TS Plugin.trigger).
-                    let _ = opencode_plugin::trigger_collect(
-                        HookContext::new(HookEvent::SessionCompacting)
-                            .with_session(&session_id)
-                            .with_data("auto", serde_json::json!(true))
-                            .with_data("completed", serde_json::json!(true)),
-                    )
-                    .await;
-                }
-            }
-
             tracing::info!("Prompt loop step {} for session {}", step, session_id);
 
             // Plugin hook: chat.messages.transform — let plugins modify messages before sending
@@ -1747,37 +1720,18 @@ impl SessionPrompt {
             let stream = match provider.chat_stream(request).await {
                 Ok(s) => s,
                 Err(e) => {
-                    // Reactive overflow recovery (BUG-076): proactive compaction
-                    // only helps if the declared context window is accurate. When
-                    // the provider still rejects the request as an overflow,
-                    // compact once and retry instead of surfacing an error that
-                    // permanently wedges the session. Bounded to one retry per
-                    // turn; if there is nothing older to compact, return a clear
-                    // terminal error rather than looping.
+                    // Compaction is exclusively user-initiated via `/compact`
+                    // (BUG-128). On a provider overflow, surface a clear terminal
+                    // error without mutating history or retrying.
                     if Self::provider_error_is_overflow(&e) {
-                        if !reactive_compacted {
-                            match Self::reactive_compact(session) {
-                                Some(summary) => {
-                                    reactive_compacted = true;
-                                    step = step.saturating_sub(1);
-                                    tracing::warn!(
-                                        session = %session_id,
-                                        "Provider reported context overflow; compacted and retrying once: {}",
-                                        summary
-                                    );
-                                    Self::emit_session_update(update_hook.as_ref(), session);
-                                    continue;
-                                }
-                                None => {
-                                    return Err(anyhow::anyhow!(
-                                        "Context overflow from provider and no older messages could be compacted; start a new session. Original error: {e}"
-                                    ));
-                                }
-                            }
-                        }
-                        return Err(anyhow::anyhow!(
-                            "Context overflow persisted after compaction; start a new session. Original error: {e}"
-                        ));
+                        let message = format!(
+                            "Context overflow from provider {provider_id}/{model_id}. \
+                             Automatic compaction is disabled; run /compact to compact this \
+                             session or start a new session. Original error: {e}"
+                        );
+                        tracing::warn!(session = %session_id, "{}", message);
+                        turn_perf.mark_error(message.clone());
+                        return Err(anyhow::anyhow!(message));
                     }
                     tracing::error!("Provider error for session {}: {}", session_id, e);
                     turn_perf.mark_error(e.to_string());
@@ -2354,7 +2308,6 @@ impl SessionPrompt {
             turn_perf.mark_completed();
         }
 
-        Self::prune_after_loop(session);
         turn_perf.set_history(crate::perf::session_history_stats(session));
         session.touch();
         Self::emit_session_update(update_hook.as_ref(), session);
@@ -3314,41 +3267,6 @@ impl SessionPrompt {
         messages[start..].to_vec()
     }
 
-    fn token_usage_from_messages(messages: &[SessionMessage]) -> TokenUsage {
-        let mut usage = TokenUsage {
-            input: 0,
-            output: 0,
-            cache_read: 0,
-            cache_write: 0,
-            total: 0,
-        };
-
-        for msg in messages {
-            usage.input += msg
-                .metadata
-                .get("tokens_input")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            usage.output += msg
-                .metadata
-                .get("tokens_output")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            usage.cache_read += msg
-                .metadata
-                .get("tokens_cache_read")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            usage.cache_write += msg
-                .metadata
-                .get("tokens_cache_write")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-        }
-        usage.total = usage.input + usage.output + usage.cache_read + usage.cache_write;
-        usage
-    }
-
     /// Resolve the model's context/output limits from the provider's model
     /// catalog. Limits are never guessed by model name (BUG-076): a model with
     /// no provider-declared context window is not runnable and the caller must
@@ -3451,26 +3369,6 @@ impl SessionPrompt {
         }
     }
 
-    fn should_compact(messages: &[SessionMessage], limits: &ModelLimits) -> bool {
-        let usage = Self::token_usage_from_messages(messages);
-        let engine = CompactionEngine::new(CompactionConfig::default());
-        if engine.is_overflow(&usage, limits) {
-            return true;
-        }
-
-        let total_chars: usize = messages
-            .iter()
-            .flat_map(|m| m.parts.iter())
-            .filter_map(|p| match &p.part_type {
-                PartType::Text { text, .. } => Some(text.len()),
-                _ => None,
-            })
-            .sum();
-
-        const MAX_CONTEXT_CHARS: usize = 200_000;
-        total_chars > MAX_CONTEXT_CHARS
-    }
-
     async fn ensure_title(session: &mut Session, provider: Arc<dyn Provider>, model_id: &str) {
         let session_id = session.id.clone();
         let Some(first_user_text) = session_title_source(session) else {
@@ -3537,7 +3435,7 @@ impl SessionPrompt {
                         id: part.id.clone(),
                         session_id: msg.session_id.clone(),
                         message_id: msg.id.clone(),
-                        auto: true,
+                        auto: false,
                     })),
                     _ => None,
                 })
@@ -3759,100 +3657,12 @@ impl SessionPrompt {
         Ok(())
     }
 
-    fn prune_after_loop(session: &mut Session) {
-        let mut tool_name_by_call: HashMap<String, String> = HashMap::new();
-        for msg in &session.messages {
-            for part in &msg.parts {
-                if let PartType::ToolCall { id, name, .. } = &part.part_type {
-                    tool_name_by_call.insert(id.clone(), name.clone());
-                }
-            }
-        }
-
-        let mut prune_messages: Vec<MessageForPrune> = session
-            .messages
-            .iter()
-            .map(|m| {
-                let parts: Vec<PruneToolPart> = m
-                    .parts
-                    .iter()
-                    .filter_map(|p| match &p.part_type {
-                        PartType::ToolResult {
-                            tool_call_id,
-                            content,
-                            is_error,
-                        } => Some(PruneToolPart {
-                            id: p.id.clone(),
-                            tool: tool_name_by_call
-                                .get(tool_call_id)
-                                .cloned()
-                                .unwrap_or_default(),
-                            output: content.clone(),
-                            status: if *is_error {
-                                ToolPartStatus::Error
-                            } else {
-                                ToolPartStatus::Completed
-                            },
-                            compacted: None,
-                        }),
-                        _ => None,
-                    })
-                    .collect();
-                MessageForPrune {
-                    role: match m.role {
-                        MessageRole::User => "user".to_string(),
-                        _ => "assistant".to_string(),
-                    },
-                    parts,
-                    summary: false,
-                }
-            })
-            .collect();
-
-        let engine = CompactionEngine::new(CompactionConfig::default());
-        let pruned_ids = engine.prune(&mut prune_messages);
-        if pruned_ids.is_empty() {
-            return;
-        }
-        let pruned: HashSet<String> = pruned_ids.into_iter().collect();
-        for msg in &mut session.messages {
-            for part in &mut msg.parts {
-                if !pruned.contains(&part.id) {
-                    continue;
-                }
-                if let PartType::ToolResult { content, .. } = &mut part.part_type {
-                    let compacted = content.chars().take(200).collect::<String>();
-                    *content = format!("[tool result compacted]\n{}", compacted);
-                }
-            }
-        }
-
-        // Record the compacting timestamp so the session DB row reflects that pruning occurred.
-        session.time.compacting = Some(chrono::Utc::now().timestamp_millis());
-        session.touch();
-    }
-
-    /// Proactive compaction, triggered before a step when the token estimate
-    /// says the conversation has overflowed. Keeps the previous cadence guard
-    /// (short sessions are left alone) and delegates to [`Self::compact_history`].
-    fn trigger_compaction(session: &mut Session, messages: &[SessionMessage]) -> Option<String> {
-        if messages.len() < 10 {
-            return None;
-        }
-        Self::compact_history(session)
-    }
-
-    /// Reactive compaction, triggered when the provider itself rejects a
-    /// request as a context overflow (BUG-076). Unlike the proactive path this
-    /// has no minimum-length guard: recovering a wedged session is more
-    /// important than compaction cadence. Returns `None` when there is nothing
-    /// older than the newest user prompt to compact.
-    fn reactive_compact(session: &mut Session) -> Option<String> {
-        Self::compact_history(session)
-    }
-
     /// Summarize the history that precedes the newest user prompt and insert a
     /// compaction marker immediately *before* that prompt.
+    ///
+    /// This is only reachable through the manual `/compact` entry point
+    /// ([`compact_session_history`]); ORT never compacts automatically
+    /// (BUG-128).
     ///
     /// The marker must sit before the newest user message, not at the end:
     /// `filter_compacted_messages` keeps everything from the last compaction
@@ -3865,10 +3675,11 @@ impl SessionPrompt {
             .messages
             .iter()
             .rposition(|m| matches!(m.role, MessageRole::User))?;
-        if insert_at == 0 {
-            // Nothing older than the newest user prompt to compact (for example
-            // a single oversized paste). The caller must surface a terminal
-            // error instead of looping.
+        let has_tail = session.messages.len() > insert_at + 1;
+        if insert_at == 0 && !has_tail {
+            // Nothing older than the newest user prompt and no current-turn
+            // tail to trim (for example a single oversized paste). The caller
+            // must surface a terminal error instead of looping.
             return None;
         }
 
@@ -3892,6 +3703,12 @@ impl SessionPrompt {
                 .collect::<String>()
         );
 
+        // Never carry an unbounded current-turn tool-result tail across a
+        // compaction retry. Truncate result content in place so every tool call
+        // keeps its paired result and the pending user prompt is untouched
+        // (BUG-114).
+        Self::trim_current_turn_tail(&mut session.messages, insert_at + 1);
+
         // Persist the compaction summary as a Compaction part on a new assistant
         // message placed just before the pending user prompt, mirroring the TS
         // behavior where compaction creates an assistant message with
@@ -3906,6 +3723,7 @@ impl SessionPrompt {
             message_id: None,
         });
         session.messages.insert(insert_at, compaction_msg);
+        Self::normalize_message_timestamps(&mut session.messages);
 
         // Set the compacting timestamp on the session.
         session.time.compacting = Some(chrono::Utc::now().timestamp_millis());
@@ -3913,14 +3731,74 @@ impl SessionPrompt {
 
         Some(summary)
     }
+
+    /// Bound the tool-result content produced after the pending user prompt so
+    /// a single long agentic turn cannot retain a multi-megabyte tail across
+    /// compaction. Results keep their `tool_call_id`, preserving provider-valid
+    /// call/result pairing; only their text is truncated.
+    fn trim_current_turn_tail(messages: &mut [SessionMessage], tail_start: usize) -> usize {
+        const MAX_TAIL_CHARS: usize = 32 * 1024;
+        const MAX_SINGLE_RESULT_CHARS: usize = 4 * 1024;
+
+        let locations: Vec<(usize, usize)> = messages
+            .iter()
+            .enumerate()
+            .skip(tail_start)
+            .flat_map(|(message_index, message)| {
+                message
+                    .parts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, part)| matches!(part.part_type, PartType::ToolResult { .. }))
+                    .map(move |(part_index, _)| (message_index, part_index))
+            })
+            .collect();
+
+        let mut remaining = MAX_TAIL_CHARS;
+        let mut truncated = 0usize;
+        for (message_index, part_index) in locations.into_iter().rev() {
+            let Some(part) = messages[message_index].parts.get_mut(part_index) else {
+                continue;
+            };
+            let PartType::ToolResult { content, .. } = &mut part.part_type else {
+                continue;
+            };
+            let char_count = content.chars().count();
+            let keep = remaining.min(MAX_SINGLE_RESULT_CHARS);
+            if char_count > keep {
+                let kept: String = content.chars().take(keep).collect();
+                let omitted = char_count.saturating_sub(keep);
+                *content = format!(
+                    "{}\n...[tool result truncated by compaction: {keep} of {char_count} chars kept, {omitted} omitted]",
+                    kept
+                );
+                truncated += 1;
+            }
+            remaining = remaining.saturating_sub(char_count.min(keep));
+        }
+        truncated
+    }
+
+    /// Ensure `created_at` ordering matches the in-memory message order at
+    /// millisecond precision, so persistence/reload cannot reorder a compaction
+    /// marker relative to the messages around it (BUG-127).
+    pub fn normalize_message_timestamps(messages: &mut [SessionMessage]) {
+        for index in 1..messages.len() {
+            let previous_ms = messages[index - 1].created_at.timestamp_millis();
+            let current_ms = messages[index].created_at.timestamp_millis();
+            if current_ms <= previous_ms {
+                if let Some(adjusted) =
+                    chrono::DateTime::from_timestamp_millis(previous_ms.saturating_add(1))
+                {
+                    messages[index].created_at = adjusted;
+                }
+            }
+        }
+    }
 }
 
-/// Compact a persisted session's history using the same heuristic that the
-/// proactive/reactive auto-compaction path uses inside the prompt loop.
-///
-/// This is the entry point for the manual `/compact` command: manual and
-/// automatic compaction must insert the same `Compaction` marker so the
-/// transcript shows an identical "compacted" block either way.
+/// Compact a persisted session's history for the manual `/compact` command.
+/// This is the only way compaction may be triggered (BUG-128).
 ///
 /// Returns the generated summary when compaction ran, or `None` when there is
 /// nothing older than the newest user prompt to compact (for example a single
@@ -4268,66 +4146,6 @@ fn apply_chat_message_hook_outputs(
             }
         }
     }
-}
-
-pub fn should_compact(messages: &[SessionMessage], max_tokens: u64) -> bool {
-    let total_chars: usize = messages
-        .iter()
-        .map(|m| {
-            m.parts
-                .iter()
-                .filter_map(|p| match &p.part_type {
-                    PartType::Text { text, .. } => Some(text.len()),
-                    _ => None,
-                })
-                .sum::<usize>()
-        })
-        .sum();
-
-    let estimated_tokens = total_chars / 4;
-    estimated_tokens > max_tokens as usize
-}
-
-pub fn trigger_compaction(session: &mut Session, messages: &[SessionMessage]) -> Option<String> {
-    if !should_compact(messages, 100000) {
-        return None;
-    }
-
-    let text_content: String = messages
-        .iter()
-        .rev()
-        .take(10)
-        .flat_map(|m| {
-            m.parts.iter().filter_map(|p| match &p.part_type {
-                PartType::Text { text, .. } => Some(text.clone()),
-                _ => None,
-            })
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let summary = format!(
-        "[Context Compaction Triggered]\nRecent messages summarized:\n{}",
-        &text_content[..text_content.len().min(500)]
-    );
-
-    // Persist the compaction summary as a Compaction part on a new assistant message.
-    let mut compaction_msg = SessionMessage::assistant(session.id.clone());
-    compaction_msg.parts.push(crate::MessagePart {
-        id: format!("prt_{}", uuid::Uuid::new_v4()),
-        part_type: PartType::Compaction {
-            summary: summary.clone(),
-        },
-        created_at: chrono::Utc::now(),
-        message_id: None,
-    });
-    session.messages.push(compaction_msg);
-
-    // Set the compacting timestamp on the session.
-    session.time.compacting = Some(chrono::Utc::now().timestamp_millis());
-    session.touch();
-
-    Some(summary)
 }
 
 // Additional prompt functions for advanced features
@@ -5632,10 +5450,7 @@ mod tests {
     }
 
     #[test]
-    fn reactive_compact_preserves_pending_user_prompt() {
-        // Reproduces the BUG-076 reactive path: the overflowing history must be
-        // dropped while the newest user prompt (the one being retried) and any
-        // messages after it survive.
+    fn manual_compaction_preserves_pending_user_prompt() {
         let mut session = Session::new("proj", ".");
         let session_id = session.id.clone();
 
@@ -5651,7 +5466,7 @@ mod tests {
             .messages
             .push(SessionMessage::user(session_id.clone(), "continue"));
 
-        let summary = SessionPrompt::reactive_compact(&mut session)
+        let summary = compact_session_history(&mut session)
             .expect("history before the pending prompt is compactable");
         assert!(!summary.is_empty());
 
@@ -5663,7 +5478,7 @@ mod tests {
         );
         assert!(
             !texts.iter().any(|text| text.starts_with("old ")),
-            "overflowing history must be dropped; got {texts:?}"
+            "compacted history must be dropped; got {texts:?}"
         );
         assert!(filtered[0]
             .parts
@@ -5672,20 +5487,106 @@ mod tests {
     }
 
     #[test]
-    fn reactive_compact_returns_none_without_older_history() {
+    fn manual_compaction_returns_none_without_older_history() {
         let mut session = Session::new("proj", ".");
         let session_id = session.id.clone();
         session
             .messages
             .push(SessionMessage::user(session_id, "single oversized prompt"));
 
-        assert!(SessionPrompt::reactive_compact(&mut session).is_none());
+        assert!(compact_session_history(&mut session).is_none());
     }
 
     #[test]
-    fn compact_session_history_matches_auto_compaction() {
-        // The manual `/compact` entry point must produce the same compaction
-        // marker/logic as automatic compaction so the two paths cannot drift.
+    fn manual_compaction_trims_oversized_current_turn_tail_and_preserves_pairing() {
+        let mut session = Session::new("proj", ".");
+        let session_id = session.id.clone();
+        for i in 0..3 {
+            session
+                .messages
+                .push(SessionMessage::user(session_id.clone(), format!("old {i}")));
+            session
+                .messages
+                .push(SessionMessage::assistant(session_id.clone()));
+        }
+        session
+            .messages
+            .push(SessionMessage::user(session_id.clone(), "pending prompt"));
+        let mut tail = SessionMessage::assistant(session_id.clone());
+        tail.add_tool_call(
+            "call_big",
+            "read",
+            serde_json::json!({"file_path": "/tmp/huge.png"}),
+        );
+        tail.add_tool_result("call_big", "A".repeat(2_000_000), false);
+        session.messages.push(tail);
+
+        let summary = compact_session_history(&mut session)
+            .expect("history before pending prompt is compactable");
+        assert!(!summary.is_empty());
+
+        let filtered = SessionPrompt::filter_compacted_messages(&session.messages);
+        let texts: Vec<String> = filtered.iter().map(collect_text).collect();
+        assert!(texts.iter().any(|text| text == "pending prompt"));
+
+        let mut saw_call = false;
+        let mut saw_result = false;
+        for message in &filtered {
+            for part in &message.parts {
+                match &part.part_type {
+                    PartType::ToolCall { id, .. } if id == "call_big" => saw_call = true,
+                    PartType::ToolResult {
+                        tool_call_id,
+                        content,
+                        ..
+                    } if tool_call_id == "call_big" => {
+                        saw_result = true;
+                        assert!(
+                            content.chars().count() < 10_000,
+                            "oversized tail result must be truncated, got {} chars",
+                            content.chars().count()
+                        );
+                        assert!(content.contains("truncated by compaction"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            saw_call && saw_result,
+            "tool call/result pairing must survive"
+        );
+    }
+
+    #[test]
+    fn manual_compaction_trims_tail_even_without_older_history() {
+        let mut session = Session::new("proj", ".");
+        let session_id = session.id.clone();
+        session
+            .messages
+            .push(SessionMessage::user(session_id.clone(), "pending prompt"));
+        let mut tail = SessionMessage::assistant(session_id);
+        tail.add_tool_call("call_big", "read", serde_json::json!({}));
+        tail.add_tool_result("call_big", "B".repeat(200_000), false);
+        session.messages.push(tail);
+
+        let summary = compact_session_history(&mut session)
+            .expect("current-turn tail is compactable even without older turns");
+        assert!(!summary.is_empty());
+        let filtered = SessionPrompt::filter_compacted_messages(&session.messages);
+        let result_len = filtered
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .find_map(|p| match &p.part_type {
+                PartType::ToolResult { content, .. } => Some(content.chars().count()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(result_len < 10_000);
+    }
+
+    #[test]
+    fn compact_session_history_inserts_visible_marker() {
         let mut session = Session::new("proj", ".");
         let session_id = session.id.clone();
         for i in 0..3 {
@@ -7027,8 +6928,9 @@ mod tests {
         assert_eq!(tools[0].name, "repo_search");
     }
 
-    #[test]
-    fn prune_after_loop_compacts_large_old_tool_results() {
+    #[tokio::test]
+    async fn end_of_turn_does_not_rewrite_tool_results() {
+        let prompt = SessionPrompt::default();
         let mut session = Session::new("proj", ".");
         let session_id = session.id.clone();
 
@@ -7052,40 +6954,52 @@ mod tests {
         session
             .messages
             .push(SessionMessage::user(session_id.clone(), "new user two"));
-        session.messages.push(SessionMessage::assistant(session_id));
+        session
+            .messages
+            .push(SessionMessage::assistant(session_id.clone()));
 
-        SessionPrompt::prune_after_loop(&mut session);
+        let provider = Arc::new(CapturingStopProvider::new("test-model", 1_000_000, 1_000));
+        prompt
+            .prompt_with_update_hook(
+                test_prompt_input(&session.id, "latest prompt"),
+                &mut session,
+                provider,
+                None,
+                None,
+                Vec::new(),
+                AgentParams::default(),
+                None,
+            )
+            .await
+            .expect("prompt should complete");
 
-        let compacted_count = session
+        let contents: Vec<String> = session
             .messages
             .iter()
             .flat_map(|m| m.parts.iter())
             .filter_map(|p| match &p.part_type {
-                PartType::ToolResult { content, .. } => Some(content),
+                PartType::ToolResult { content, .. } => Some(content.clone()),
                 _ => None,
             })
-            .filter(|c| c.starts_with("[tool result compacted]"))
-            .count();
-
+            .collect();
         assert!(
-            compacted_count >= 1,
-            "expected at least one tool result to be compacted"
+            contents.iter().any(|c| c == &"A".repeat(140_000)),
+            "old tool results must not be rewritten at end of turn"
         );
-    }
-
-    #[test]
-    fn should_compact_prefers_provider_model_limits() {
-        let mut msg = SessionMessage::user("ses_test", "hello");
-        msg.metadata
-            .insert("tokens_input".to_string(), serde_json::json!(950_u64));
-
-        let limits = ModelLimits {
-            context: 1000,
-            max_input: None,
-            max_output: 100,
-        };
-        let compact = SessionPrompt::should_compact(&[msg], &limits);
-        assert!(compact);
+        assert!(
+            contents
+                .iter()
+                .all(|c| !c.contains("[tool result compacted]")),
+            "no automatic tool-result pruning marker may be written"
+        );
+        assert!(
+            !session
+                .messages
+                .iter()
+                .flat_map(|m| m.parts.iter())
+                .any(|p| matches!(p.part_type, PartType::Compaction { .. })),
+            "no compaction part may be inserted automatically"
+        );
     }
 
     #[test]
@@ -7604,6 +7518,149 @@ mod tests {
         );
     }
 
+    struct CapturingStopProvider {
+        model: ModelInfo,
+        captured: Arc<StdMutex<Vec<ChatRequest>>>,
+    }
+
+    impl CapturingStopProvider {
+        fn new(model_id: &str, context_window: u64, max_output_tokens: u64) -> Self {
+            Self {
+                model: ModelInfo {
+                    id: model_id.to_string(),
+                    name: "Capturing Model".to_string(),
+                    provider: "mock".to_string(),
+                    context_window,
+                    max_output_tokens,
+                    supports_vision: false,
+                    supports_tools: false,
+                    cost_per_million_input: 0.0,
+                    cost_per_million_output: 0.0,
+                },
+                captured: Arc::new(StdMutex::new(Vec::new())),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Provider for CapturingStopProvider {
+        fn id(&self) -> &str {
+            "mock"
+        }
+
+        fn name(&self) -> &str {
+            "Mock"
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![self.model.clone()]
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            if self.model.id == id {
+                Some(&self.model)
+            } else {
+                None
+            }
+        }
+
+        async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ProviderError> {
+            Err(ProviderError::InvalidRequest(
+                "chat() not used in this test".to_string(),
+            ))
+        }
+
+        async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            self.captured
+                .lock()
+                .expect("capture lock should not poison")
+                .push(request);
+            let events = vec![
+                StreamEvent::Start,
+                StreamEvent::TextDelta("ok".to_string()),
+                StreamEvent::FinishStep {
+                    finish_reason: Some("stop".to_string()),
+                    usage: StreamUsage {
+                        prompt_tokens: 5,
+                        completion_tokens: 1,
+                        ..Default::default()
+                    },
+                    provider_metadata: None,
+                },
+                StreamEvent::Done,
+            ];
+            Ok(Box::pin(stream::iter(
+                events
+                    .into_iter()
+                    .map(Result::<StreamEvent, ProviderError>::Ok),
+            )))
+        }
+    }
+
+    /// Provider that always rejects the request as a context overflow.
+    struct OverflowProvider {
+        model: ModelInfo,
+        requests: Arc<StdMutex<Vec<ChatRequest>>>,
+    }
+
+    impl OverflowProvider {
+        fn new(model_id: &str, context_window: u64, max_output_tokens: u64) -> Self {
+            Self {
+                model: ModelInfo {
+                    id: model_id.to_string(),
+                    name: "Overflow Model".to_string(),
+                    provider: "mock".to_string(),
+                    context_window,
+                    max_output_tokens,
+                    supports_vision: false,
+                    supports_tools: false,
+                    cost_per_million_input: 0.0,
+                    cost_per_million_output: 0.0,
+                },
+                requests: Arc::new(StdMutex::new(Vec::new())),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Provider for OverflowProvider {
+        fn id(&self) -> &str {
+            "mock"
+        }
+
+        fn name(&self) -> &str {
+            "Mock"
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![self.model.clone()]
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            if self.model.id == id {
+                Some(&self.model)
+            } else {
+                None
+            }
+        }
+
+        async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ProviderError> {
+            Err(ProviderError::InvalidRequest(
+                "chat() not used in this test".to_string(),
+            ))
+        }
+
+        async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
+            self.requests
+                .lock()
+                .expect("request lock should not poison")
+                .push(request);
+            Err(ProviderError::ContextOverflow(
+                "maximum context length exceeded".to_string(),
+            ))
+        }
+    }
+
     /// Provider that returns the next canned reply for each `chat_stream` call,
     /// in order, so consecutive prompts in one session get distinct answers.
     struct SequencedStreamProvider {
@@ -8058,6 +8115,137 @@ mod tests {
         assert!(
             guard.observe("skill", &serde_json::json!({})),
             "three identical calls must trip the guard"
+        );
+    }
+
+    #[tokio::test]
+    async fn long_prompt_loop_inserts_no_compaction_part() {
+        let prompt = SessionPrompt::default();
+        let mut session = Session::new("proj", ".");
+        let session_id = session.id.clone();
+        for i in 0..6 {
+            session
+                .messages
+                .push(SessionMessage::user(session_id.clone(), format!("old-{i}")));
+            let mut assistant = SessionMessage::assistant(session_id.clone());
+            assistant.add_text(format!("old-reply-{i}"));
+            assistant.add_tool_call(
+                "call_old",
+                "bash",
+                serde_json::json!({"command": "echo old"}),
+            );
+            assistant.add_tool_result("call_old", "x".repeat(250_000), false);
+            assistant.metadata.insert(
+                "usage".to_string(),
+                serde_json::json!({"prompt_tokens": 950_000_u64, "completion_tokens": 1}),
+            );
+            session.messages.push(assistant);
+        }
+        session
+            .messages
+            .push(SessionMessage::user(session_id.clone(), "pending-prompt"));
+        let history_before = session.messages.len();
+
+        let provider = Arc::new(CapturingStopProvider::new("test-model", 1_000_000, 1_000));
+        prompt
+            .prompt_with_update_hook(
+                test_prompt_input(&session.id, "pending-prompt"),
+                &mut session,
+                provider.clone(),
+                None,
+                None,
+                Vec::new(),
+                AgentParams::default(),
+                None,
+            )
+            .await
+            .expect("prompt should complete without automatic compaction");
+
+        assert!(
+            !session
+                .messages
+                .iter()
+                .flat_map(|m| m.parts.iter())
+                .any(|p| matches!(p.part_type, PartType::Compaction { .. })),
+            "long prompt loop must never insert a Compaction part automatically"
+        );
+        assert!(
+            session.time.compacting.is_none(),
+            "time_compacting must stay unset unless /compact is invoked"
+        );
+        let captured = provider.captured.lock().unwrap().clone();
+        let last = captured.last().expect("provider received a request");
+        assert!(
+            last.messages.len() >= history_before,
+            "provider request must keep the full history without an automatic compaction marker"
+        );
+        let rendered = format!("{:?}", last.messages);
+        assert!(rendered.contains("old-0"));
+        assert!(rendered.contains("pending-prompt"));
+    }
+
+    #[tokio::test]
+    async fn provider_overflow_does_not_auto_compact() {
+        let prompt = SessionPrompt::default();
+        let mut session = Session::new("proj", ".");
+        session.finalize_auto_title("Existing session");
+        let session_id = session.id.clone();
+        for i in 0..3 {
+            session.messages.push(SessionMessage::user(
+                session_id.clone(),
+                format!("old prompt {i}"),
+            ));
+            session
+                .messages
+                .push(SessionMessage::assistant(session_id.clone()));
+        }
+
+        let provider = Arc::new(OverflowProvider::new("test-model", 1_000_000, 1_000));
+        let error = prompt
+            .prompt_with_update_hook(
+                test_prompt_input(&session.id, "overflowing prompt"),
+                &mut session,
+                provider.clone(),
+                None,
+                None,
+                Vec::new(),
+                AgentParams::default(),
+                None,
+            )
+            .await
+            .expect_err("overflow must be a terminal error");
+        let message = error.to_string();
+        assert!(
+            message.contains("/compact"),
+            "error must tell the user to run /compact; got {message}"
+        );
+        assert!(
+            message.contains("start a new session"),
+            "error must offer starting a new session; got {message}"
+        );
+        assert_eq!(
+            provider.requests.lock().unwrap().len(),
+            1,
+            "overflow must not retry automatically"
+        );
+        assert!(
+            !session
+                .messages
+                .iter()
+                .flat_map(|m| m.parts.iter())
+                .any(|p| matches!(p.part_type, PartType::Compaction { .. })),
+            "overflow must not insert a compaction marker"
+        );
+        assert!(
+            session.time.compacting.is_none(),
+            "overflow must not mark the session compacting"
+        );
+        assert!(
+            session
+                .messages
+                .iter()
+                .any(|m| collect_text(m).contains("old prompt 0")),
+            "existing history must remain intact after overflow"
         );
     }
 
