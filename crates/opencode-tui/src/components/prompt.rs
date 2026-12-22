@@ -22,7 +22,8 @@ use crate::theme::Theme;
 
 use super::spinner::{KnightRiderSpinner, SpinnerMode, TaskKind};
 
-const MAX_HISTORY_ENTRIES: usize = 200;
+const MAX_HISTORY_ENTRIES: usize = 50;
+const DRAFT_RETENTION_MIN_CHARS: usize = 20;
 const MAX_STASH_ENTRIES: usize = 50;
 const MAX_FRECENCY_ENTRIES: usize = 1000;
 const PROMPT_MIN_INPUT_LINES: u16 = 1;
@@ -64,8 +65,65 @@ struct FrecencyEntry {
     last_used: i64,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+struct HistoryEntry {
+    input: String,
+    #[serde(default)]
+    parts: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+}
+
+impl HistoryEntry {
+    fn from_draft(input: String, pasted: &[PastedSegment], mode: PromptMode) -> Self {
+        let parts = pasted
+            .iter()
+            .filter(|segment| {
+                segment.start < segment.end
+                    && segment.end <= input.len()
+                    && input.is_char_boundary(segment.start)
+                    && input.is_char_boundary(segment.end)
+            })
+            .map(|segment| {
+                serde_json::json!({
+                    "type": "text",
+                    "text": segment.text,
+                    "source": {
+                        "text": {
+                            "start": segment.start,
+                            "end": segment.end,
+                            "value": input[segment.start..segment.end],
+                        }
+                    }
+                })
+            })
+            .collect();
+        Self {
+            input,
+            parts,
+            mode: Some(mode.as_str().to_string()),
+        }
+    }
+}
+
+impl PromptMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Shell => "shell",
+        }
+    }
+
+    fn from_history(value: Option<&str>) -> Self {
+        match value {
+            Some("shell") => Self::Shell,
+            _ => Self::Normal,
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
-struct HistoryStore {
+struct LegacyHistoryStore {
     entries: Vec<String>,
 }
 
@@ -174,9 +232,10 @@ pub struct Prompt {
     cursor_position: usize,
     focused: bool,
     placeholder: String,
-    history: Vec<String>,
+    history: Vec<HistoryEntry>,
     history_index: Option<usize>,
     history_draft: Option<String>,
+    history_draft_mode: Option<PromptMode>,
     frecency: HashMap<String, FrecencyEntry>,
     stash: Vec<PromptStashEntry>,
     suggestions: Vec<String>,
@@ -198,12 +257,16 @@ pub struct Prompt {
 
 impl Prompt {
     pub fn new(context: Arc<AppContext>) -> Self {
-        let state_dir = prompt_state_dir();
-        let history_path = state_dir.join("prompt-history.json");
+        let base_state_dir = prompt_state_dir();
+        let state_dir = base_state_dir.join("tui");
+        let _ = std::fs::create_dir_all(&base_state_dir);
+        let _ = std::fs::create_dir_all(&state_dir);
+        let history_path = base_state_dir.join("prompt-history.jsonl");
+        let legacy_history_path = state_dir.join("prompt-history.json");
         let frecency_path = state_dir.join("prompt-frecency.json");
         let stash_path = state_dir.join("prompt-stash.json");
 
-        let history = load_history(&history_path);
+        let history = load_history(&history_path, &legacy_history_path);
         let frecency = load_frecency(&frecency_path);
         let stash = load_stash(&stash_path);
 
@@ -225,6 +288,7 @@ impl Prompt {
             history,
             history_index: None,
             history_draft: None,
+            history_draft_mode: None,
             frecency,
             stash,
             suggestions: Vec::new(),
@@ -894,29 +958,44 @@ impl Prompt {
     }
 
     pub fn take_input(&mut self) -> String {
+        let mode = self.mode;
         let input = std::mem::take(&mut self.input);
-        let expanded = Self::expand_pasted_segments(&input, &self.pasted);
-        self.pasted.clear();
+        let pasted = std::mem::take(&mut self.pasted);
+        let expanded = Self::expand_pasted_segments(&input, &pasted);
         let trimmed = expanded.trim();
         if !trimmed.is_empty() {
-            self.push_history(expanded.clone());
+            self.record_history(input, &pasted, mode);
             self.bump_frecency(trimmed);
             if let Some(first) = trimmed.split_whitespace().next() {
                 if first.starts_with('/') || first.starts_with('@') {
                     self.bump_frecency(first);
                 }
             }
-            store_history(&self.history_path, &self.history);
             store_frecency(&self.frecency_path, &self.frecency);
         }
         self.cursor_position = 0;
         self.history_index = None;
         self.history_draft = None;
+        self.history_draft_mode = None;
         self.suggestions.clear();
         self.suggestion_index = None;
         self.mode = PromptMode::Normal;
         self.reset_interrupt_confirmation();
         expanded
+    }
+
+    /// Clear the prompt using vanilla OpenCode's `clearPrompt` retention rule:
+    /// retain a draft when it is at least 20 trimmed characters or contains
+    /// pasted content, then clear the editor state.
+    pub fn clear_with_retention(&mut self) {
+        let trimmed_chars = self.input.trim().chars().count();
+        if trimmed_chars >= DRAFT_RETENTION_MIN_CHARS || !self.pasted.is_empty() {
+            let input = std::mem::take(&mut self.input);
+            let pasted = std::mem::take(&mut self.pasted);
+            let mode = self.mode;
+            self.record_history(input, &pasted, mode);
+        }
+        self.clear();
     }
 
     pub fn clear(&mut self) {
@@ -925,10 +1004,27 @@ impl Prompt {
         self.cursor_position = 0;
         self.history_index = None;
         self.history_draft = None;
+        self.history_draft_mode = None;
         self.suggestions.clear();
         self.suggestion_index = None;
         self.mode = PromptMode::Normal;
         self.reset_interrupt_confirmation();
+    }
+
+    pub fn delete_to_line_start(&mut self) {
+        let cursor = self.cursor_position.min(self.input.len());
+        let start = self.input[..cursor]
+            .rfind('\n')
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        if start >= cursor {
+            return;
+        }
+        self.shift_pasted_segments(start, cursor - start, 0);
+        self.input.replace_range(start..cursor, "");
+        self.cursor_position = start;
+        self.reset_history_cursor();
+        self.recompute_suggestions();
     }
 
     pub fn set_focused(&mut self, focused: bool) {
@@ -945,6 +1041,7 @@ impl Prompt {
         self.cursor_position = self.input.len();
         self.history_index = None;
         self.history_draft = None;
+        self.history_draft_mode = None;
         self.reset_interrupt_confirmation();
         self.recompute_suggestions();
     }
@@ -1133,6 +1230,48 @@ impl Prompt {
         true
     }
 
+    fn apply_history_entry(&mut self, index: usize, cursor_at_end: bool) {
+        let Some(entry) = self.history.get(index).cloned() else {
+            return;
+        };
+        self.input = entry.input;
+        self.pasted = Self::pasted_segments_from_parts(&self.input, &entry.parts);
+        self.mode = PromptMode::from_history(entry.mode.as_deref());
+        self.cursor_position = if cursor_at_end { self.input.len() } else { 0 };
+        self.recompute_suggestions();
+    }
+
+    fn pasted_segments_from_parts(input: &str, parts: &[serde_json::Value]) -> Vec<PastedSegment> {
+        let mut segments = parts
+            .iter()
+            .filter_map(|part| {
+                if part.get("type").and_then(|value| value.as_str()) != Some("text") {
+                    return None;
+                }
+                let text = part.get("text").and_then(|value| value.as_str())?;
+                let source = part.get("source")?.get("text")?;
+                let value = source.get("value").and_then(|v| v.as_str())?;
+                let start = usize::try_from(source.get("start")?.as_u64()?).ok()?;
+                let end = usize::try_from(source.get("end")?.as_u64()?).ok()?;
+                if start > end
+                    || end > input.len()
+                    || !input.is_char_boundary(start)
+                    || !input.is_char_boundary(end)
+                    || &input[start..end] != value
+                {
+                    return None;
+                }
+                Some(PastedSegment {
+                    start,
+                    end,
+                    text: text.to_string(),
+                })
+            })
+            .collect::<Vec<_>>();
+        segments.sort_by_key(|segment| segment.start);
+        segments
+    }
+
     fn history_previous(&mut self) {
         if self.history.is_empty() {
             return;
@@ -1145,16 +1284,14 @@ impl Prompt {
             }
             None => {
                 self.history_draft = Some(self.expanded_input());
+                self.history_draft_mode = Some(self.mode);
                 self.pasted.clear();
                 self.history_index = Some(self.history.len() - 1);
             }
         }
 
         if let Some(idx) = self.history_index {
-            self.pasted.clear();
-            self.input = self.history[idx].clone();
-            self.cursor_position = 0;
-            self.recompute_suggestions();
+            self.apply_history_entry(idx, false);
         }
     }
 
@@ -1166,14 +1303,16 @@ impl Prompt {
         if idx + 1 < self.history.len() {
             let next = idx + 1;
             self.history_index = Some(next);
-            self.input = self.history[next].clone();
-            self.cursor_position = self.input.len();
+            self.apply_history_entry(next, true);
         } else {
             match self.history_draft.take() {
                 Some(draft) if !draft.is_empty() => {
                     self.history_index = None;
                     self.input = draft;
                     self.cursor_position = self.input.len();
+                    if let Some(mode) = self.history_draft_mode.take() {
+                        self.mode = mode;
+                    }
                 }
                 _ => {
                     self.history_index = Some(idx);
@@ -1186,6 +1325,7 @@ impl Prompt {
     fn reset_history_cursor(&mut self) {
         self.history_index = None;
         self.history_draft = None;
+        self.history_draft_mode = None;
     }
 
     fn move_cursor_vertical(&mut self, up: bool) {
@@ -1208,18 +1348,25 @@ impl Prompt {
         }
     }
 
-    fn push_history(&mut self, entry: String) {
-        if self
-            .history
-            .last()
-            .is_some_and(|existing| existing == &entry)
-        {
+    fn record_history(&mut self, input: String, pasted: &[PastedSegment], mode: PromptMode) {
+        let entry = HistoryEntry::from_draft(input, pasted, mode);
+        if self.history.last() == Some(&entry) {
             return;
         }
         self.history.push(entry);
-        if self.history.len() > MAX_HISTORY_ENTRIES {
+        let trimmed = if self.history.len() > MAX_HISTORY_ENTRIES {
             let overflow = self.history.len().saturating_sub(MAX_HISTORY_ENTRIES);
             self.history.drain(0..overflow);
+            true
+        } else {
+            false
+        };
+        if trimmed {
+            store_history(&self.history_path, &self.history);
+        } else if let Some(entry) = self.history.last() {
+            if append_history_entry(&self.history_path, entry).is_err() {
+                store_history(&self.history_path, &self.history);
+            }
         }
     }
 
@@ -1389,7 +1536,7 @@ impl Prompt {
                 );
             }
         } else {
-            for item in self.history.iter().rev().cloned() {
+            for item in self.history.iter().rev().map(|entry| entry.input.clone()) {
                 let history_score = legacy_subsequence_score(token.as_str(), item.as_str());
                 Self::push_candidate(
                     &mut scored,
@@ -2822,6 +2969,181 @@ mod tests {
     }
 
     #[test]
+    fn clear_with_retention_records_long_draft_and_up_recalls_once() {
+        with_isolated_prompt(|mut prompt| {
+            let draft = "this prompt is long enough to survive ctrl-c";
+            assert!(draft.trim().chars().count() >= DRAFT_RETENTION_MIN_CHARS);
+            prompt.set_input(draft.to_string());
+            prompt.clear_with_retention();
+            assert_eq!(prompt.get_input(), "");
+            assert_eq!(prompt.cursor_position(), 0);
+
+            prompt.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::empty()));
+            assert_eq!(prompt.get_input(), draft);
+            assert_eq!(prompt.cursor_position(), 0);
+        });
+    }
+
+    #[test]
+    fn clear_with_retention_drops_short_draft_like_vanilla_threshold() {
+        with_isolated_prompt(|mut prompt| {
+            prompt.set_input("alpha".to_string());
+            let _ = prompt.take_input();
+            prompt.set_input("short draft".to_string());
+            assert!(prompt.get_input().trim().chars().count() < DRAFT_RETENTION_MIN_CHARS);
+            prompt.clear_with_retention();
+            assert_eq!(prompt.get_input(), "");
+
+            prompt.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::empty()));
+            assert_eq!(prompt.get_input(), "alpha");
+        });
+    }
+
+    #[test]
+    fn clear_with_retention_keeps_short_pasted_draft() {
+        with_isolated_prompt(|mut prompt| {
+            prompt.paste_text("a\nb\nc");
+            assert!(!prompt.pasted.is_empty());
+            assert!(prompt.input.trim().chars().count() < DRAFT_RETENTION_MIN_CHARS);
+            prompt.clear_with_retention();
+            assert_eq!(prompt.get_input(), "");
+
+            prompt.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::empty()));
+            assert_eq!(prompt.get_input(), "[Pasted ~3 lines]");
+            assert_eq!(prompt.expanded_input(), "a\nb\nc");
+        });
+    }
+
+    #[test]
+    fn clear_retains_draft_across_new_prompt_instances() {
+        with_isolated_prompt(|mut prompt| {
+            let draft = "persist this cleared draft across sessions";
+            prompt.set_input(draft.to_string());
+            prompt.clear_with_retention();
+
+            let history_path =
+                PathBuf::from(std::env::var("OPENCODE_STATE_DIR").expect("isolated state dir"))
+                    .join("prompt-history.jsonl");
+            let content = std::fs::read_to_string(&history_path).expect("history file written");
+            let line = content.lines().next().expect("history jsonl entry");
+            let value: serde_json::Value = serde_json::from_str(line).expect("valid jsonl");
+            assert_eq!(value["input"], draft);
+            assert_eq!(value["mode"], "normal");
+            assert_eq!(value["parts"], serde_json::json!([]));
+
+            let mut next = Prompt::new(prompt.context.clone());
+            next.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::empty()));
+            assert_eq!(next.get_input(), draft);
+        });
+    }
+
+    #[test]
+    fn vanilla_history_entry_parts_restore_pasted_expansion() {
+        with_isolated_prompt(|prompt| {
+            let history_path =
+                PathBuf::from(std::env::var("OPENCODE_STATE_DIR").expect("isolated state dir"))
+                    .join("prompt-history.jsonl");
+            let entry = serde_json::json!({
+                "input": "prefix [Pasted ~3 lines] suffix",
+                "parts": [{
+                    "type": "text",
+                    "text": "a\nb\nc",
+                    "source": {
+                        "text": {
+                            "start": 7,
+                            "end": 24,
+                            "value": "[Pasted ~3 lines]"
+                        }
+                    }
+                }],
+                "mode": "normal"
+            });
+            std::fs::write(&history_path, format!("{}\n", entry)).expect("write vanilla history");
+
+            let mut next = Prompt::new(prompt.context.clone());
+            next.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::empty()));
+            assert_eq!(next.get_input(), "prefix [Pasted ~3 lines] suffix");
+            assert_eq!(next.expanded_input(), "prefix a\nb\nc suffix");
+        });
+    }
+
+    #[test]
+    fn history_jsonl_parses_last_50_and_skips_corrupt_lines() {
+        let mut text = String::from("not json\n");
+        for index in 0..55 {
+            text.push_str(&format!(
+                "{{\"input\":\"p{index}\",\"parts\":[],\"mode\":\"normal\"}}\n"
+            ));
+        }
+        let mut entries = parse_history_jsonl(&text);
+        trim_history_entries(&mut entries);
+        assert_eq!(entries.len(), 50);
+        assert_eq!(entries.first().expect("oldest retained").input, "p5");
+        assert_eq!(entries.last().expect("newest retained").input, "p54");
+    }
+
+    #[test]
+    fn legacy_ort_history_migrates_to_vanilla_jsonl() {
+        let root = std::env::temp_dir().join(format!(
+            "opencode-tui-history-migration-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let legacy_dir = root.join("tui");
+        std::fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+        let legacy_path = legacy_dir.join("prompt-history.json");
+        let history_path = root.join("prompt-history.jsonl");
+        std::fs::write(&legacy_path, r#"{"entries":["legacy one","legacy two"]}"#)
+            .expect("write legacy history");
+
+        let entries = load_history(&history_path, &legacy_path);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].input, "legacy one");
+        assert_eq!(entries[1].input, "legacy two");
+        let migrated = std::fs::read_to_string(&history_path).expect("migrated jsonl");
+        assert_eq!(migrated.lines().count(), 2);
+        assert!(migrated
+            .lines()
+            .all(|line| line.contains("\"input\"") && line.contains("\"parts\"")));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn history_dedupes_consecutive_entries_by_full_entry() {
+        with_isolated_prompt(|mut prompt| {
+            prompt.set_input("repeat me".to_string());
+            let _ = prompt.take_input();
+            prompt.set_input("repeat me".to_string());
+            let _ = prompt.take_input();
+            assert_eq!(prompt.history.len(), 1);
+
+            prompt.mode = PromptMode::Shell;
+            prompt.set_input("repeat me".to_string());
+            let _ = prompt.take_input();
+            assert_eq!(prompt.history.len(), 2);
+            assert_eq!(prompt.history[0].mode.as_deref(), Some("normal"));
+            assert_eq!(prompt.history[1].mode.as_deref(), Some("shell"));
+        });
+    }
+
+    #[test]
+    fn delete_to_line_start_removes_current_line_prefix_and_keeps_history() {
+        with_isolated_prompt(|mut prompt| {
+            prompt.set_input("alpha".to_string());
+            let _ = prompt.take_input();
+
+            prompt.set_input("line one\nline two".to_string());
+            prompt.delete_to_line_start();
+            assert_eq!(prompt.get_input(), "line one\n");
+            assert_eq!(prompt.cursor_position(), "line one\n".len());
+            assert_eq!(prompt.history.len(), 1);
+
+            prompt.history_previous_entry();
+            assert_eq!(prompt.get_input(), "alpha");
+        });
+    }
+
+    #[test]
     fn utf8_backspace_delete_and_cursor_are_char_safe() {
         with_isolated_prompt(|mut prompt| {
             prompt.set_input("你好".to_string());
@@ -3350,25 +3672,79 @@ fn prompt_state_dir() -> PathBuf {
     let base = std::env::var("OPENCODE_STATE_DIR")
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| dirs::state_dir().map(|d| d.join("opencode")))
+        .map(PathBuf::from);
+    if let Some(base) = base {
+        let _ = std::fs::create_dir_all(&base);
+        return base;
+    }
+    #[cfg(test)]
+    let base = std::env::temp_dir().join("opencode-tui-test-state");
+    #[cfg(not(test))]
+    let base = dirs::state_dir()
+        .map(|d| d.join("opencode"))
+        .or_else(|| dirs::home_dir().map(|home| home.join(".local").join("state").join("opencode")))
         .unwrap_or_else(|| std::env::temp_dir().join("opencode"));
-    let path = base.join("tui");
-    let _ = std::fs::create_dir_all(&path);
-    path
+    let _ = std::fs::create_dir_all(&base);
+    base
 }
 
-fn load_history(path: &PathBuf) -> Vec<String> {
-    let store = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<HistoryStore>(&s).ok())
-        .unwrap_or_default();
-    let mut entries = store.entries;
+fn encode_history(entries: &[HistoryEntry]) -> String {
+    let mut out = String::new();
+    for entry in entries {
+        if let Ok(line) = serde_json::to_string(entry) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn parse_history_jsonl(text: &str) -> Vec<HistoryEntry> {
+    text.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            serde_json::from_str::<HistoryEntry>(trimmed).ok()
+        })
+        .collect()
+}
+
+fn trim_history_entries(entries: &mut Vec<HistoryEntry>) {
     if entries.len() > MAX_HISTORY_ENTRIES {
         let overflow = entries.len() - MAX_HISTORY_ENTRIES;
         entries.drain(0..overflow);
     }
-    entries
+}
+
+fn load_history(path: &PathBuf, legacy_path: &PathBuf) -> Vec<HistoryEntry> {
+    if let Ok(content) = std::fs::read_to_string(path) {
+        let mut entries = parse_history_jsonl(&content);
+        trim_history_entries(&mut entries);
+        let canonical = encode_history(&entries);
+        if canonical != content && (!entries.is_empty() || !content.is_empty()) {
+            store_history(path, &entries);
+        }
+        return entries;
+    }
+    if let Ok(content) = std::fs::read_to_string(legacy_path) {
+        if let Ok(store) = serde_json::from_str::<LegacyHistoryStore>(&content) {
+            let mut entries = store
+                .entries
+                .into_iter()
+                .map(|input| HistoryEntry {
+                    input,
+                    parts: Vec::new(),
+                    mode: Some("normal".to_string()),
+                })
+                .collect::<Vec<_>>();
+            trim_history_entries(&mut entries);
+            store_history(path, &entries);
+            return entries;
+        }
+    }
+    Vec::new()
 }
 
 fn load_frecency(path: &PathBuf) -> HashMap<String, FrecencyEntry> {
@@ -3392,13 +3768,20 @@ fn load_stash(path: &PathBuf) -> Vec<PromptStashEntry> {
     entries
 }
 
-fn store_history(path: &PathBuf, entries: &[String]) {
-    let payload = HistoryStore {
-        entries: entries.to_vec(),
-    };
-    if let Ok(json) = serde_json::to_string(&payload) {
-        let _ = std::fs::write(path, json);
-    }
+fn store_history(path: &PathBuf, entries: &[HistoryEntry]) {
+    let _ = std::fs::write(path, encode_history(entries));
+}
+
+fn append_history_entry(path: &PathBuf, entry: &HistoryEntry) -> std::io::Result<()> {
+    use std::io::Write;
+    let line = serde_json::to_string(entry)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    file.write_all(line.as_bytes())?;
+    file.write_all(b"\n")
 }
 
 fn store_frecency(path: &PathBuf, entries: &HashMap<String, FrecencyEntry>) {
