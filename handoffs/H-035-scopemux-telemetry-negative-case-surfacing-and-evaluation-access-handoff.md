@@ -245,3 +245,45 @@ created for this handoff work:
 - Temporary worktrees and handoff branches cleaned up after merge.
 - Standards-owned `STD-246` remains the external archive ingest/query follow-up;
   `SCOPE-020` (owner live-usage gate) and `SCOPE-008` remain untouched.
+
+## Next Agent Instructions
+
+**Current state:** `development` is clean and synced at `c4dc9ed` (workspace
+version `0.1.27`); `main` is still `bf401e2` (`v0.1.26`). PRs #311
+(`SCOPE-024`/`SCOPE-025`) and #312 (`SCOPE-026`) are merged; `H-035` is
+`complete` and the three covered cards are in `qa`. Production deploy PR #313
+(`development -> main`, "Release v0.1.27: ScopeMux telemetry coverage, debug
+perf, and prompt history") is open, mergeable, and has green CI + Main gate
+checks; it awaits **explicit owner approval for that specific release** before
+merge.
+
+**Start here:** open PR #313 and confirm the owner explicitly approves deploying
+`v0.1.27`. If approved, merge PR #313 in
+https://github.com/cchris-p/opencode-modded-rust/pull/313.
+
+**Verify:** before merge, `gh pr checks 313` and `gh pr view 313 --json
+state,mergeable`; after merge, watch the `Release` workflow on `main` and the
+`matrillobase1` `standards-deploy-ort-poll` status, confirm the `v0.1.27`
+manifest/assets/checksums, then verify active machines with
+`opencode-modded-rust version` and `opencode-modded-rust debug scopemux-queries`.
+Run merged-development QA for the three `qa` cards, including a read-only
+`opencode-modded-rust debug perf` smoke on a local store.
+
+**Known issues:** the `Native artifacts` preview workflow's macOS job was
+cancelled on the `development` push (`c4dc9ed`) due to hosted runner capacity;
+CI and PR #313's Main gate are green. Existing ORT server/TUI on port 3187 was
+not started by this session and was left running.
+
+**Gates:** explicit owner approval for PR #313; post-merge QA of `SCOPE-024`,
+`SCOPE-025`, and `SCOPE-026`; `SCOPE-020` owner live-usage/QA gate remains in
+effect and blocks `DECISION-*`; standards `STD-246` archive ingest/query remains
+external; `FEAT-037` live TUI QA remains pending on its card.
+
+**Do not:** merge PR #313 without explicit approval for this release; treat
+`SCOPE-020` as passed or start `DECISION-*`; promote `SCOPE-020` or move
+`SCOPE-024..026` from `qa` to `done` without recorded QA; write to `main`
+directly.
+
+**References:** `boards/qa/` cards `SCOPE-024..026`, PRs #311/#312/#313,
+`wiki/agent-evaluation-strategy.md`, `docs/opencode-cli.md`,
+`docs/release-deployment.md`, `STD-246` (standards).
