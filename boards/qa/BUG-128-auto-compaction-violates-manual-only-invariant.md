@@ -252,7 +252,29 @@ fleet deploy poller installs and verifies the new revision on all active machine
   49001]`; manual `POST /session/{id}/compaction` still returned
   `{"compacted":true,"success":true,...}` and inserted the Compaction marker.
 
+## Release and fleet deploy (2026-12-22)
+
+- Fix PR #308 merged to `development` (`66bf91c`); release PR #309 merged to
+  `main` (`bf401e2ae5b5542faa08e9e29b85cccb9fbe8b1d`).
+- GitHub release `v0.1.26` published `2026-12-22T07:26:42Z` with darwin-aarch64
+  and linux-x86_64 CLI tarballs, native bundles, checksums, and
+  `release-manifest.json`. Release workflow run `50996112692` shows overall
+  failure only because the hosted `macos-15` job was cancelled after not being
+  acquired; `build (macos-oizg fallback)` and `publish` both succeeded.
+- `matrillobase1` deploy poller state: `v0.1.26 bf401e2ae5b5542faa08e9e29b85cccb9fbe8b1d`;
+  paused: no; last failure: none.
+- Latest deploy report
+  (`/home/matrillo/.local/share/ort/deploy-reports/standards-deploy-ort-20261222T073002Z.tsv`):
+  - verified `ok`: `jasper`, `webapps`, `matrillobase1`, `matrillosub1`, `j8rsxy`
+  - unreachable / skipped (active): `matrillosub2`, `xp-farmer`, `panda-express`
+  - inactive/disabled/pending: `webappssub1`, `webappssub2`, `moldavite`
+- Local Mac `~/.local/share/ort/bin/current` -> `bf401e2...`; `version` reports
+  `0.1.26`. Already-running TUI servers still map older binaries until restarted.
+
 ## Disposition
 
-Implemented and verified on `bug/BUG-128-no-auto-compaction`; awaiting PR
-merge/QA and the owner-approved v0.1.26 production deploy.
+Implemented, verified, released as `v0.1.26` (`bf401e2`), and deployed to the
+reachable active fleet. Remaining gates: (1) retry deploy to the three active
+hosts that were unreachable (`matrillosub2`, `xp-farmer`, `panda-express`);
+(2) restart already-running ORT TUI/servers so they load `0.1.26`; (3) owner QA
+check before promoting from `qa` to `done`.
