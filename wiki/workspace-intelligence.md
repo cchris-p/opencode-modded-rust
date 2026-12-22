@@ -543,14 +543,26 @@ Record for every retrieval:
 This feeds the decision log and the owned data flywheel. It is subject to
 `wiki/decision-log-egress.md`; code content is sensitive and local-first.
 
-The emit slice (`SCOPE-023`) records retrieval dimensions on the existing ORT
-performance telemetry `turn` sample (`retrieval_activated`,
+The emit slice (`SCOPE-023`/`SCOPE-024`) records retrieval dimensions on the
+existing ORT performance telemetry `turn` sample (`retrieval_activated`,
 `retrieval_provider`, `retrieval_profile`, `retrieval_representation`,
-`retrieval_candidate_count`, `retrieval_budget`, `retrieval_fallback_reason`,
-`retrieval_freshness`, `retrieval_latency_ms`, `retrieval_injected_tokens`):
-counts, labels, and timings only, with no paths or code. See
-`wiki/agent-evaluation-strategy.md`. The full outcome-joined data contract
-remains `SCOPE-008`.
+`retrieval_candidate_count`, `retrieval_budget`, `retrieval_skip_reason`,
+`retrieval_fallback_reason`, `retrieval_freshness`, `retrieval_latency_ms`,
+`retrieval_injected_tokens`): counts, labels, and timings only, with no paths
+or code. Skipped matched-profile turns record `retrieval_skip_reason`
+(`no_objective` | `no_seeds`); failed retrieval records
+`provider_unavailable`; empty results record `no_matches`; stale/unknown map
+fallback records `stale_map` and preserves the measured freshness. See
+`wiki/agent-evaluation-strategy.md`.
+
+The transcript surface (`SCOPE-025`) records the same provenance labels on the
+user message metadata for every matched-profile turn, including skipped and
+failed retrieval: `retrieval_activated`, `retrieval_provider`,
+`retrieval_profile`, `retrieval_representation`, `retrieval_candidates`,
+`retrieval_fallback_reason`, `retrieval_freshness`, `retrieval_skip_reason`.
+Candidate paths remain only in the existing `retrieval_candidates` key for
+responses; skipped/failed turns add no candidates. The full outcome-joined data
+contract remains `SCOPE-008`.
 
 Tracked by `SCOPE-008` and `SCOPE-023`.
 

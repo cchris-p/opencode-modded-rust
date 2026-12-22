@@ -58,6 +58,83 @@ fn retrieval_fallback_reason_label(
     }
 }
 
+fn retrieval_skip_reason_label(
+    profile_present: bool,
+    activated: bool,
+    text_retrieval_active: bool,
+) -> Option<&'static str> {
+    if !profile_present || activated {
+        return None;
+    }
+    Some(if text_retrieval_active {
+        "no_objective"
+    } else {
+        "no_seeds"
+    })
+}
+
+fn write_retrieval_message_metadata(
+    msg: &mut SessionMessage,
+    profile_name: &str,
+    activated: bool,
+    text_retrieval_active: bool,
+    response: Option<&opencode_types::RetrievalResponse>,
+) {
+    msg.metadata.insert(
+        "retrieval_activated".to_string(),
+        serde_json::json!(activated),
+    );
+    msg.metadata.insert(
+        "retrieval_profile".to_string(),
+        serde_json::json!(profile_name),
+    );
+    let provider = response
+        .map(|response| response.provider.as_str())
+        .unwrap_or("none");
+    msg.metadata.insert(
+        "retrieval_provider".to_string(),
+        serde_json::json!(provider),
+    );
+    if let Some(skip_reason) = retrieval_skip_reason_label(true, activated, text_retrieval_active) {
+        msg.metadata.insert(
+            "retrieval_skip_reason".to_string(),
+            serde_json::json!(skip_reason),
+        );
+    }
+    if let Some(response) = response {
+        msg.metadata.insert(
+            "retrieval_representation".to_string(),
+            serde_json::to_value(response.representation).unwrap_or(serde_json::Value::Null),
+        );
+        let candidates: Vec<String> = response
+            .candidates
+            .iter()
+            .map(|candidate| candidate.path.clone())
+            .collect();
+        msg.metadata.insert(
+            "retrieval_candidates".to_string(),
+            serde_json::json!(candidates),
+        );
+        msg.metadata.insert(
+            "retrieval_fallback_reason".to_string(),
+            serde_json::json!(retrieval_fallback_reason_label(response.fallback_reason)),
+        );
+        if let Some(freshness) = response.freshness {
+            msg.metadata.insert(
+                "retrieval_freshness".to_string(),
+                serde_json::json!(crate::retrieval::freshness_label(freshness)),
+            );
+        }
+    } else if activated {
+        msg.metadata.insert(
+            "retrieval_fallback_reason".to_string(),
+            serde_json::json!(retrieval_fallback_reason_label(Some(
+                opencode_types::RetrievalFallbackReason::ProviderUnavailable
+            ))),
+        );
+    }
+}
+
 impl RepetitionGuard {
     fn observe(&mut self, tool_name: &str, input: &serde_json::Value) -> bool {
         self.recent
@@ -515,6 +592,11 @@ impl SessionPrompt {
         };
         // SCOPE-023: only turns with a matching workspace-intelligence profile
         // carry retrieval dimensions; generic turns leave the fields absent.
+        let retrieval_skip_reason = retrieval_skip_reason_label(
+            active_profile.is_some(),
+            should_retrieve,
+            text_retrieval_active,
+        );
         let mut retrieval_perf = active_profile.map(|profile| opencode_util::perf::RetrievalPerf {
             activated: should_retrieve,
             provider: if should_retrieve {
@@ -524,12 +606,19 @@ impl SessionPrompt {
             },
             profile: Some(profile.name.clone()),
             budget: Some(retrieval_budget as u64),
+            skip_reason: retrieval_skip_reason.map(str::to_string),
             latency_ms: retrieval_latency_ms,
             ..Default::default()
         });
         if should_retrieve && retrieval_response.is_none() {
             if let Some(perf) = retrieval_perf.as_mut() {
                 perf.provider = Some("none".to_string());
+                perf.fallback_reason = Some(
+                    retrieval_fallback_reason_label(Some(
+                        opencode_types::RetrievalFallbackReason::ProviderUnavailable,
+                    ))
+                    .to_string(),
+                );
                 perf.injected_tokens = Some(0);
             }
         }
@@ -620,6 +709,16 @@ impl SessionPrompt {
             }
         }
 
+        if let Some(profile) = active_profile {
+            write_retrieval_message_metadata(
+                msg,
+                &profile.name,
+                should_retrieve,
+                text_retrieval_active,
+                retrieval_response.as_ref(),
+            );
+        }
+
         if let Some(response) = retrieval_response {
             // Deterministic signal for the attach/detach QA convention: the
             // effective provider after any fallback (SCOPE-005), plus the
@@ -659,29 +758,6 @@ impl SessionPrompt {
                 push_synthetic_reminder(msg, reminder);
             } else if let Some(perf) = retrieval_perf.as_mut() {
                 perf.injected_tokens = Some(0);
-            }
-            msg.metadata.insert(
-                "retrieval_provider".to_string(),
-                serde_json::Value::String(response.provider),
-            );
-            msg.metadata.insert(
-                "retrieval_representation".to_string(),
-                serde_json::to_value(response.representation).unwrap_or(serde_json::Value::Null),
-            );
-            let candidates: Vec<String> = response
-                .candidates
-                .iter()
-                .map(|candidate| candidate.path.clone())
-                .collect();
-            msg.metadata.insert(
-                "retrieval_candidates".to_string(),
-                serde_json::json!(candidates),
-            );
-            if let Some(reason) = response.fallback_reason {
-                msg.metadata.insert(
-                    "retrieval_fallback_reason".to_string(),
-                    serde_json::to_value(reason).unwrap_or(serde_json::Value::Null),
-                );
             }
         }
 
@@ -6323,8 +6399,189 @@ mod tests {
         assert!(!perf.activated);
         assert_eq!(perf.provider.as_deref(), Some("none"));
         assert_eq!(perf.profile.as_deref(), Some("qwen-ollama-experiment"));
+        assert_eq!(perf.skip_reason.as_deref(), Some("no_objective"));
         assert!(perf.latency_ms.is_none());
         assert!(perf.injected_tokens.is_none());
+
+        let message = session.messages.last().expect("user message should exist");
+        assert_eq!(
+            message.metadata.get("retrieval_activated"),
+            Some(&serde_json::json!(false))
+        );
+        assert_eq!(
+            message
+                .metadata
+                .get("retrieval_provider")
+                .and_then(|value| value.as_str()),
+            Some("none")
+        );
+        assert_eq!(
+            message
+                .metadata
+                .get("retrieval_profile")
+                .and_then(|value| value.as_str()),
+            Some("qwen-ollama-experiment")
+        );
+        assert_eq!(
+            message
+                .metadata
+                .get("retrieval_skip_reason")
+                .and_then(|value| value.as_str()),
+            Some("no_objective")
+        );
+        for absent in [
+            "retrieval_representation",
+            "retrieval_candidates",
+            "retrieval_fallback_reason",
+            "retrieval_freshness",
+        ] {
+            assert!(
+                !message.metadata.contains_key(absent),
+                "skipped retrieval must not fabricate {absent}"
+            );
+        }
+    }
+
+    #[test]
+    fn retrieval_message_metadata_surfaces_negative_and_fallback_cases() {
+        use opencode_types::{
+            MapFreshness, RetrievalFallbackReason, RetrievalRepresentation, RetrievalResponse,
+        };
+
+        // A matched profile skipped because text retrieval is not active.
+        let mut session = Session::new("proj", ".");
+        {
+            let msg = session.add_user_message("hello");
+            write_retrieval_message_metadata(msg, "generic-profile", false, false, None);
+        }
+        let msg = session.messages.last().unwrap();
+        assert_eq!(
+            msg.metadata.get("retrieval_skip_reason"),
+            Some(&serde_json::json!("no_seeds"))
+        );
+        assert!(!msg.metadata.contains_key("retrieval_fallback_reason"));
+        assert!(!msg.metadata.contains_key("retrieval_candidates"));
+
+        // Retrieval attempted but failed completely.
+        let mut session = Session::new("proj", ".");
+        {
+            let msg = session.add_user_message("hello");
+            write_retrieval_message_metadata(msg, "qwen-profile", true, true, None);
+        }
+        let msg = session.messages.last().unwrap();
+        assert_eq!(
+            msg.metadata.get("retrieval_activated"),
+            Some(&serde_json::json!(true))
+        );
+        assert_eq!(
+            msg.metadata
+                .get("retrieval_provider")
+                .and_then(|v| v.as_str()),
+            Some("none")
+        );
+        assert_eq!(
+            msg.metadata
+                .get("retrieval_fallback_reason")
+                .and_then(|v| v.as_str()),
+            Some("provider_unavailable")
+        );
+        assert!(!msg.metadata.contains_key("retrieval_skip_reason"));
+        assert!(!msg.metadata.contains_key("retrieval_candidates"));
+
+        // Stale map fallback preserves the stale_map reason and freshness.
+        let response = RetrievalResponse {
+            candidates: Vec::new(),
+            provider: "generic".to_string(),
+            representation: RetrievalRepresentation::Search,
+            plan_signals: Vec::new(),
+            provider_notes: Vec::new(),
+            fallback_reason: Some(RetrievalFallbackReason::StaleMap),
+            freshness: Some(MapFreshness::Stale),
+        };
+        let mut session = Session::new("proj", ".");
+        {
+            let msg = session.add_user_message("hello");
+            write_retrieval_message_metadata(msg, "qwen-profile", true, true, Some(&response));
+        }
+        let msg = session.messages.last().unwrap();
+        assert_eq!(
+            msg.metadata
+                .get("retrieval_provider")
+                .and_then(|v| v.as_str()),
+            Some("generic")
+        );
+        assert_eq!(
+            msg.metadata
+                .get("retrieval_fallback_reason")
+                .and_then(|v| v.as_str()),
+            Some("stale_map")
+        );
+        assert_eq!(
+            msg.metadata
+                .get("retrieval_freshness")
+                .and_then(|v| v.as_str()),
+            Some("stale")
+        );
+        assert_eq!(
+            msg.metadata.get("retrieval_candidates"),
+            Some(&serde_json::json!([]))
+        );
+
+        // A successful response with no fallback reason records "none".
+        let clean = RetrievalResponse {
+            provider: "scopemux".to_string(),
+            freshness: Some(MapFreshness::Lagging),
+            fallback_reason: None,
+            ..response.clone()
+        };
+        let mut session = Session::new("proj", ".");
+        {
+            let msg = session.add_user_message("hello");
+            write_retrieval_message_metadata(msg, "qwen-profile", true, true, Some(&clean));
+        }
+        let msg = session.messages.last().unwrap();
+        assert_eq!(
+            msg.metadata
+                .get("retrieval_fallback_reason")
+                .and_then(|v| v.as_str()),
+            Some("none")
+        );
+        assert_eq!(
+            msg.metadata
+                .get("retrieval_freshness")
+                .and_then(|v| v.as_str()),
+            Some("lagging")
+        );
+
+        // A no-match response records its specific fallback reason and measured freshness.
+        let fresh = RetrievalResponse {
+            provider: "scopemux".to_string(),
+            freshness: Some(MapFreshness::Fresh),
+            fallback_reason: Some(RetrievalFallbackReason::NoMatches),
+            ..response
+        };
+        let mut session = Session::new("proj", ".");
+        {
+            let msg = session.add_user_message("hello");
+            write_retrieval_message_metadata(msg, "qwen-profile", true, true, Some(&fresh));
+        }
+        let msg = session.messages.last().unwrap();
+        assert_eq!(
+            msg.metadata
+                .get("retrieval_fallback_reason")
+                .and_then(|v| v.as_str()),
+            Some("no_matches")
+        );
+        assert_eq!(
+            msg.metadata
+                .get("retrieval_freshness")
+                .and_then(|v| v.as_str()),
+            Some("fresh")
+        );
+        assert_eq!(
+            msg.metadata.get("retrieval_representation"),
+            Some(&serde_json::json!(RetrievalRepresentation::Search))
+        );
     }
 
     #[tokio::test]

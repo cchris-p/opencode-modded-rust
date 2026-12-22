@@ -243,6 +243,14 @@ fn map_response_needs_generic_fallback(response: &RetrievalResponse) -> bool {
         )
 }
 
+/// Record `no_matches` when a completed retrieval returned no candidates and
+/// did not already carry a more specific fallback reason.
+fn normalize_fallback_reason(response: &mut RetrievalResponse) {
+    if response.candidates.is_empty() && response.fallback_reason.is_none() {
+        response.fallback_reason = Some(RetrievalFallbackReason::NoMatches);
+    }
+}
+
 /// True when a matched profile cannot parse any referenced file.
 ///
 /// A per-file fallback, not a workspace-wide failure: the generic provider
@@ -367,7 +375,9 @@ pub async fn retrieve_with_prompt(
                 .provider_notes
                 .push("scopemux map lagging; results may be behind".to_string());
         }
-        apply_inclusion_threshold(response)
+        let mut response = apply_inclusion_threshold(response);
+        normalize_fallback_reason(&mut response);
+        response
     })
 }
 
@@ -385,17 +395,18 @@ async fn retrieve_from_provider(
             // SCOPE-019: a stale map must never be presented as fresh. The
             // provider measures freshness; the runtime owns this fallback.
             if map_response_needs_generic_fallback(&response) {
+                let map_freshness = response.freshness;
                 tracing::debug!(
                     provider = provider.name(),
                     "scopemux map is stale or unknown; falling back to generic retrieval"
                 );
                 match GenericRepositoryProvider::new().retrieve(request).await {
                     Ok(mut generic) => {
-                        generic.fallback_reason =
-                            Some(RetrievalFallbackReason::ProviderUnavailable);
+                        generic.fallback_reason = Some(RetrievalFallbackReason::StaleMap);
+                        generic.freshness = map_freshness;
                         generic
                             .provider_notes
-                            .push("scopemux map stale; generic fallback".to_string());
+                            .push("scopemux map stale or unknown; generic fallback".to_string());
                         Some(generic)
                     }
                     Err(error) => {
@@ -888,5 +899,86 @@ mod tests {
             response.provider_notes
         );
         assert_eq!(response.candidates.len(), 1);
+    }
+
+    #[test]
+    fn normalize_fallback_reason_marks_only_unexplained_empty_results() {
+        let empty = RetrievalResponse {
+            candidates: Vec::new(),
+            provider: "scopemux".to_string(),
+            representation: RetrievalRepresentation::Search,
+            plan_signals: Vec::new(),
+            provider_notes: Vec::new(),
+            fallback_reason: None,
+            freshness: Some(MapFreshness::Fresh),
+        };
+
+        let mut normalized = empty.clone();
+        normalize_fallback_reason(&mut normalized);
+        assert_eq!(
+            normalized.fallback_reason,
+            Some(RetrievalFallbackReason::NoMatches)
+        );
+
+        let mut specific = empty.clone();
+        specific.fallback_reason = Some(RetrievalFallbackReason::UnsupportedLanguage);
+        normalize_fallback_reason(&mut specific);
+        assert_eq!(
+            specific.fallback_reason,
+            Some(RetrievalFallbackReason::UnsupportedLanguage)
+        );
+
+        let mut with_candidate = empty;
+        with_candidate
+            .candidates
+            .push(candidate(RetrievalConfidence::High, "a.rs"));
+        normalize_fallback_reason(&mut with_candidate);
+        assert_eq!(with_candidate.fallback_reason, None);
+    }
+
+    struct FreshnessMapProvider(MapFreshness);
+
+    #[async_trait::async_trait]
+    impl RetrievalProvider for FreshnessMapProvider {
+        fn name(&self) -> &str {
+            "scopemux"
+        }
+
+        async fn retrieve(
+            &self,
+            _request: &RetrievalRequest,
+        ) -> Result<RetrievalResponse, opencode_retrieval::RetrievalError> {
+            Ok(RetrievalResponse {
+                candidates: Vec::new(),
+                provider: "scopemux".to_string(),
+                representation: RetrievalRepresentation::Search,
+                plan_signals: Vec::new(),
+                provider_notes: Vec::new(),
+                fallback_reason: None,
+                freshness: Some(self.0),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_or_unknown_map_fallback_preserves_freshness_and_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn main() {}").unwrap();
+        let session = session_with_task(&dir.path().to_string_lossy());
+        let request = build_request(&session, vec!["a.rs".to_string()]);
+
+        for freshness in [MapFreshness::Stale, MapFreshness::Unknown] {
+            let response = retrieve_from_provider(&FreshnessMapProvider(freshness), &request)
+                .await
+                .expect("generic fallback should complete the turn");
+
+            assert_eq!(response.provider, "generic");
+            assert_eq!(
+                response.fallback_reason,
+                Some(RetrievalFallbackReason::StaleMap)
+            );
+            assert_eq!(response.freshness, Some(freshness));
+            assert_eq!(response.candidates.len(), 1);
+        }
     }
 }
