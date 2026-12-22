@@ -248,46 +248,41 @@ created for this handoff work:
 
 ## Next Agent Instructions
 
-**Current state:** `development` is clean and synced with `origin/development`
-(release content at `d99b6e2`, version bump `c4dc9ed`; `main` is synced in to
-clear the release PR BEHIND state; workspace version `0.1.27`); `main` is still
-`bf401e2` (`v0.1.26`). PRs #311 (`SCOPE-024`/`SCOPE-025`) and #312 (`SCOPE-026`)
-are merged; `H-035` is `complete` and the three covered cards are in `qa`.
-`development` also now contains PR #314 (`BUG-129` plugin-host large-frame
-framing fix; card in `qa`), merged after `H-035` and therefore included in the
-release range. Production deploy PR #313 (`development -> main`, "Release v0.1.27: ScopeMux
-telemetry coverage, debug perf, and prompt history") is open and mergeable; it
-awaits **explicit owner approval for that specific release** before merge.
-Required checks were green on `c4dc9ed`/`d99b6e2` and are re-running after the
-final docs/sync commits.
+**Current state:** `main` is `8f434a1` (`v0.1.27`, release PR #313 merged);
+`v0.1.27` was published and fleet-deployed on 2026-12-22 (report
+`standards-deploy-ort-20261222T152715Z.tsv`; active machines verified at
+`8f434a1`). `development` is synced at `9badf86` (post-release PR #297
+`BUG-120`); PRs #311 (`SCOPE-024`/`SCOPE-025`), #312 (`SCOPE-026`), and #314
+(`BUG-129` plugin-host large-frame framing) are in the release range; `H-035`
+is `complete` and the three covered cards are in `qa`.
 
-**Start here:** open PR #313 and confirm the owner explicitly approves deploying
-`v0.1.27`. If approved, merge PR #313 in
-https://github.com/cchris-p/opencode-modded-rust/pull/313.
+**Start here:** run post-merge QA for `SCOPE-024`, `SCOPE-025`, and `SCOPE-026`
+on `development`/`v0.1.27`, then handle the `BUG-129` live OpenAI/Codex
+server restart QA and `BUG-120` follow-up from PR #297. A future release is
+only cut on explicit owner direction.
 
-**Verify:** before merge, `gh pr checks 313` and `gh pr view 313 --json
-state,mergeable`; after merge, watch the `Release` workflow on `main` and the
-`matrillobase1` `standards-deploy-ort-poll` status, confirm the `v0.1.27`
-manifest/assets/checksums, then verify active machines with
-`opencode-modded-rust version` and `opencode-modded-rust debug scopemux-queries`.
-Run merged-development QA for the three `qa` cards, including a read-only
-`opencode-modded-rust debug perf` smoke on a local store.
+**Verify:** `standards-deploy-ort-poll --status` shows `v0.1.27 8f434a1`;
+active machines report `opencode-modded-rust version` = `0.1.27` and a valid
+`debug scopemux-queries` path; `matrillosub1` has the deployed `plugin-host.ts`
+buffered stdin reader (`stdinWaiters`).
 
-**Known issues:** the `Native artifacts` preview workflow's macOS job was
-cancelled on the `development` push (`c4dc9ed`) due to hosted runner capacity.
-Existing ORT server/TUI on port 3187 was not started by this session and was
-left running.
+**Known issues:** the hosted `macos-15` release leg was cancelled for capacity;
+the `macos-oizg` fallback built and `publish` succeeded. Existing ORT servers
+on pre-fix binaries must restart to load the new `plugin-host.ts`; pre-existing
+stuck plugin-host children (`461157`, `3821402` on `matrillosub1`) remain until
+restarted.
 
-**Gates:** explicit owner approval for PR #313; post-merge QA of `SCOPE-024`,
-`SCOPE-025`, and `SCOPE-026`; `SCOPE-020` owner live-usage/QA gate remains in
-effect and blocks `DECISION-*`; standards `STD-246` archive ingest/query remains
-external; `FEAT-037` live TUI QA remains pending on its card.
+**Gates:** post-merge QA of `SCOPE-024`, `SCOPE-025`, and `SCOPE-026`;
+`BUG-129` live-session restart QA; `BUG-120` post-merge QA; `SCOPE-020` owner
+live-usage/QA gate remains in effect and blocks `DECISION-*`; standards
+`STD-246` archive ingest/query remains external; `FEAT-037` live TUI QA remains
+pending on its card.
 
-**Do not:** merge PR #313 without explicit approval for this release; treat
-`SCOPE-020` as passed or start `DECISION-*`; promote `SCOPE-020` or move
-`SCOPE-024..026` from `qa` to `done` without recorded QA; write to `main`
-directly.
+**Do not:** treat `SCOPE-020` as passed or start `DECISION-*`; promote
+`SCOPE-020` or move `SCOPE-024..026`/`BUG-129` from `qa` to `done` without
+recorded QA; write to `main` directly.
 
-**References:** `boards/qa/` cards `SCOPE-024..026`, PRs #311/#312/#313,
-`wiki/agent-evaluation-strategy.md`, `docs/opencode-cli.md`,
-`docs/release-deployment.md`, `STD-246` (standards).
+**References:** `boards/qa/` cards `SCOPE-024..026`,
+`boards/qa/BUG-129-plugin-host-large-frame-deadlock.md`, PRs
+#311/#312/#314/#313, `wiki/agent-evaluation-strategy.md`,
+`docs/opencode-cli.md`, `docs/release-deployment.md`, `STD-246` (standards).
