@@ -327,6 +327,10 @@ This should be simple enough to maintain manually at first and easy to structure
 
 Cross-repo policy: `~/standards/docs/evaluation-conventions.md`.
 
+Skills: `.opencode/skills/ort-session-evaluation/` (ORT sessions track),
+`.opencode/skills/raven-1-evaluation/` (raven-1 track), and global gate
+`evaluation-conventions` (standards `opencode/skills/`).
+
 Evaluation tracks are **pure evaluation methods used to dig through real work and surface
 improvement findings**. They are not stages of one pipeline, and they are not promotion work.
 
