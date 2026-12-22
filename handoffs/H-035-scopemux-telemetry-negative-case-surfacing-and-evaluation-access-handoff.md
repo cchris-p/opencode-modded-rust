@@ -248,14 +248,16 @@ created for this handoff work:
 
 ## Next Agent Instructions
 
-**Current state:** `development` is clean and synced at `58c78b0` (content `d99b6e2`; version bump `c4dc9ed`; `main` synced in for the release PR; workspace
-version `0.1.27`); `main` is still `bf401e2` (`v0.1.26`). PRs #311
-(`SCOPE-024`/`SCOPE-025`) and #312 (`SCOPE-026`) are merged; `H-035` is
-`complete` and the three covered cards are in `qa`. Production deploy PR #313
-(`development -> main`, "Release v0.1.27: ScopeMux telemetry coverage, debug
-perf, and prompt history") is open, mergeable, and has green CI + Main gate
-checks; it awaits **explicit owner approval for that specific release** before
-merge.
+**Current state:** `development` is clean and synced with `origin/development`
+(release content at `d99b6e2`, version bump `c4dc9ed`; `main` is synced in to
+clear the release PR BEHIND state; workspace version `0.1.27`); `main` is still
+`bf401e2` (`v0.1.26`). PRs #311 (`SCOPE-024`/`SCOPE-025`) and #312 (`SCOPE-026`)
+are merged; `H-035` is `complete` and the three covered cards are in `qa`.
+Production deploy PR #313 (`development -> main`, "Release v0.1.27: ScopeMux
+telemetry coverage, debug perf, and prompt history") is open and mergeable; it
+awaits **explicit owner approval for that specific release** before merge.
+Required checks were green on `c4dc9ed`/`d99b6e2` and are re-running after the
+final docs/sync commits.
 
 **Start here:** open PR #313 and confirm the owner explicitly approves deploying
 `v0.1.27`. If approved, merge PR #313 in
@@ -270,9 +272,9 @@ Run merged-development QA for the three `qa` cards, including a read-only
 `opencode-modded-rust debug perf` smoke on a local store.
 
 **Known issues:** the `Native artifacts` preview workflow's macOS job was
-cancelled on the `development` push (`c4dc9ed`) due to hosted runner capacity;
-CI and PR #313's Main gate are green. Existing ORT server/TUI on port 3187 was
-not started by this session and was left running.
+cancelled on the `development` push (`c4dc9ed`) due to hosted runner capacity.
+Existing ORT server/TUI on port 3187 was not started by this session and was
+left running.
 
 **Gates:** explicit owner approval for PR #313; post-merge QA of `SCOPE-024`,
 `SCOPE-025`, and `SCOPE-026`; `SCOPE-020` owner live-usage/QA gate remains in

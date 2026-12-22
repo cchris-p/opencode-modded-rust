@@ -2,7 +2,7 @@
 
 ## Where We Left Off
 
-`development` is clean and synced at `58c78b0` (content `d99b6e2`; version bump `c4dc9ed`; `main` synced in for the release PR; workspace version bumped
+`development` is clean and synced with `origin/development` (content `d99b6e2`; version bump `c4dc9ed`; `main` synced in for the release PR; workspace version bumped
 `0.1.26 -> 0.1.27`); `main` remains `bf401e2` (`v0.1.26`, release PR #309).
 Production deploy PR **#313** (`development -> main`, "Release v0.1.27:
 ScopeMux telemetry coverage, debug perf, and prompt history") is open,
@@ -49,7 +49,7 @@ What is in the PR #313 range:
 
 ## Next Agent Instructions
 
-**Current state:** `development` clean at `58c78b0` (content `d99b6e2`); PR #313 open to `main`, CI re-running on the sync commit, and
+**Current state:** `development` clean/synced with `origin/development` (content `d99b6e2`); PR #313 open to `main`, CI re-running after the sync/docs commits, and
 awaiting owner approval; `SCOPE-024..026` in `qa`; `H-035` complete.
 
 **Start here:** read PR #313
