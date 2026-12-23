@@ -69,6 +69,26 @@ pub fn default_provider() -> Box<dyn RetrievalProvider> {
 /// Name of the built-in local Qwen experiment profile.
 pub const QWEN_EXPERIMENT_PROFILE_NAME: &str = "qwen-ollama-experiment";
 
+/// Schema version of the persistent workspace map (`SCOPE-009`/`SCOPE-008`).
+pub const MAP_SCHEMA_VERSION: u32 = 1;
+
+/// Provider version label for retrieval provenance (`SCOPE-008`).
+///
+/// The native provider reports the pinned `scopemux-core` revision; non-native
+/// builds fall back to the crate version.
+pub fn provider_version_for(provider: &str) -> Option<String> {
+    (provider == "scopemux").then(|| {
+        option_env!("SCOPEMUX_PINNED_REV")
+            .unwrap_or(env!("CARGO_PKG_VERSION"))
+            .to_string()
+    })
+}
+
+/// Map schema version label for retrieval provenance (`SCOPE-008`).
+pub fn map_schema_version_for(provider: &str) -> Option<String> {
+    (provider == "scopemux").then(|| MAP_SCHEMA_VERSION.to_string())
+}
+
 /// Capability profiles that govern workspace-intelligence activation.
 ///
 /// The runtime resolves exactly one profile for the active model. No match, an

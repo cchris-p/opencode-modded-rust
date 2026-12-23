@@ -25,6 +25,11 @@ fn main() {
     println!("cargo:rerun-if-env-changed=SCOPEMUX_PREBUILT_DIR");
     println!("cargo:rerun-if-env-changed=SCOPEMUX_PREBUILT_ROOT");
 
+    // SCOPE-008: embed the pinned core revision as the provider version label.
+    if let Some(rev) = pinned_rev_short() {
+        println!("cargo:rustc-env=SCOPEMUX_PINNED_REV={rev}");
+    }
+
     if env::var_os("CARGO_FEATURE_NATIVE").is_none() {
         return;
     }

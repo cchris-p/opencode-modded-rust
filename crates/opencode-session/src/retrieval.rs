@@ -140,6 +140,17 @@ fn confidence_label(confidence: RetrievalConfidence) -> &'static str {
     }
 }
 
+/// Highest candidate confidence label for retrieval provenance (`SCOPE-008`).
+pub fn max_confidence_label(
+    candidates: &[opencode_types::RetrievalCandidate],
+) -> Option<&'static str> {
+    candidates
+        .iter()
+        .map(|candidate| candidate.confidence)
+        .max_by_key(|confidence| confidence_rank(*confidence))
+        .map(confidence_label)
+}
+
 pub(crate) fn representation_label(representation: RetrievalRepresentation) -> &'static str {
     match representation {
         RetrievalRepresentation::Search => "search",
@@ -1001,5 +1012,16 @@ mod tests {
             assert_eq!(response.freshness, Some(freshness));
             assert_eq!(response.candidates.len(), 1);
         }
+    }
+
+    #[test]
+    fn max_confidence_label_returns_highest_candidate_label() {
+        assert_eq!(max_confidence_label(&[]), None);
+        let candidates = vec![
+            candidate(RetrievalConfidence::Low, "low.rs"),
+            candidate(RetrievalConfidence::Exact, "exact.rs"),
+            candidate(RetrievalConfidence::Medium, "medium.rs"),
+        ];
+        assert_eq!(max_confidence_label(&candidates), Some("exact"));
     }
 }

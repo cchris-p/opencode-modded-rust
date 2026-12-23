@@ -744,6 +744,14 @@ impl SessionPrompt {
                 perf.freshness = response
                     .freshness
                     .map(|freshness| crate::retrieval::freshness_label(freshness).to_string());
+                // SCOPE-008: provider/version/map schema plus confidence and
+                // plan-signal provenance for the outcome-joined data contract.
+                perf.provider_version = opencode_scopemux::provider_version_for(&response.provider);
+                perf.map_schema_version =
+                    opencode_scopemux::map_schema_version_for(&response.provider);
+                perf.max_confidence = crate::retrieval::max_confidence_label(&response.candidates)
+                    .map(str::to_string);
+                perf.plan_signal_count = Some(response.plan_signals.len() as u64);
             }
             // SCOPE-004: inject the selected map slice as bounded evidence. The
             // runtime owns the budget; the generic provider path is unchanged.
@@ -1608,6 +1616,7 @@ impl SessionPrompt {
         );
         turn_perf.set_history(crate::perf::session_history_stats(session));
         turn_perf.set_retrieval(retrieval_perf);
+        turn_perf.set_task_outcome(crate::perf::task_outcome_for(session));
 
         // Title generation is driven by the first *user* message, not the first
         // assistant step, so tool-first, aborted, and stream entrypoints all get

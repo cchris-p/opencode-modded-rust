@@ -61,6 +61,7 @@ pub struct TurnPerf {
     retry_count: u32,
     history: Option<HistoryStats>,
     retrieval: Option<RetrievalPerf>,
+    task_outcome: Option<perf::TaskOutcome>,
 
     step_start: Option<Instant>,
     step_first_token: Option<Instant>,
@@ -99,6 +100,7 @@ impl TurnPerf {
             retry_count: 0,
             history: None,
             retrieval: None,
+            task_outcome: None,
             step_start: None,
             step_first_token: None,
             step_last_token: None,
@@ -182,6 +184,11 @@ impl TurnPerf {
     /// Attach the Workspace Intelligence retrieval dimensions for this turn.
     pub fn set_retrieval(&mut self, retrieval: Option<RetrievalPerf>) {
         self.retrieval = retrieval;
+    }
+
+    /// Attach the task/outcome join dimensions for this turn (`SCOPE-008`).
+    pub fn set_task_outcome(&mut self, task_outcome: Option<perf::TaskOutcome>) {
+        self.task_outcome = task_outcome;
     }
 
     pub fn mark_completed(&mut self) {
@@ -291,6 +298,9 @@ impl TurnPerf {
         if let Some(retrieval) = &self.retrieval {
             retrieval.apply_to(&mut sample);
         }
+        if let Some(task_outcome) = &self.task_outcome {
+            task_outcome.apply_to(&mut sample);
+        }
         sample
     }
 
@@ -323,6 +333,54 @@ impl TurnPerf {
 impl Drop for TurnPerf {
     fn drop(&mut self) {
         self.emit();
+    }
+}
+
+/// Build the downstream task-outcome dimensions for a session (`SCOPE-008`).
+///
+/// Labels and identifiers only: never the task objective, notes, or artifacts.
+pub fn task_outcome_for(session: &Session) -> Option<perf::TaskOutcome> {
+    let task = session.task.as_ref()?;
+    Some(perf::TaskOutcome {
+        task_id: Some(task.task_id.clone()),
+        stage: Some(task.stage.as_str().to_string()),
+        verification_status: Some(task.verification_status.as_str().to_string()),
+        review_status: Some(task.review_status.as_str().to_string()),
+        reopened: Some(task.reopen_reason.is_some()),
+    })
+}
+
+/// Build a `record_type = "task"` outcome sample for a session with a task.
+pub fn task_outcome_sample(session: &Session) -> Option<PerfSample> {
+    let outcome = task_outcome_for(session)?;
+    let workspace_repo = perf::repo_name_from_directory(&session.directory);
+    let mut sample = PerfSample {
+        schema_version: PERF_SCHEMA_VERSION,
+        record_type: "task".to_string(),
+        created_at: chrono::Utc::now().timestamp_millis(),
+        session_id: Some(session.id.clone()),
+        hostname: Some(perf::hostname()),
+        harness: Some("ort".to_string()),
+        build_version: Some(perf::build_version()),
+        build_commit: perf::build_commit(),
+        workspace_repo,
+        directory: Some(session.directory.clone()),
+        ..Default::default()
+    };
+    outcome.apply_to(&mut sample);
+    Some(sample)
+}
+
+/// Emit one task-outcome record when task state changes (`SCOPE-008`).
+///
+/// The task record joins to retrieval `turn` records by `session_id` and
+/// `task_id`; emission is non-blocking and respects the perf kill switch.
+pub fn emit_task_outcome(session: &Session) {
+    if !perf::enabled() || cfg!(test) {
+        return;
+    }
+    if let Some(sample) = task_outcome_sample(session) {
+        perf::append(&sample);
     }
 }
 
@@ -508,6 +566,10 @@ mod tests {
             skip_reason: None,
             fallback_reason: Some("none".to_string()),
             freshness: Some("fresh".to_string()),
+            provider_version: Some("015e7929c403".to_string()),
+            map_schema_version: Some("1".to_string()),
+            max_confidence: Some("high".to_string()),
+            plan_signal_count: Some(1),
             latency_ms: Some(3.5),
             injected_tokens: Some(120),
         }));
@@ -518,7 +580,45 @@ mod tests {
         assert_eq!(sample.retrieval_budget, Some(400));
         assert_eq!(sample.retrieval_skip_reason, None);
         assert_eq!(sample.retrieval_injected_tokens, Some(120));
+        assert_eq!(
+            sample.retrieval_provider_version.as_deref(),
+            Some("015e7929c403")
+        );
+        assert_eq!(sample.retrieval_map_schema_version.as_deref(), Some("1"));
+        assert_eq!(sample.retrieval_max_confidence.as_deref(), Some("high"));
+        assert_eq!(sample.retrieval_plan_signal_count, Some(1));
         perf.emitted = true;
+    }
+
+    #[test]
+    fn task_outcome_join_dimensions_are_labels_only() {
+        let mut session = Session::new("project", "/tmp/workspace");
+        assert!(task_outcome_for(&session).is_none());
+        assert!(task_outcome_sample(&session).is_none());
+
+        session.set_task(opencode_types::SessionTask::new(
+            "secret objective text",
+            vec!["criterion".to_string()],
+            "/tmp/workspace",
+            vec!["cargo test".to_string()],
+        ));
+        let outcome = task_outcome_for(&session).expect("task outcome");
+        assert_eq!(
+            outcome.task_id.as_deref(),
+            Some(session.task.as_ref().unwrap().task_id.as_str())
+        );
+        assert_eq!(outcome.stage.as_deref(), Some("selected"));
+        assert_eq!(outcome.verification_status.as_deref(), Some("not_run"));
+        assert_eq!(outcome.review_status.as_deref(), Some("not_reviewed"));
+        assert_eq!(outcome.reopened, Some(false));
+
+        let sample = task_outcome_sample(&session).expect("task sample");
+        assert_eq!(sample.record_type, "task");
+        assert_eq!(sample.task_stage.as_deref(), Some("selected"));
+        let json = serde_json::to_string(&sample).unwrap();
+        assert!(json.contains("\"record_type\":\"task\""));
+        assert!(!json.contains("secret objective"));
+        assert!(!json.contains("criterion"));
     }
 
     #[test]

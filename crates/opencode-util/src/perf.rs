@@ -75,6 +75,14 @@ pub struct RetrievalPerf {
     pub fallback_reason: Option<String>,
     /// Map freshness label (`fresh`, `lagging`, `stale`, `unknown`).
     pub freshness: Option<String>,
+    /// Provider/engine version label recorded as provenance (`SCOPE-008`).
+    pub provider_version: Option<String>,
+    /// Map schema version label recorded as provenance (`SCOPE-008`).
+    pub map_schema_version: Option<String>,
+    /// Highest candidate confidence label (`exact` | `high` | `medium` | `low`).
+    pub max_confidence: Option<String>,
+    /// Number of plan reconciliation signals returned by the provider.
+    pub plan_signal_count: Option<u64>,
     /// Wall time spent in the retrieval call (milliseconds).
     pub latency_ms: Option<f64>,
     /// Estimated tokens of the injected map-backed context reminder.
@@ -93,8 +101,35 @@ impl RetrievalPerf {
         sample.retrieval_skip_reason = self.skip_reason.clone();
         sample.retrieval_fallback_reason = self.fallback_reason.clone();
         sample.retrieval_freshness = self.freshness.clone();
+        sample.retrieval_provider_version = self.provider_version.clone();
+        sample.retrieval_map_schema_version = self.map_schema_version.clone();
+        sample.retrieval_max_confidence = self.max_confidence.clone();
+        sample.retrieval_plan_signal_count = self.plan_signal_count;
         sample.retrieval_latency_ms = self.latency_ms;
         sample.retrieval_injected_tokens = self.injected_tokens;
+    }
+}
+
+/// Downstream task/outcome join dimensions (`SCOPE-008`).
+///
+/// Labels and identifiers only: never task objective, notes, prompts, or code.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskOutcome {
+    pub task_id: Option<String>,
+    pub stage: Option<String>,
+    pub verification_status: Option<String>,
+    pub review_status: Option<String>,
+    pub reopened: Option<bool>,
+}
+
+impl TaskOutcome {
+    /// Copy the outcome-join dimensions onto a sample.
+    pub fn apply_to(&self, sample: &mut PerfSample) {
+        sample.task_id = self.task_id.clone();
+        sample.task_stage = self.stage.clone();
+        sample.task_verification_status = self.verification_status.clone();
+        sample.task_review_status = self.review_status.clone();
+        sample.task_reopened = self.reopened;
     }
 }
 
@@ -432,9 +467,29 @@ pub struct PerfSample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrieval_freshness: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_provider_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_map_schema_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_max_confidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_plan_signal_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrieval_latency_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrieval_injected_tokens: Option<u64>,
+
+    // ---- downstream outcome join (SCOPE-008, additive; labels/ids only) ----
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_verification_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_review_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_reopened: Option<bool>,
 }
 
 fn env_disabled() -> bool {
@@ -519,6 +574,7 @@ pub fn parse_since_ms(raw: &str) -> anyhow::Result<i64> {
 pub struct PerfQuery {
     pub record_type: String,
     pub session_id: Option<String>,
+    pub task_id: Option<String>,
     pub provider: Option<String>,
     pub activated: Option<bool>,
     pub fallback_reason: Option<String>,
@@ -547,6 +603,24 @@ pub struct IntStats {
     pub max: Option<u64>,
 }
 
+/// Per-task aggregate joining retrieval usage with the latest recorded outcome
+/// (`SCOPE-008`). It answers "did the map run for this task, and what happened?"
+/// without raw prompt, code, or file content.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct TaskOutcomeSummary {
+    pub retrieval_turn_count: u64,
+    pub retrieval_activated_count: u64,
+    pub by_provider: std::collections::BTreeMap<String, u64>,
+    pub by_fallback_reason: std::collections::BTreeMap<String, u64>,
+    pub injected_tokens_sum: u64,
+    pub candidate_count_sum: u64,
+    pub task_stage: Option<String>,
+    pub task_verification_status: Option<String>,
+    pub task_review_status: Option<String>,
+    pub task_reopened: Option<bool>,
+    pub last_created_at: i64,
+}
+
 /// Stable JSON summary for the local perf telemetry query surface.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PerfSummary {
@@ -562,6 +636,11 @@ pub struct PerfSummary {
     pub by_skip_reason: std::collections::BTreeMap<String, u64>,
     pub by_fallback_reason: std::collections::BTreeMap<String, u64>,
     pub by_activated: std::collections::BTreeMap<String, u64>,
+    pub by_task_stage: std::collections::BTreeMap<String, u64>,
+    pub by_task_verification_status: std::collections::BTreeMap<String, u64>,
+    pub by_task_review_status: std::collections::BTreeMap<String, u64>,
+    pub by_task_reopened: std::collections::BTreeMap<String, u64>,
+    pub tasks: std::collections::BTreeMap<String, TaskOutcomeSummary>,
     pub retrieval_latency_ms: PercentileStats,
     pub retrieval_candidate_count: IntStats,
     pub retrieval_injected_tokens: IntStats,
@@ -629,6 +708,10 @@ fn sample_has_retrieval(sample: &PerfSample) -> bool {
         || sample.retrieval_skip_reason.is_some()
         || sample.retrieval_fallback_reason.is_some()
         || sample.retrieval_freshness.is_some()
+        || sample.retrieval_provider_version.is_some()
+        || sample.retrieval_map_schema_version.is_some()
+        || sample.retrieval_max_confidence.is_some()
+        || sample.retrieval_plan_signal_count.is_some()
         || sample.retrieval_latency_ms.is_some()
         || sample.retrieval_injected_tokens.is_some()
 }
@@ -639,6 +722,11 @@ fn sample_matches_query(sample: &PerfSample, query: &PerfQuery) -> bool {
     }
     if let Some(session_id) = &query.session_id {
         if sample.session_id.as_deref() != Some(session_id.as_str()) {
+            return false;
+        }
+    }
+    if let Some(task_id) = &query.task_id {
+        if sample.task_id.as_deref() != Some(task_id.as_str()) {
             return false;
         }
     }
@@ -749,6 +837,12 @@ pub fn query_perf_samples(
         ("false".to_string(), 0u64),
         ("absent".to_string(), 0u64),
     ]);
+    let mut by_task_stage = std::collections::BTreeMap::new();
+    let mut by_task_verification_status = std::collections::BTreeMap::new();
+    let mut by_task_review_status = std::collections::BTreeMap::new();
+    let mut by_task_reopened = std::collections::BTreeMap::new();
+    let mut tasks: std::collections::BTreeMap<String, TaskOutcomeSummary> =
+        std::collections::BTreeMap::new();
     let mut retrieval_latencies = Vec::new();
     let mut candidate_counts = Vec::new();
     let mut injected_tokens = Vec::new();
@@ -774,6 +868,56 @@ pub fn query_perf_samples(
             &mut by_fallback_reason,
             sample.retrieval_fallback_reason.as_deref(),
         );
+        bump_opt(&mut by_task_stage, sample.task_stage.as_deref());
+        bump_opt(
+            &mut by_task_verification_status,
+            sample.task_verification_status.as_deref(),
+        );
+        bump_opt(
+            &mut by_task_review_status,
+            sample.task_review_status.as_deref(),
+        );
+        if let Some(reopened) = sample.task_reopened {
+            bump(
+                &mut by_task_reopened,
+                if reopened { "true" } else { "false" },
+            );
+        }
+        if let Some(task_id) = &sample.task_id {
+            let entry = tasks.entry(task_id.clone()).or_default();
+            if sample.record_type == "turn" && sample_has_retrieval(sample) {
+                entry.retrieval_turn_count += 1;
+                if matches!(sample.retrieval_activated, Some(true)) {
+                    entry.retrieval_activated_count += 1;
+                }
+                bump_opt(&mut entry.by_provider, sample.retrieval_provider.as_deref());
+                bump_opt(
+                    &mut entry.by_fallback_reason,
+                    sample.retrieval_fallback_reason.as_deref(),
+                );
+                if let Some(value) = sample.retrieval_injected_tokens {
+                    entry.injected_tokens_sum = entry.injected_tokens_sum.saturating_add(value);
+                }
+                if let Some(value) = sample.retrieval_candidate_count {
+                    entry.candidate_count_sum = entry.candidate_count_sum.saturating_add(value);
+                }
+            }
+            if sample.created_at >= entry.last_created_at {
+                entry.last_created_at = sample.created_at;
+                if let Some(value) = &sample.task_stage {
+                    entry.task_stage = Some(value.clone());
+                }
+                if let Some(value) = &sample.task_verification_status {
+                    entry.task_verification_status = Some(value.clone());
+                }
+                if let Some(value) = &sample.task_review_status {
+                    entry.task_review_status = Some(value.clone());
+                }
+                if let Some(value) = sample.task_reopened {
+                    entry.task_reopened = Some(value);
+                }
+            }
+        }
         let activated_key = match sample.retrieval_activated {
             Some(true) => "true",
             Some(false) => "false",
@@ -816,6 +960,11 @@ pub fn query_perf_samples(
         by_skip_reason,
         by_fallback_reason,
         by_activated,
+        by_task_stage,
+        by_task_verification_status,
+        by_task_review_status,
+        by_task_reopened,
+        tasks,
         retrieval_latency_ms: percentile_stats(retrieval_latencies),
         retrieval_candidate_count: int_stats(candidate_counts),
         retrieval_injected_tokens: int_stats(injected_tokens),
@@ -829,6 +978,391 @@ pub fn query_perf_samples(
         summary,
         samples: matched_samples,
     })
+}
+
+// ---- Governed retrieval export and retention/deletion (`SCOPE-008`) ----
+
+/// Schema identifier for governed retrieval exports.
+pub const RETRIEVAL_EXPORT_SCHEMA: &str = "retrieval-export/v1";
+/// Policy version recorded in export manifests (`wiki/decision-log-egress.md`).
+pub const RETRIEVAL_POLICY_VERSION: &str = "decision-log-egress/2026-10-24";
+/// Schema identifier for local retrieval deletion tombstones.
+pub const RETRIEVAL_DELETION_SCHEMA: &str = "retrieval-deletion/v1";
+
+/// Minimized, text-free field allowlist for retrieval exports.
+///
+/// Identifying host paths (`directory`, `hostname`, `target_endpoint_host`) are
+/// omitted: the stable `workspace_repo` identifier suffices for evaluation.
+pub const RETRIEVAL_EXPORT_FIELDS: &[&str] = &[
+    "schema_version",
+    "record_type",
+    "created_at",
+    "session_id",
+    "harness",
+    "build_version",
+    "build_commit",
+    "model_id",
+    "provider_id",
+    "workspace_repo",
+    "agent_role",
+    "plan_mode",
+    "endpoint_kind",
+    "tokens_input",
+    "tokens_output",
+    "tokens_reasoning",
+    "tokens_cache_read",
+    "tokens_cache_write",
+    "cost",
+    "ttft_ms",
+    "decode_ms",
+    "decode_tokens",
+    "decode_tok_s",
+    "turn_latency_ms",
+    "step_count",
+    "error_count",
+    "retry_count",
+    "timeout_count",
+    "quota_402_count",
+    "finish_reason",
+    "outcome",
+    "retrieval_activated",
+    "retrieval_provider",
+    "retrieval_profile",
+    "retrieval_representation",
+    "retrieval_candidate_count",
+    "retrieval_budget",
+    "retrieval_skip_reason",
+    "retrieval_fallback_reason",
+    "retrieval_freshness",
+    "retrieval_provider_version",
+    "retrieval_map_schema_version",
+    "retrieval_max_confidence",
+    "retrieval_plan_signal_count",
+    "retrieval_latency_ms",
+    "retrieval_injected_tokens",
+    "task_id",
+    "task_stage",
+    "task_verification_status",
+    "task_review_status",
+    "task_reopened",
+];
+
+/// Manifest written as the first JSONL line of a retrieval export.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ExportManifest {
+    pub schema: String,
+    pub record_type: String,
+    pub created_at_ms: i64,
+    pub policy_version: String,
+    pub sensitivity: String,
+    pub training_allowed: bool,
+    pub local_only: bool,
+    pub retention_days: u64,
+    pub delete_after_ms: i64,
+    pub record_count: u64,
+}
+
+fn retention_days_for(sensitivity: &str) -> Option<u64> {
+    match sensitivity {
+        "public" | "internal" => Some(90),
+        "sensitive" => Some(30),
+        _ => None,
+    }
+}
+
+/// Export matching samples to a governed, minimized JSONL file.
+///
+/// Enforces `wiki/decision-log-egress.md`: `secret` content is never exported,
+/// `sensitive` exports are local-only and cannot be training exports, and the
+/// manifest records sensitivity, policy version, and deletion date. Samples are
+/// already text-free; the export additionally drops host-identifying paths.
+pub fn export_retrieval_samples(
+    source: &std::path::Path,
+    query: &PerfQuery,
+    out_path: &std::path::Path,
+    sensitivity: &str,
+    training_allowed: bool,
+    local_only: bool,
+    now_ms: i64,
+) -> anyhow::Result<ExportManifest> {
+    let sensitivity = sensitivity.trim().to_ascii_lowercase();
+    if sensitivity == "secret" {
+        anyhow::bail!("secret tier content is never exported");
+    }
+    let Some(retention_days) = retention_days_for(&sensitivity) else {
+        anyhow::bail!(
+            "unsupported export sensitivity `{sensitivity}`; use public, internal, or sensitive"
+        );
+    };
+    if sensitivity == "sensitive" && training_allowed && !local_only {
+        anyhow::bail!("sensitive tier is excluded from non-local training exports");
+    }
+
+    let result = query_perf_samples(source, query)?;
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            anyhow::anyhow!(
+                "failed to create export directory {}: {error}",
+                parent.display()
+            )
+        })?;
+    }
+
+    let manifest = ExportManifest {
+        schema: RETRIEVAL_EXPORT_SCHEMA.to_string(),
+        record_type: "export_manifest".to_string(),
+        created_at_ms: now_ms,
+        policy_version: RETRIEVAL_POLICY_VERSION.to_string(),
+        sensitivity: sensitivity.clone(),
+        training_allowed,
+        local_only,
+        retention_days,
+        delete_after_ms: now_ms.saturating_add((retention_days as i64) * 86_400_000),
+        record_count: result.samples.len() as u64,
+    };
+
+    let file = std::fs::File::create(out_path).map_err(|error| {
+        anyhow::anyhow!("failed to create export {}: {error}", out_path.display())
+    })?;
+    restrict_permissions(out_path);
+    let mut writer = std::io::BufWriter::new(file);
+    writeln!(
+        writer,
+        "{}",
+        serde_json::to_string(&manifest).map_err(|error| anyhow::anyhow!(error))?
+    )
+    .map_err(|error| anyhow::anyhow!("failed to write export manifest: {error}"))?;
+    for sample in &result.samples {
+        let value = serde_json::to_value(sample).map_err(|error| anyhow::anyhow!(error))?;
+        let Some(object) = value.as_object() else {
+            continue;
+        };
+        let mut minimized = serde_json::Map::new();
+        for field in RETRIEVAL_EXPORT_FIELDS {
+            if let Some(value) = object.get(*field) {
+                if !value.is_null() {
+                    minimized.insert((*field).to_string(), value.clone());
+                }
+            }
+        }
+        writeln!(writer, "{}", serde_json::Value::Object(minimized))
+            .map_err(|error| anyhow::anyhow!("failed to write export record: {error}"))?;
+    }
+    writer.flush().map_err(|error| {
+        anyhow::anyhow!("failed to flush export {}: {error}", out_path.display())
+    })?;
+    Ok(manifest)
+}
+
+fn restrict_permissions(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// Selector and audit metadata for local retrieval-record deletion.
+#[derive(Debug, Clone, Default)]
+pub struct PerfPruneRequest {
+    pub session_id: Option<String>,
+    pub task_id: Option<String>,
+    pub older_than_ms: Option<i64>,
+    pub reason: Option<String>,
+}
+
+/// Result of pruning the local perf store.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PerfPruneReport {
+    pub removed: u64,
+    pub kept: u64,
+    pub parse_error_count: u64,
+    pub tombstone_path: Option<String>,
+}
+
+/// Delete matching records from the local perf store and record a text-free
+/// deletion tombstone beside it. Malformed lines are preserved, not dropped.
+pub fn prune_perf_samples(
+    path: &std::path::Path,
+    request: &PerfPruneRequest,
+    now_ms: i64,
+) -> anyhow::Result<PerfPruneReport> {
+    use std::io::BufRead;
+
+    if request.session_id.is_none() && request.task_id.is_none() && request.older_than_ms.is_none()
+    {
+        anyhow::bail!(
+            "refusing to prune without a selector (--session, --task-id, or --older-than)"
+        );
+    }
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(PerfPruneReport {
+                removed: 0,
+                kept: 0,
+                parse_error_count: 0,
+                tombstone_path: None,
+            });
+        }
+        Err(error) => {
+            anyhow::bail!("failed to access perf store {}: {error}", path.display());
+        }
+    };
+    if !metadata.is_file() {
+        anyhow::bail!("perf telemetry path is not a file: {}", path.display());
+    }
+
+    let file = std::fs::File::open(path)
+        .map_err(|error| anyhow::anyhow!("failed to open {}: {error}", path.display()))?;
+    let mut kept_lines: Vec<String> = Vec::new();
+    let mut removed = 0u64;
+    let mut parse_error_count = 0u64;
+    for line in std::io::BufReader::new(file).lines() {
+        let line =
+            line.map_err(|error| anyhow::anyhow!("failed to read {}: {error}", path.display()))?;
+        if line.trim().is_empty() {
+            parse_error_count += 1;
+            kept_lines.push(line);
+            continue;
+        }
+        match serde_json::from_str::<PerfSample>(&line) {
+            Ok(sample) => {
+                let matches = request
+                    .session_id
+                    .as_deref()
+                    .is_none_or(|id| sample.session_id.as_deref() == Some(id))
+                    && request
+                        .task_id
+                        .as_deref()
+                        .is_none_or(|id| sample.task_id.as_deref() == Some(id))
+                    && request
+                        .older_than_ms
+                        .is_none_or(|cutoff| sample.created_at < cutoff);
+                if matches {
+                    removed += 1;
+                } else {
+                    kept_lines.push(line);
+                }
+            }
+            Err(_) => {
+                parse_error_count += 1;
+                kept_lines.push(line);
+            }
+        }
+    }
+
+    if removed == 0 {
+        return Ok(PerfPruneReport {
+            removed: 0,
+            kept: kept_lines.len() as u64,
+            parse_error_count,
+            tombstone_path: None,
+        });
+    }
+
+    let tmp_path = path.with_extension(format!("jsonl.tmp-{}", std::process::id()));
+    {
+        let tmp = std::fs::File::create(&tmp_path)
+            .map_err(|error| anyhow::anyhow!("failed to create {}: {error}", tmp_path.display()))?;
+        restrict_permissions(&tmp_path);
+        let mut writer = std::io::BufWriter::new(tmp);
+        for line in &kept_lines {
+            writeln!(writer, "{line}").map_err(|error| {
+                anyhow::anyhow!("failed to write {}: {error}", tmp_path.display())
+            })?;
+        }
+        writer
+            .flush()
+            .map_err(|error| anyhow::anyhow!("failed to flush {}: {error}", tmp_path.display()))?;
+    }
+    std::fs::rename(&tmp_path, path)
+        .map_err(|error| anyhow::anyhow!("failed to replace {}: {error}", path.display()))?;
+
+    let tombstone_path = path.with_file_name("deletions.jsonl");
+    let tombstone = serde_json::json!({
+        "schema": RETRIEVAL_DELETION_SCHEMA,
+        "deleted_at": now_ms,
+        "scope": {
+            "session_id": request.session_id,
+            "task_id": request.task_id,
+            "older_than_ms": request.older_than_ms,
+        },
+        "reason": request.reason,
+        "removed_count": removed,
+        "remaining_count": kept_lines.len(),
+    });
+    if let Some(parent) = tombstone_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut tombstone_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&tombstone_path)
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "failed to open deletion tombstone {}: {error}",
+                tombstone_path.display()
+            )
+        })?;
+    restrict_permissions(&tombstone_path);
+    writeln!(tombstone_file, "{tombstone}")
+        .map_err(|error| anyhow::anyhow!("failed to write deletion tombstone: {error}"))?;
+
+    Ok(PerfPruneReport {
+        removed,
+        kept: kept_lines.len() as u64,
+        parse_error_count,
+        tombstone_path: Some(tombstone_path.display().to_string()),
+    })
+}
+
+/// Remove expired export files (`.jsonl`) whose manifest `delete_after_ms` has
+/// passed. Returns the number of deleted files.
+pub fn prune_expired_exports(exports_dir: &std::path::Path, now_ms: i64) -> anyhow::Result<u64> {
+    let entries = match std::fs::read_dir(exports_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => {
+            anyhow::bail!(
+                "failed to read exports directory {}: {error}",
+                exports_dir.display()
+            );
+        }
+    };
+    let mut removed = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some(first) = content.lines().next() else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_str::<serde_json::Value>(first) else {
+            continue;
+        };
+        let delete_after = manifest
+            .get("delete_after_ms")
+            .and_then(|value| value.as_i64())
+            .filter(|_| {
+                manifest.get("record_type").and_then(|value| value.as_str())
+                    == Some("export_manifest")
+            });
+        if delete_after.is_some_and(|cutoff| cutoff <= now_ms)
+            && std::fs::remove_file(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 fn writer() -> Option<&'static mpsc::SyncSender<String>> {
@@ -985,6 +1519,10 @@ mod tests {
             skip_reason: None,
             fallback_reason: Some("none".to_string()),
             freshness: Some("fresh".to_string()),
+            provider_version: Some("015e7929c403".to_string()),
+            map_schema_version: Some("1".to_string()),
+            max_confidence: Some("high".to_string()),
+            plan_signal_count: Some(2),
             latency_ms: Some(12.5),
             injected_tokens: Some(220),
         };
@@ -1000,6 +1538,10 @@ mod tests {
         assert!(!json.contains("retrieval_skip_reason"));
         assert!(json.contains("\"retrieval_fallback_reason\":\"none\""));
         assert!(json.contains("\"retrieval_freshness\":\"fresh\""));
+        assert!(json.contains("\"retrieval_provider_version\":\"015e7929c403\""));
+        assert!(json.contains("\"retrieval_map_schema_version\":\"1\""));
+        assert!(json.contains("\"retrieval_max_confidence\":\"high\""));
+        assert!(json.contains("\"retrieval_plan_signal_count\":2"));
         assert!(json.contains("\"retrieval_latency_ms\":12.5"));
         assert!(json.contains("\"retrieval_injected_tokens\":220"));
         assert!(!json.contains("prompt"));
@@ -1328,5 +1870,277 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("not a file"));
+    }
+
+    fn task_turn_sample(
+        created_at: i64,
+        session_id: &str,
+        task_id: &str,
+        stage: &str,
+        provider: &str,
+    ) -> PerfSample {
+        PerfSample {
+            schema_version: PERF_SCHEMA_VERSION,
+            record_type: "turn".to_string(),
+            created_at,
+            session_id: Some(session_id.to_string()),
+            hostname: Some("host".to_string()),
+            directory: Some("/Users/u/private-repo".to_string()),
+            retrieval_activated: Some(true),
+            retrieval_provider: Some(provider.to_string()),
+            retrieval_fallback_reason: Some("none".to_string()),
+            retrieval_injected_tokens: Some(120),
+            retrieval_candidate_count: Some(4),
+            task_id: Some(task_id.to_string()),
+            task_stage: Some(stage.to_string()),
+            task_verification_status: Some("not_run".to_string()),
+            task_review_status: Some("not_reviewed".to_string()),
+            task_reopened: Some(false),
+            ..Default::default()
+        }
+    }
+
+    fn task_outcome_sample(
+        created_at: i64,
+        session_id: &str,
+        task_id: &str,
+        stage: &str,
+        verification: &str,
+        review: &str,
+        reopened: bool,
+    ) -> PerfSample {
+        PerfSample {
+            schema_version: PERF_SCHEMA_VERSION,
+            record_type: "task".to_string(),
+            created_at,
+            session_id: Some(session_id.to_string()),
+            task_id: Some(task_id.to_string()),
+            task_stage: Some(stage.to_string()),
+            task_verification_status: Some(verification.to_string()),
+            task_review_status: Some(review.to_string()),
+            task_reopened: Some(reopened),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn task_outcome_join_filters_and_summarizes() {
+        let path = temp_perf_path("task-join");
+        let records = vec![
+            task_turn_sample(1000, "ses_1", "task_1", "implementing", "scopemux"),
+            task_outcome_sample(
+                2000,
+                "ses_1",
+                "task_1",
+                "completed",
+                "passed",
+                "approved",
+                false,
+            ),
+            task_turn_sample(1500, "ses_2", "task_2", "context_prepared", "generic"),
+            task_outcome_sample(
+                2500,
+                "ses_2",
+                "task_2",
+                "repairing",
+                "failed",
+                "not_reviewed",
+                true,
+            ),
+        ];
+        let content = records
+            .iter()
+            .map(|record| serde_json::to_string(record).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, format!("{content}\n")).unwrap();
+
+        let query = PerfQuery {
+            record_type: String::new(),
+            ..Default::default()
+        };
+        let result = query_perf_samples(&path, &query).unwrap();
+        let summary = &result.summary;
+        assert_eq!(summary.sample_count, 4);
+        assert_eq!(summary.by_task_stage.get("implementing"), Some(&1));
+        assert_eq!(summary.by_task_stage.get("completed"), Some(&1));
+        assert_eq!(summary.by_task_verification_status.get("passed"), Some(&1));
+        assert_eq!(summary.by_task_review_status.get("approved"), Some(&1));
+        assert_eq!(summary.by_task_reopened.get("true"), Some(&1));
+        assert_eq!(summary.by_task_reopened.get("false"), Some(&3));
+
+        let task_1 = summary.tasks.get("task_1").unwrap();
+        assert_eq!(task_1.retrieval_turn_count, 1);
+        assert_eq!(task_1.retrieval_activated_count, 1);
+        assert_eq!(task_1.by_provider.get("scopemux"), Some(&1));
+        assert_eq!(task_1.injected_tokens_sum, 120);
+        assert_eq!(task_1.task_stage.as_deref(), Some("completed"));
+        assert_eq!(task_1.task_verification_status.as_deref(), Some("passed"));
+        assert_eq!(task_1.task_review_status.as_deref(), Some("approved"));
+        assert_eq!(task_1.task_reopened, Some(false));
+
+        let task_2 = summary.tasks.get("task_2").unwrap();
+        assert_eq!(task_2.task_stage.as_deref(), Some("repairing"));
+        assert_eq!(task_2.task_reopened, Some(true));
+
+        let json = serde_json::to_string(summary).unwrap();
+        assert!(json.contains("\"tasks\""));
+        assert!(!json.contains("private-repo"));
+
+        let filtered = query_perf_samples(
+            &path,
+            &PerfQuery {
+                record_type: String::new(),
+                task_id: Some("task_1".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(filtered.summary.sample_count, 2);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn export_is_governed_minimized_and_text_free() {
+        let dir = temp_perf_path("export").parent().unwrap().to_path_buf();
+        let path = dir.join("samples.jsonl");
+        let record = task_turn_sample(1000, "ses_1", "task_1", "implementing", "scopemux");
+        std::fs::write(
+            &path,
+            format!("{}\n", serde_json::to_string(&record).unwrap()),
+        )
+        .unwrap();
+        let out = dir.join("export.jsonl");
+        let query = PerfQuery {
+            record_type: "turn".to_string(),
+            ..Default::default()
+        };
+        let manifest =
+            export_retrieval_samples(&path, &query, &out, "internal", false, false, 1_000_000)
+                .unwrap();
+        assert_eq!(manifest.schema, RETRIEVAL_EXPORT_SCHEMA);
+        assert_eq!(manifest.sensitivity, "internal");
+        assert_eq!(manifest.retention_days, 90);
+        assert_eq!(manifest.delete_after_ms, 1_000_000 + 90 * 86_400_000);
+        assert_eq!(manifest.record_count, 1);
+
+        let lines: Vec<String> = std::fs::read_to_string(&out)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(lines.len(), 2);
+        let first: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(first["record_type"], "export_manifest");
+        assert_eq!(first["policy_version"], RETRIEVAL_POLICY_VERSION);
+        let exported: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
+        assert_eq!(exported["retrieval_provider"], "scopemux");
+        assert_eq!(exported["task_id"], "task_1");
+        assert!(exported.get("directory").is_none());
+        assert!(exported.get("hostname").is_none());
+        assert!(!lines[1].contains("private-repo"));
+
+        let secret =
+            export_retrieval_samples(&path, &query, &out, "secret", false, true, 1_000_000)
+                .unwrap_err();
+        assert!(secret.to_string().contains("secret"));
+
+        let training_sensitive =
+            export_retrieval_samples(&path, &query, &out, "sensitive", true, false, 1_000_000)
+                .unwrap_err();
+        assert!(training_sensitive.to_string().contains("sensitive"));
+
+        let local_training =
+            export_retrieval_samples(&path, &query, &out, "sensitive", true, true, 1_000_000)
+                .unwrap();
+        assert_eq!(local_training.retention_days, 30);
+        assert!(local_training.training_allowed);
+        assert!(local_training.local_only);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_removes_matching_records_and_writes_tombstone() {
+        let path = temp_perf_path("prune");
+        let records = [
+            task_turn_sample(1000, "ses_a", "task_a", "implementing", "scopemux"),
+            task_turn_sample(2000, "ses_b", "task_b", "implementing", "scopemux"),
+            task_turn_sample(3000, "ses_a", "task_a", "reviewing", "scopemux"),
+        ];
+        let content = records
+            .iter()
+            .map(|record| serde_json::to_string(record).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, format!("{content}\n")).unwrap();
+
+        let no_selector =
+            prune_perf_samples(&path, &PerfPruneRequest::default(), 9_000).unwrap_err();
+        assert!(no_selector.to_string().contains("refusing to prune"));
+
+        let report = prune_perf_samples(
+            &path,
+            &PerfPruneRequest {
+                session_id: Some("ses_a".to_string()),
+                task_id: None,
+                older_than_ms: Some(2000),
+                reason: Some("retention".to_string()),
+            },
+            9_000,
+        )
+        .unwrap();
+        assert_eq!(report.removed, 1);
+        assert_eq!(report.kept, 2);
+        let remaining: Vec<PerfSample> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining
+            .iter()
+            .all(|sample| !(sample.session_id.as_deref() == Some("ses_a")
+                && sample.created_at == 1000)));
+
+        let tombstone_path = path.with_file_name("deletions.jsonl");
+        let tombstone: serde_json::Value =
+            serde_json::from_str(std::fs::read_to_string(&tombstone_path).unwrap().trim()).unwrap();
+        assert_eq!(tombstone["schema"], RETRIEVAL_DELETION_SCHEMA);
+        assert_eq!(tombstone["removed_count"], 1);
+        assert_eq!(tombstone["scope"]["session_id"], "ses_a");
+        assert!(!std::fs::read_to_string(&tombstone_path)
+            .unwrap()
+            .contains("objective"));
+
+        let exports_dir = path.parent().unwrap().join("exports");
+        std::fs::create_dir_all(&exports_dir).unwrap();
+        let expired = exports_dir.join("old.jsonl");
+        let fresh = exports_dir.join("new.jsonl");
+        std::fs::write(
+            &expired,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "record_type": "export_manifest",
+                    "delete_after_ms": 5_000,
+                })
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &fresh,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "record_type": "export_manifest",
+                    "delete_after_ms": 50_000,
+                })
+            ),
+        )
+        .unwrap();
+        assert_eq!(prune_expired_exports(&exports_dir, 9_000).unwrap(), 1);
+        assert!(!expired.exists());
+        assert!(fresh.exists());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
