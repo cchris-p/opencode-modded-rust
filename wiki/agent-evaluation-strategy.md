@@ -248,8 +248,8 @@ response text is ever present.
 - GPU host (best-effort, local endpoints only, sampled off-thread after the
   turn): `gpu_vram_used_mb`, `gpu_vram_total_mb`, `gpu_util_pct`,
   `cold_prefill`.
-- Retrieval dimensions (`SCOPE-023`/`SCOPE-024`, additive on `turn` records;
-  absent when no workspace-intelligence profile matched): `retrieval_activated`,
+- Retrieval dimensions (`SCOPE-023`/`SCOPE-024`/`SCOPE-008`, additive on `turn`
+  records; absent when no workspace-intelligence profile matched): `retrieval_activated`,
   `retrieval_provider` (`scopemux` | `generic` | `none`),
   `retrieval_profile`, `retrieval_representation`,
   `retrieval_candidate_count`, `retrieval_budget`, `retrieval_skip_reason`,
@@ -267,6 +267,18 @@ response text is ever present.
   (`stale` | `unknown`). Transcript message metadata mirrors the same labels,
   including skipped and failed cases, on the user message for matched-profile
   turns (`SCOPE-025`).
+- Retrieval provenance and downstream outcome join (`SCOPE-008`, additive on
+  `turn` records and emitted as `record_type = "task"` snapshots on task-state
+  transitions): `retrieval_provider_version`, `retrieval_map_schema_version`,
+  `retrieval_max_confidence`, `retrieval_plan_signal_count`, `task_id`,
+  `task_stage`, `task_verification_status`, `task_review_status`,
+  `task_reopened`. Labels, counts, and ids only — never task objectives, notes,
+  prompts, candidate paths, or code. Join a task's retrieval turns to its latest
+  outcome by `session_id` + `task_id` (or read the `tasks` summary in
+  `debug perf --format json`). Governed exports (`debug perf-export`) follow
+  `wiki/decision-log-egress.md` (minimized allowlist, sensitivity/retention
+  manifest, training flag); deletion (`debug perf-prune`) rewrites the store
+  atomically and appends a text-free tombstone.
 
 **Local read surface (`SCOPE-026`).** `opencode-modded-rust debug perf` reads
 the local JSONL store read-only and prints a summary or matching samples, so

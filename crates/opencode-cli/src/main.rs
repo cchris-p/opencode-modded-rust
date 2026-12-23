@@ -562,10 +562,12 @@ enum DebugCommands {
     Perf {
         #[arg(long, value_name = "FILE")]
         path: Option<PathBuf>,
-        #[arg(long, value_parser = ["turn", "tui", "runtime"], default_value = "turn")]
+        #[arg(long, value_parser = ["turn", "tui", "runtime", "task"], default_value = "turn")]
         record_type: String,
         #[arg(long, value_name = "SESSION_ID")]
         session: Option<String>,
+        #[arg(long, value_name = "TASK_ID")]
+        task_id: Option<String>,
         #[arg(long, value_parser = ["scopemux", "generic", "none"])]
         provider: Option<String>,
         #[arg(long, value_name = "true|false")]
@@ -584,6 +586,60 @@ enum DebugCommands {
         since: Option<String>,
         #[arg(long, value_parser = ["summary", "json", "jsonl"], default_value = "summary")]
         format: String,
+    },
+    #[command(about = "Export governed, minimized retrieval telemetry (SCOPE-008)")]
+    PerfExport {
+        #[arg(long, value_name = "FILE")]
+        path: Option<PathBuf>,
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        #[arg(
+            long,
+            value_parser = ["public", "internal", "sensitive"],
+            default_value = "internal"
+        )]
+        sensitivity: String,
+        #[arg(long, default_value_t = false)]
+        training: bool,
+        #[arg(long, default_value_t = false)]
+        local_only: bool,
+        #[arg(long, value_parser = ["turn", "task", "tui", "runtime"], default_value = "turn")]
+        record_type: String,
+        #[arg(long, value_name = "SESSION_ID")]
+        session: Option<String>,
+        #[arg(long, value_name = "TASK_ID")]
+        task_id: Option<String>,
+        #[arg(long, value_parser = ["scopemux", "generic", "none"])]
+        provider: Option<String>,
+        #[arg(long, value_name = "true|false")]
+        activated: Option<bool>,
+        #[arg(long, value_name = "LABEL")]
+        fallback_reason: Option<String>,
+        #[arg(long, value_name = "LABEL")]
+        skip_reason: Option<String>,
+        #[arg(long, value_name = "LABEL")]
+        freshness: Option<String>,
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
+        #[arg(long, value_name = "LABEL")]
+        representation: Option<String>,
+        #[arg(long, value_name = "RFC3339|UNIX_SECONDS")]
+        since: Option<String>,
+    },
+    #[command(about = "Delete local retrieval telemetry records and log a tombstone (SCOPE-008)")]
+    PerfPrune {
+        #[arg(long, value_name = "FILE")]
+        path: Option<PathBuf>,
+        #[arg(long, value_name = "SESSION_ID")]
+        session: Option<String>,
+        #[arg(long, value_name = "TASK_ID")]
+        task_id: Option<String>,
+        #[arg(long, value_name = "RFC3339|UNIX_SECONDS")]
+        older_than: Option<String>,
+        #[arg(long, value_name = "REASON")]
+        reason: Option<String>,
+        #[arg(long, value_name = "DIR")]
+        exports_dir: Option<PathBuf>,
     },
 }
 
@@ -6363,6 +6419,7 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
             path,
             record_type,
             session,
+            task_id,
             provider,
             activated,
             fallback_reason,
@@ -6386,6 +6443,7 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
             let query = opencode_util::perf::PerfQuery {
                 record_type,
                 session_id: session,
+                task_id,
                 provider,
                 activated,
                 fallback_reason,
@@ -6406,6 +6464,103 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                 "summary" => print_perf_summary(&result.summary),
                 _ => anyhow::bail!("unsupported perf format: {format}"),
             }
+        }
+        DebugCommands::PerfExport {
+            path,
+            out,
+            sensitivity,
+            training,
+            local_only,
+            record_type,
+            session,
+            task_id,
+            provider,
+            activated,
+            fallback_reason,
+            skip_reason,
+            freshness,
+            profile,
+            representation,
+            since,
+        } => {
+            let resolved = opencode_util::perf::resolve_store_path(path.as_deref())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "could not resolve the local perf telemetry path; set OPENCODE_PERF_TELEMETRY_PATH or pass --path"
+                    )
+                })?;
+            let since_ms = match since {
+                Some(value) => Some(opencode_util::perf::parse_since_ms(&value)?),
+                None => None,
+            };
+            let query = opencode_util::perf::PerfQuery {
+                record_type,
+                session_id: session,
+                task_id,
+                provider,
+                activated,
+                fallback_reason,
+                skip_reason,
+                freshness,
+                profile,
+                representation,
+                since_ms,
+            };
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0);
+            let manifest = opencode_util::perf::export_retrieval_samples(
+                &resolved,
+                &query,
+                &out,
+                &sensitivity,
+                training,
+                local_only,
+                now_ms,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&manifest)?);
+        }
+        DebugCommands::PerfPrune {
+            path,
+            session,
+            task_id,
+            older_than,
+            reason,
+            exports_dir,
+        } => {
+            let resolved = opencode_util::perf::resolve_store_path(path.as_deref())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "could not resolve the local perf telemetry path; set OPENCODE_PERF_TELEMETRY_PATH or pass --path"
+                    )
+                })?;
+            let older_than_ms = match older_than {
+                Some(value) => Some(opencode_util::perf::parse_since_ms(&value)?),
+                None => None,
+            };
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0);
+            let request = opencode_util::perf::PerfPruneRequest {
+                session_id: session,
+                task_id,
+                older_than_ms,
+                reason,
+            };
+            let report = opencode_util::perf::prune_perf_samples(&resolved, &request, now_ms)?;
+            let exports_removed = match exports_dir.as_deref() {
+                Some(dir) => opencode_util::perf::prune_expired_exports(dir, now_ms)?,
+                None => 0,
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "prune": report,
+                    "exports_removed": exports_removed,
+                }))?
+            );
         }
     }
     Ok(())
@@ -6441,6 +6596,13 @@ fn print_perf_summary(summary: &opencode_util::perf::PerfSummary) {
         ("freshness", &summary.by_freshness),
         ("skip_reason", &summary.by_skip_reason),
         ("fallback_reason", &summary.by_fallback_reason),
+        ("task_stage", &summary.by_task_stage),
+        (
+            "task_verification_status",
+            &summary.by_task_verification_status,
+        ),
+        ("task_review_status", &summary.by_task_review_status),
+        ("task_reopened", &summary.by_task_reopened),
     ] {
         if !map.is_empty() {
             let values = map
@@ -6450,6 +6612,20 @@ fn print_perf_summary(summary: &opencode_util::perf::PerfSummary) {
                 .join(", ");
             println!("{label}: {values}");
         }
+    }
+    for (task_id, outcome) in &summary.tasks {
+        println!(
+            "task {task_id}: retrieval_turns={} activated={} stage={} verification={} review={} reopened={}",
+            outcome.retrieval_turn_count,
+            outcome.retrieval_activated_count,
+            outcome.task_stage.as_deref().unwrap_or("-"),
+            outcome.task_verification_status.as_deref().unwrap_or("-"),
+            outcome.task_review_status.as_deref().unwrap_or("-"),
+            outcome
+                .task_reopened
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+        );
     }
     println!(
         "retrieval_latency_ms: count={} p50={} p95={} max={}",

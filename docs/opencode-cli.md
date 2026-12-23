@@ -144,25 +144,65 @@ archive.
 
 Options:
 - `--path <FILE>` selects the JSONL file; otherwise the env/default local path is used.
-- `--record-type <turn|tui|runtime>` defaults to `turn`.
-- `--session <ID>`, `--provider <scopemux|generic|none>`, `--activated <true|false>`,
-  `--fallback-reason <LABEL>`, `--skip-reason <LABEL>`, `--freshness <LABEL>`,
-  `--profile <NAME>`, and `--representation <LABEL>` filter matching samples.
+- `--record-type <turn|tui|runtime|task>` defaults to `turn`; `task` records are the
+  `SCOPE-008` downstream task-outcome snapshots emitted when task state changes.
+- `--session <ID>`, `--task-id <ID>`, `--provider <scopemux|generic|none>`,
+  `--activated <true|false>`, `--fallback-reason <LABEL>`, `--skip-reason <LABEL>`,
+  `--freshness <LABEL>`, `--profile <NAME>`, and `--representation <LABEL>` filter
+  matching samples.
 - `--since <RFC3339|UNIX_SECONDS>` keeps samples with `created_at` at or after the value.
 - `--format <summary|json|jsonl>` defaults to a compact human summary; `json` emits the
   stable summary object (`sample_count`, `parse_error_count`, `by_*` count maps,
-  `retrieval_latency_ms`/`turn_latency_ms` nearest-rank p50/p95/max, candidate and token
-  stats), and `jsonl` prints matching parsed samples one per line.
+  `by_task_stage`/`by_task_verification_status`/`by_task_review_status`/
+  `by_task_reopened`, a `tasks` map joining retrieval usage to the latest recorded task
+  outcome, `retrieval_latency_ms`/`turn_latency_ms` nearest-rank p50/p95/max, candidate
+  and token stats), and `jsonl` prints matching parsed samples one per line.
 
 A missing file yields a zero-sample summary with exit 0; malformed/truncated/blank lines
 are skipped and counted in `parse_error_count`; unreadable/non-file paths exit non-zero.
+The retrieval fields are additive (`SCOPE-023`/`SCOPE-024`/`SCOPE-008`) and remain
+text-free; `SCOPE-008` adds provider version, map schema version, max confidence,
+plan-signal count, and the task/outcome join labels.
+
 Examples:
 
 ```bash
 opencode-modded-rust debug perf --session ses_123 --format json
 opencode-modded-rust debug perf --provider scopemux --freshness stale --format jsonl
 opencode-modded-rust debug perf --activated false --skip-reason no_objective
+opencode-modded-rust debug perf --task-id task_123 --record-type turn --format json
 ```
+
+### `opencode-modded-rust debug perf-export`
+
+Write a governed, minimized JSONL export of matching retrieval/outcome telemetry
+(`SCOPE-008`). The first line is an `export_manifest` recording schema
+(`retrieval-export/v1`), policy version (`decision-log-egress/2026-10-24`),
+sensitivity tier, training flag, retention days, and `delete_after_ms`; each following
+line keeps only the allowlisted text-free fields and drops host-identifying paths
+(`directory`, `hostname`, `target_endpoint_host`). Export files are created with
+owner-only permissions.
+
+Options: the same `--path`/filter flags as `debug perf` plus
+- `--out <FILE>` (required), `--sensitivity <public|internal|sensitive>` (default
+  `internal`), `--training` (marks a fine-tune export), and `--local-only`.
+- Policy enforcement: `secret` is never exported; `sensitive` is excluded from
+  non-local training exports; retention is 90 days for `public`/`internal` and 30 days
+  for `sensitive`.
+
+Example: `opencode-modded-rust debug perf-export --task-id task_123 --out const/retrieval-export.jsonl --sensitivity internal`
+
+### `opencode-modded-rust debug perf-prune`
+
+Delete matching local retrieval telemetry records (`SCOPE-008`) and append a text-free
+deletion tombstone (`retrieval-deletion/v1`) beside the store (`deletions.jsonl`). It
+requires at least one selector, preserves malformed lines, rewrites atomically with
+owner-only permissions, and logs only scope/reason/counts, never content.
+
+Options: `--path <FILE>`, `--session <ID>`, `--task-id <ID>`,
+`--older-than <RFC3339|UNIX_SECONDS>` (deletes samples created before the cutoff),
+`--reason <TEXT>`, and `--exports-dir <DIR>` (also removes `.jsonl` exports whose
+manifest `delete_after_ms` has passed).
 
 ## Source entrypoint
 

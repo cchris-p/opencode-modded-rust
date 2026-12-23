@@ -566,8 +566,19 @@ failed retrieval: `retrieval_activated`, `retrieval_provider`,
 `retrieval_profile`, `retrieval_representation`, `retrieval_candidates`,
 `retrieval_fallback_reason`, `retrieval_freshness`, `retrieval_skip_reason`.
 Candidate paths remain only in the existing `retrieval_candidates` key for
-responses; skipped/failed turns add no candidates. The full outcome-joined data
-contract remains `SCOPE-008`.
+responses; skipped/failed turns add no candidates.
+
+The outcome-joined data contract (`SCOPE-008`) adds provider/version/map-schema
+provenance (`retrieval_provider_version`, `retrieval_map_schema_version`,
+`retrieval_max_confidence`, `retrieval_plan_signal_count`) plus a downstream
+task-outcome join (`task_id`, `task_stage`, `task_verification_status`,
+`task_review_status`, `task_reopened`) to the same `turn` record and emits a
+`record_type = "task"` snapshot on task-state transitions. Labels and ids only;
+no prompt, objective, notes, code, or candidate paths. The local surface is
+`opencode-modded-rust debug perf` (including the per-task `tasks` summary),
+governed export (`debug perf-export`, minimized allowlist with sensitivity and
+retention manifest per `wiki/decision-log-egress.md`), and deletion
+(`debug perf-prune`, atomic rewrite plus a text-free tombstone).
 
 Tracked by `SCOPE-008` and `SCOPE-023`.
 

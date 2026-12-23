@@ -19,6 +19,21 @@ impl Default for TaskStage {
     }
 }
 
+impl TaskStage {
+    /// Stable wire/telemetry label.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Selected => "selected",
+            Self::ContextPrepared => "context_prepared",
+            Self::Implementing => "implementing",
+            Self::Verifying => "verifying",
+            Self::Reviewing => "reviewing",
+            Self::Repairing => "repairing",
+            Self::Completed => "completed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskVerificationStatus {
@@ -34,6 +49,18 @@ impl Default for TaskVerificationStatus {
     }
 }
 
+impl TaskVerificationStatus {
+    /// Stable wire/telemetry label.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::NotRun => "not_run",
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Incomplete => "incomplete",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskReviewStatus {
@@ -45,6 +72,17 @@ pub enum TaskReviewStatus {
 impl Default for TaskReviewStatus {
     fn default() -> Self {
         Self::NotReviewed
+    }
+}
+
+impl TaskReviewStatus {
+    /// Stable wire/telemetry label.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::NotReviewed => "not_reviewed",
+            Self::Approved => "approved",
+            Self::ChangesRequested => "changes_requested",
+        }
     }
 }
 
