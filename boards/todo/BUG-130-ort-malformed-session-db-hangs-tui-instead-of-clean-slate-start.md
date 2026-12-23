@@ -145,8 +145,12 @@ _Open — unverdicted._
 - Locked into conventions as a required step: `invariants/centralized-session-archive.md`
   ("Post-sync whole-file store reset"), `session-archive/docs/session-archive.md`,
   and `opencode/skills/oizg-session-archive-sync/SKILL.md` step 6.
-- OIZG local reset is pending: the store is currently the recovered copy with
-  only `ses_d64f15a3c81f4f58ba9a910d2d3c7f63` to keep; the two live ORT
-  `serve` processes (ports 3187/3188) must close before `reset` can run.
+- OIZG ORT local reset completed 2026-12-23 (with live ORT TUIs closed): all
+  **194** ORT sessions verified synced in both `~/watchdog-archive` and CaveHouse
+  (`verify_parity.py` ok=true, missing 0, stale 0); `reset --keep-session
+  ses_d64f15a3c81f4f58ba9a910d2d3c7f63` removed 193, kept 1, shrank the store
+  from 130,035,712 to 1,761,280 bytes, `integrity: ok`; `serve` started and
+  answered `/health` on the fresh DB. Leftover temp-sidecar cleanup after swap
+  fixed in `reset.py` + test.
 - ORT product work still required: fail fast with the server's real error and
   clean-slate startup on missing/malformed local stores.
