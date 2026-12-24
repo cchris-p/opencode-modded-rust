@@ -22,3 +22,6 @@ dirs = { workspace = true }
 chrono = { workspace = true }
 glob = { workspace = true }
 regex = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

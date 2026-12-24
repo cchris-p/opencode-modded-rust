@@ -146,10 +146,10 @@ Options:
 - `--path <FILE>` selects the JSONL file; otherwise the env/default local path is used.
 - `--record-type <turn|tui|runtime|task>` defaults to `turn`; `task` records are the
   `SCOPE-008` downstream task-outcome snapshots emitted when task state changes.
-- `--session <ID>`, `--task-id <ID>`, `--provider <scopemux|generic|none>`,
-  `--activated <true|false>`, `--fallback-reason <LABEL>`, `--skip-reason <LABEL>`,
-  `--freshness <LABEL>`, `--profile <NAME>`, and `--representation <LABEL>` filter
-  matching samples.
+- `--session <ID>`, `--hostname <HOSTNAME>`, `--task-id <ID>`,
+  `--provider <scopemux|generic|none>`, `--activated <true|false>`,
+  `--fallback-reason <LABEL>`, `--skip-reason <LABEL>`, `--freshness <LABEL>`,
+  `--profile <NAME>`, and `--representation <LABEL>` filter matching samples.
 - `--since <RFC3339|UNIX_SECONDS>` keeps samples with `created_at` at or after the value.
 - `--format <summary|json|jsonl>` defaults to a compact human summary; `json` emits the
   stable summary object (`sample_count`, `parse_error_count`, `by_*` count maps,
@@ -157,6 +157,17 @@ Options:
   `by_task_reopened`, a `tasks` map joining retrieval usage to the latest recorded task
   outcome, `retrieval_latency_ms`/`turn_latency_ms` nearest-rank p50/p95/max, candidate
   and token stats), and `jsonl` prints matching parsed samples one per line.
+- When matched samples include `record_type = "runtime"` records (for example
+  `--record-type runtime`), the summary also carries `runtime_sample_count`,
+  `cap_breach_count`, and `by_hostname`: per-host runtime/memory rollups
+  (`server_rss_mb`, `plugin_child_rss_mb`, and `total_rss_mb` p50/p95/max;
+  `server_peak_rss_mb_max`; `server_swap_mb_max`; `active_session_count` stats;
+  `loaded_session_count_max`; `loaded_history_bytes_max`; observed
+  `session_memory_max_mb_max`; and `by_active_session_count` concurrency buckets with
+  the same RSS stats). The compact summary prints one `host <hostname>:` line and one
+  `host <hostname> active=<n>:` line per concurrency bucket. This is the evidence
+  surface for per-host max active ORT session limits
+  (`docs/per-host-session-limits.md`).
 
 A missing file yields a zero-sample summary with exit 0; malformed/truncated/blank lines
 are skipped and counted in `parse_error_count`; unreadable/non-file paths exit non-zero.
@@ -183,7 +194,7 @@ line keeps only the allowlisted text-free fields and drops host-identifying path
 (`directory`, `hostname`, `target_endpoint_host`). Export files are created with
 owner-only permissions.
 
-Options: the same `--path`/filter flags as `debug perf` plus
+Options: the same `--path`/filter flags as `debug perf` (including `--hostname`) plus
 - `--out <FILE>` (required), `--sensitivity <public|internal|sensitive>` (default
   `internal`), `--training` (marks a fine-tune export), and `--local-only`.
 - Policy enforcement: `secret` is never exported; `sensitive` is excluded from
