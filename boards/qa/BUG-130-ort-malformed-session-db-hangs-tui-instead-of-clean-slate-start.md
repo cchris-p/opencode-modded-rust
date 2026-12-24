@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "docs/opencode-storage.md"
-status: "todo"
+status: "qa"
 created: "2026-12-22"
-updated: "2026-12-22"
+updated: "2026-12-23"
 ---
 
 # BUG-130 — ORT hangs on a malformed local session DB instead of clean-slate start
@@ -154,3 +154,36 @@ _Open — unverdicted._
   fixed in `reset.py` + test.
 - ORT product work still required: fail fast with the server's real error and
   clean-slate startup on missing/malformed local stores.
+
+## Dev Notes (2026-12-23)
+
+- Implementation branch: `bug/BUG-130-malformed-store-fail-fast`.
+- `opencode-storage` (`crates/opencode-storage/src/database.rs`): `Database::open`
+  now treats a corrupt/unusable local store (SQLite corruption/not-a-database
+  errors) as a clean-slate start. The bad `opencode.db` plus any `-wal`/`-shm`
+  sidecars are quarantined aside to a timestamped
+  `opencode.db.corrupt-<UTC-timestamp>` (never silently deleted), one clear
+  stderr line names the original and quarantined paths, and a fresh migrated DB
+  is created at the original path. Transient lock/busy and permission errors are
+  not treated as corruption. Absent and cleared stores already start fresh.
+- `opencode-cli` (`crates/opencode-cli/src/main.rs`): `wait_for_server_ready`
+  now monitors the spawned detached `serve` child (`try_wait`) alongside the
+  90 s `/health` poll. When the child exits, startup fails fast in ~100-200 ms
+  with the exit status and the tail of `server.log` (the real SQLite/startup
+  error) instead of the generic 90 s timeout.
+- Tests added: malformed DB is quarantined and starts fresh; absent/cleared store
+  starts fresh and reopens cleanly; TUI start with an immediately-exiting server
+  child fails fast with the child status and server log tail.
+- Verification: `cargo test -p opencode-storage` (16 passed),
+  `cargo test -p opencode-cli wait_for_server_ready_fails_fast_when_child_exits`
+  (passed; full `opencode-cli` suite 58 passed / 1 pre-existing parallel
+  `find_available_port_returns_base_when_free` port race), `cargo fmt --check`.
+  Smoke test on the freshly built binary: `serve` with a random-bytes
+  `opencode.db` logged the quarantine line, created
+  `opencode.db.corrupt-20261224T015909Z`, and answered `/health` on the fresh DB.
+- CI note: `cargo clippy ... -D warnings` is currently blocked by pre-existing
+  `derivable_impls` lints in `opencode-types/src/task.rs` under the local clippy
+  1.98 toolchain, unrelated to this change.
+- Standards-side `standards-session-archive reset` post-sync whole-file reset and
+  the OIZG ORT local reset already landed per Implementation notes above.
+- Awaiting QA on merged `development`.

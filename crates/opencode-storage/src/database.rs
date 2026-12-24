@@ -55,6 +55,57 @@ pub struct Database {
 
 pub type SqliteTransaction<'a> = Transaction<'a, Sqlite>;
 
+/// True when a SQLite failure means the on-disk store is unusable rather than
+/// transient contention or a permission problem. Matches the SQLite result
+/// codes for corruption (`11`), not-a-database (`26`), and encrypted files.
+fn is_corrupt_database_error(err: &DatabaseError) -> bool {
+    let message = err.to_string().to_ascii_lowercase();
+    message.contains("malformed")
+        || message.contains("not a database")
+        || message.contains("file is encrypted")
+        || message.contains("(code: 11)")
+        || message.contains("(code: 26)")
+}
+
+/// Move a malformed database and its WAL/SHM sidecars aside so a fresh store
+/// can be created in place. The original bytes are preserved under a
+/// timestamped `.corrupt-*` name for later recovery or migration.
+fn quarantine_database_files(db_path: &Path) -> Result<PathBuf, DatabaseError> {
+    let timestamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let mut destination_os = db_path.as_os_str().to_os_string();
+    destination_os.push(format!(".corrupt-{}", timestamp));
+    let mut destination = PathBuf::from(destination_os);
+    let mut counter = 1u32;
+    while destination.exists() {
+        let mut candidate_os = db_path.as_os_str().to_os_string();
+        candidate_os.push(format!(".corrupt-{}-{}", timestamp, counter));
+        destination = PathBuf::from(candidate_os);
+        counter += 1;
+    }
+
+    std::fs::rename(db_path, &destination).map_err(|e| {
+        DatabaseError::ConnectionError(format!(
+            "failed to quarantine malformed database {}: {}",
+            db_path.display(),
+            e
+        ))
+    })?;
+
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar_os = db_path.as_os_str().to_os_string();
+        sidecar_os.push(suffix);
+        let sidecar = PathBuf::from(sidecar_os);
+        if !sidecar.exists() {
+            continue;
+        }
+        let mut moved_os = destination.as_os_str().to_os_string();
+        moved_os.push(suffix);
+        let _ = std::fs::rename(&sidecar, PathBuf::from(moved_os));
+    }
+
+    Ok(destination)
+}
+
 impl Database {
     pub async fn new() -> Result<Self, DatabaseError> {
         let db_path = Self::get_database_path()?;
@@ -66,6 +117,12 @@ impl Database {
     ///
     /// Shared by [`Database::new`] and tests that need to exercise multiple
     /// connections against the same file.
+    ///
+    /// BUG-130: a malformed or unreadable local store must never brick the
+    /// product. The bad file (and any `-wal`/`-shm` sidecars) is quarantined
+    /// aside under a timestamped `.corrupt-*` name and a fresh empty store is
+    /// created in its place. The quarantined file is preserved for off-product
+    /// recovery/migration instead of being silently dropped.
     pub async fn open(db_path: impl Into<PathBuf>) -> Result<Self, DatabaseError> {
         let db_path = db_path.into();
 
@@ -76,9 +133,26 @@ impl Database {
 
         info!("Connecting to database at {}", db_path.display());
 
+        match Self::connect_and_migrate(&db_path).await {
+            Ok(db) => Ok(db),
+            Err(err) if is_corrupt_database_error(&err) && db_path.exists() => {
+                let quarantined = quarantine_database_files(&db_path)?;
+                eprintln!(
+                    "Local database {} was unusable ({}); moved it to {} and starting with a fresh database",
+                    db_path.display(),
+                    err,
+                    quarantined.display()
+                );
+                Self::connect_and_migrate(&db_path).await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn connect_and_migrate(db_path: &Path) -> Result<Self, DatabaseError> {
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
-            .connect_with(Self::connect_options(&db_path))
+            .connect_with(Self::connect_options(db_path))
             .await
             .map_err(|e| DatabaseError::ConnectionError(e.to_string()))?;
 
@@ -328,6 +402,78 @@ mod tests {
 
         drop(db_a);
         drop(db_b);
+        remove_db_files(&path);
+    }
+
+    #[tokio::test]
+    async fn malformed_database_is_quarantined_and_starts_fresh() {
+        let path = temp_db_path("malformed");
+        let garbage = b"this is not a sqlite database, just garbage bytes".repeat(64);
+        std::fs::write(&path, &garbage).expect("write malformed database");
+
+        let db = Database::open(&path)
+            .await
+            .expect("malformed database should start fresh");
+
+        let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+            .fetch_one(db.pool())
+            .await
+            .expect("fresh store has migrated sessions table");
+        assert_eq!(count, 0);
+
+        let mut quarantined = None;
+        let prefix = format!("{}.", path.file_name().unwrap().to_string_lossy());
+        for entry in std::fs::read_dir(path.parent().unwrap()).expect("read temp dir") {
+            let entry = entry.expect("dir entry");
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(&prefix) && name.contains(".corrupt-") {
+                quarantined = Some(entry.path());
+                break;
+            }
+        }
+        let quarantined = quarantined.expect("malformed database is preserved aside");
+        assert_eq!(
+            std::fs::read(&quarantined).expect("read quarantined database"),
+            garbage
+        );
+        assert!(
+            path.exists(),
+            "fresh database replaces the quarantined path"
+        );
+
+        drop(db);
+        let _ = std::fs::remove_file(quarantined);
+        remove_db_files(&path);
+    }
+
+    #[tokio::test]
+    async fn absent_and_cleared_store_starts_fresh_and_reopens_cleanly() {
+        let path = temp_db_path("cleared");
+        assert!(!path.exists());
+
+        let db = Database::open(&path)
+            .await
+            .expect("absent store starts fresh");
+        let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+            .fetch_one(db.pool())
+            .await
+            .expect("migrated store");
+        assert_eq!(count, 0);
+        drop(db);
+
+        // Simulate the whole-file archive-reset swap: remove the store and its
+        // sidecars, then open again as a clean slate.
+        remove_db_files(&path);
+        let db = Database::open(&path)
+            .await
+            .expect("cleared store reopens cleanly");
+        let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+            .fetch_one(db.pool())
+            .await
+            .expect("cleared store migrated");
+        assert_eq!(count, 0);
+
+        drop(db);
         remove_db_files(&path);
     }
 }
