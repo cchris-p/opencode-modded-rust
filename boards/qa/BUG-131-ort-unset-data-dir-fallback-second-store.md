@@ -1,16 +1,16 @@
 ---
 id: "BUG-131"
-title: "ORT's unset-OPENCODE_DATA_DIR fallback writes a second ORT session DB at data_local_dir()/opencode instead of the canonical opencode-ort path"
+title: "ORT session DB must be one hardcoded canonical opencode-ort path per platform with no env override and fail-loud on missing store"
 priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "docs/opencode-storage.md"
-status: "todo"
+status: "qa"
 created: "2026-12-23"
 updated: "2026-12-23"
 ---
 
-# BUG-131 — Align ORT's default session-DB path with canonical `opencode-ort`
+# BUG-131 — One hardcoded canonical ORT session-DB path per platform (no override, fail loud if missing)
 
 ## Intake
 
@@ -84,34 +84,40 @@ is `opencode-ort`.
   a direct run writes `auth.json` there instead of the canonical
   `opencode-ort/auth.json` (docs/provider-setup.md).
 
-## Desired fix
+## Desired fix (owner direction 2026-12-23, supersedes override option)
 
-- Change the unset/blank `OPENCODE_DATA_DIR` fallback to the canonical isolated
-  default: `dirs::data_local_dir()/opencode-ort/opencode.db` (macOS
-  `~/Library/Application Support/opencode-ort/opencode.db`, Linux
-  `$XDG_DATA_HOME/opencode-ort/opencode.db`). Keep `OPENCODE_DATA_DIR` as the
-  override used by the launcher and scratch runs.
-- Keep one canonical resolution expression with no separate macOS/Linux
-  fallback branches: `OPENCODE_DATA_DIR` override, else
-  `dirs::data_local_dir()/opencode-ort/opencode.db`. A direct ORT run must never
-  resolve or write the session DB inside vanilla's `opencode/` directory.
-- Update `tests/database_path.rs` and `docs/opencode-storage.md`, and ensure the
-  `opencode-ort` directory is created as needed.
-- No write should ever target `data_local_dir()/opencode/opencode.db` again;
-  `data_local_dir()/opencode/{traces,perf}` remain for traces/perf only.
-- Coordinate with standards conventions: `invariants/centralized-session-archive.md`
-  and `session-archive/docs/session-archive.md` now name exactly these two
-  canonical stores and point here for the fallback mismatch.
+- Hardcode exactly one canonical ORT data directory per platform from the home
+  directory: macOS `~/Library/Application Support/opencode-ort/opencode.db`,
+  Linux `~/.local/share/opencode-ort/opencode.db`.
+- Remove the `OPENCODE_DATA_DIR` override entirely (and any `XDG_DATA_HOME`
+  override). Direct ORT runs and launcher runs must use the same canonical path;
+  no env var may redirect the session store.
+- If the canonical database file does not exist, fail loud. `Database::open`
+  must refuse to start with an error naming the canonical path and must not
+  create a store or fall back to another path. (Existing malformed stores keep
+  the BUG-130 quarantine-aside + fresh-store behavior.)
+- Align the sibling ORT data-dir resolver (`auth_data_dir()` in
+  `crates/opencode-server/src/server.rs`) to the same canonical `opencode-ort`
+  directory so `auth.json` is also one canonical location.
+- Align CLI helpers (`local_database_path`, `db` shell, uninstall data target)
+  with the canonical helper; no code/doc may target
+  `data_local_dir()/opencode/opencode.db`.
+- Update `tests/database_path.rs`, storage tests (`missing_database_fails_loud`),
+  `AGENTS.md`, `docs/opencode-storage.md`, `docs/provider-setup.md`, and
+  `wiki/headless-usage.md`.
 
 ## Acceptance
 
-- Unset/blank `OPENCODE_DATA_DIR` resolves to
-  `dirs::data_local_dir()/opencode-ort/opencode.db` on macOS and Linux (unit
-  test); explicit `OPENCODE_DATA_DIR` override still wins.
+- `Database::get_database_path()` returns the hardcoded canonical path on macOS
+  and Linux; setting/blanking `OPENCODE_DATA_DIR` does not change it (unit test).
+- `Database::open` on a missing canonical file returns a clear error naming the
+  path and does not create the file (unit test).
+- A provisioned empty/cleared canonical store opens cleanly; malformed existing
+  store still quarantines and starts fresh.
 - Direct `opencode-modded-rust` launch and `ort` launcher use the same canonical
-  ORT DB path on a host.
-- Docs/tests updated; no remaining code/doc claim that the unset-env fallback
-  is `data_local_dir()/opencode/opencode.db`.
+  ORT DB path on a host; auth data dir matches it.
+- Docs/tests updated; no remaining code/doc claim that ORT uses
+  `data_local_dir()/opencode/opencode.db` or honors `OPENCODE_DATA_DIR`.
 
 ## Related
 
@@ -123,3 +129,33 @@ is `opencode-ort`.
 ## Disposition
 
 _Open — unverdicted._
+
+
+## Dev Notes (2026-12-23)
+
+- Implementation branch: `bug/BUG-131-canonical-ort-db-path`.
+- Canonical ORT path is now hardcoded per platform in
+  `opencode_storage::canonical_ort_data_dir()` /
+  `Database::get_database_path()`:
+  - macOS: `~/Library/Application Support/opencode-ort/opencode.db`
+  - Linux: `~/.local/share/opencode-ort/opencode.db`
+- `OPENCODE_DATA_DIR` override removed/ignored; no `XDG_DATA_HOME` override;
+  no `data_local_dir()/opencode/opencode.db` fallback. A direct ORT run and the
+  launcher resolve the same store.
+- `Database::open` now fails loud when the canonical DB file is missing/not a
+  file (error names the canonical path, nothing is created). Existing corrupt
+  stores keep BUG-130 quarantine-aside + fresh-store behavior.
+- `auth_data_dir()` in `opencode-server` and CLI `db path` / sqlite / uninstall
+  data target now use the same canonical `opencode-ort` directory.
+- Tests: `opencode-storage` 15 unit + 2 path tests (canonical path hardcoded,
+  override ignored, missing DB fails loud without creation, cleared store
+  reopens, malformed quarantines); `opencode-cli` 59 passed; `cargo check`
+  storage/server/cli; `cargo fmt --check`.
+- Smoke on built binary with `HOME=<temp>`: `db path` printed
+  `<home>/Library/Application Support/opencode-ort/opencode.db` with
+  `OPENCODE_DATA_DIR=/tmp/should-not-win`; `serve` with missing DB exited 1
+  naming the canonical path and created nothing; `serve` with garbage DB
+  quarantined to `.corrupt-*` and answered `/health`.
+- Docs updated: `AGENTS.md`, `docs/opencode-storage.md`,
+  `docs/provider-setup.md`, `wiki/headless-usage.md`.
+- Awaiting QA on merged `development`.

@@ -133,8 +133,8 @@ Verify auth state with `GET /auth/openai`: an OAuth login reports `auth_type: "o
 
 The canonical OpenAI auth for the Rust product is the per-machine OAuth
 credential written by `openai-login` and inspected with `openai-auth-status`
-(`~/Library/Application Support/opencode-ort/auth.json` on macOS, else
-`${XDG_DATA_HOME:-~/.local/share}/opencode-ort/auth.json`). This credential is
+(`~/Library/Application Support/opencode-ort/auth.json` on macOS,
+`~/.local/share/opencode-ort/auth.json` on Linux). This credential is
 the single source of truth for ORT's OpenAI calls; `OPENAI_API_KEY` is for other
 consumers and is not what drives ORT. Treat in-app API-key entry as a secondary
 option. Use `openai-logout` only to deliberately de-authenticate ORT, not to

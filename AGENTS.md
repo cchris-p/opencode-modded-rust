@@ -71,9 +71,11 @@
 
 ## Storage Paths
 
-- The Rust product resolves its SQLite database as `dirs::data_local_dir()/opencode/opencode.db` (`crates/opencode-storage/src/database.rs:138`).
-- macOS: `~/Library/Application Support/opencode/opencode.db`.
-- Linux: `~/.local/share/opencode/opencode.db` (or `$XDG_DATA_HOME/opencode/opencode.db`).
+- The Rust product resolves its canonical SQLite database with hardcoded per-platform paths and **no environment override** (`crates/opencode-storage/src/database.rs`):
+  - macOS: `~/Library/Application Support/opencode-ort/opencode.db`.
+  - Linux: `~/.local/share/opencode-ort/opencode.db`.
+- `OPENCODE_DATA_DIR` is ignored. A direct `opencode-modded-rust` run and `ort` use this same canonical ORT store; the historical `data_local_dir()/opencode/opencode.db` fallback is gone.
+- If the canonical ORT database file does not exist, startup fails loudly (`Database::open`) instead of creating a store or falling back to another path. An existing but malformed store is quarantined aside and replaced with a fresh store (`BUG-130`).
 - This is the Rust product's database only. Do not confuse it with vanilla OpenCode, whose `xdg-basedir` storage resolves to `~/.local/share/opencode/opencode.db` even on macOS.
 - The TUI-spawned local server writes stdout/stderr (including panic message, location, and backtrace) to `dirs::data_local_dir()/opencode/traces/server.log`; locate it with `opencode-modded-rust debug paths` (`server-log`) or `opencode-modded-rust session inspect <id>` (`Server log:`). Set `OPENCODE_SERVER_LOG` to override the path or to `0`/`false`/`off` to disable it.
 - Runtime bounds: `OPENCODE_RUN_TIMEOUT_MS` and `OPENCODE_STREAM_BUDGET_MS` are **disabled by default** (vanilla parity; `0` disables), and `OPENCODE_STREAM_IDLE_TIMEOUT_MS` defaults to 5 minutes to match vanilla's provider chunk timeout. All three are documented under "Runtime bounds and server logs" in `README.md`. Intentional parity deviation (BUG-096): the `build` agent's `max_steps` is **200** as a pathological ceiling; the live repetition guard ends a turn at three identical `(tool, input)` calls and is the primary protection.

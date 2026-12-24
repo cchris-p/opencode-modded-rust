@@ -1845,6 +1845,7 @@ mod tests {
             std::thread::current().id()
         ));
         remove_db_files(&path);
+        std::fs::File::create(&path).expect("create empty db file");
         path
     }
 
