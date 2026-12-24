@@ -574,6 +574,7 @@ pub fn parse_since_ms(raw: &str) -> anyhow::Result<i64> {
 pub struct PerfQuery {
     pub record_type: String,
     pub session_id: Option<String>,
+    pub hostname: Option<String>,
     pub task_id: Option<String>,
     pub provider: Option<String>,
     pub activated: Option<bool>,
@@ -603,6 +604,35 @@ pub struct IntStats {
     pub max: Option<u64>,
 }
 
+/// Runtime memory distribution for one `active_session_count` bucket.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct RuntimeConcurrencySummary {
+    pub sample_count: u64,
+    pub server_rss_mb: PercentileStats,
+    pub plugin_child_rss_mb: PercentileStats,
+    pub total_rss_mb: PercentileStats,
+}
+
+/// Per-host rollup of `record_type = "runtime"` samples (`FEAT-106`).
+///
+/// Exposes process memory as a function of concurrent active sessions so a
+/// host's max active ORT session limit can be sized from telemetry.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct RuntimeHostSummary {
+    pub sample_count: u64,
+    pub cap_breach_count: u64,
+    pub server_rss_mb: PercentileStats,
+    pub server_peak_rss_mb_max: Option<u64>,
+    pub server_swap_mb_max: Option<u64>,
+    pub plugin_child_rss_mb: PercentileStats,
+    pub total_rss_mb: PercentileStats,
+    pub active_session_count: IntStats,
+    pub loaded_session_count_max: Option<u64>,
+    pub loaded_history_bytes_max: Option<u64>,
+    pub session_memory_max_mb_max: Option<u64>,
+    pub by_active_session_count: std::collections::BTreeMap<String, RuntimeConcurrencySummary>,
+}
+
 /// Per-task aggregate joining retrieval usage with the latest recorded outcome
 /// (`SCOPE-008`). It answers "did the map run for this task, and what happened?"
 /// without raw prompt, code, or file content.
@@ -628,6 +658,9 @@ pub struct PerfSummary {
     pub record_type: String,
     pub sample_count: u64,
     pub parse_error_count: u64,
+    pub runtime_sample_count: u64,
+    pub cap_breach_count: u64,
+    pub by_hostname: std::collections::BTreeMap<String, RuntimeHostSummary>,
     pub retrieval_sample_count: u64,
     pub by_provider: std::collections::BTreeMap<String, u64>,
     pub by_profile: std::collections::BTreeMap<String, u64>,
@@ -725,6 +758,11 @@ fn sample_matches_query(sample: &PerfSample, query: &PerfQuery) -> bool {
             return false;
         }
     }
+    if let Some(hostname) = &query.hostname {
+        if sample.hostname.as_deref() != Some(hostname.as_str()) {
+            return false;
+        }
+    }
     if let Some(task_id) = &query.task_id {
         if sample.task_id.as_deref() != Some(task_id.as_str()) {
             return false;
@@ -771,6 +809,151 @@ fn sample_matches_query(sample: &PerfSample, query: &PerfQuery) -> bool {
         }
     }
     true
+}
+
+#[derive(Default)]
+struct RuntimeConcurrencyAccumulator {
+    sample_count: u64,
+    server_rss_mb: Vec<u64>,
+    plugin_child_rss_mb: Vec<u64>,
+    total_rss_mb: Vec<u64>,
+}
+
+#[derive(Default)]
+struct RuntimeHostAccumulator {
+    sample_count: u64,
+    cap_breach_count: u64,
+    server_rss_mb: Vec<u64>,
+    server_peak_rss_mb_max: Option<u64>,
+    server_swap_mb_max: Option<u64>,
+    plugin_child_rss_mb: Vec<u64>,
+    total_rss_mb: Vec<u64>,
+    active_session_count: Vec<u64>,
+    loaded_session_count_max: Option<u64>,
+    loaded_history_bytes_max: Option<u64>,
+    session_memory_max_mb_max: Option<u64>,
+    by_active_session_count: std::collections::BTreeMap<String, RuntimeConcurrencyAccumulator>,
+}
+
+fn max_opt(slot: &mut Option<u64>, value: Option<u64>) {
+    if let Some(value) = value {
+        let current = *slot;
+        *slot = Some(current.map_or(value, |current| current.max(value)));
+    }
+}
+
+fn percentile_stats_from_u64(values: Vec<u64>) -> PercentileStats {
+    percentile_stats(values.into_iter().map(|value| value as f64).collect())
+}
+
+fn accumulate_runtime_sample(
+    sample: &PerfSample,
+    runtime_sample_count: &mut u64,
+    cap_breach_count: &mut u64,
+    runtime_hosts: &mut std::collections::BTreeMap<String, RuntimeHostAccumulator>,
+) {
+    if sample.record_type != "runtime" {
+        return;
+    }
+    *runtime_sample_count = runtime_sample_count.saturating_add(1);
+    let cap_breach = sample.runtime_event.as_deref() == Some("cap_breach");
+    if cap_breach {
+        *cap_breach_count = cap_breach_count.saturating_add(1);
+    }
+    let host = sample
+        .hostname
+        .clone()
+        .unwrap_or_else(|| "unknown".to_string());
+    let entry = runtime_hosts.entry(host).or_default();
+    entry.sample_count = entry.sample_count.saturating_add(1);
+    if cap_breach {
+        entry.cap_breach_count = entry.cap_breach_count.saturating_add(1);
+    }
+    if let Some(server_rss) = sample.server_rss_mb {
+        entry.server_rss_mb.push(server_rss);
+        entry
+            .total_rss_mb
+            .push(server_rss.saturating_add(sample.plugin_child_rss_mb.unwrap_or(0)));
+    }
+    if let Some(value) = sample.plugin_child_rss_mb {
+        entry.plugin_child_rss_mb.push(value);
+    }
+    max_opt(&mut entry.server_peak_rss_mb_max, sample.server_peak_rss_mb);
+    max_opt(&mut entry.server_swap_mb_max, sample.server_swap_mb);
+    max_opt(
+        &mut entry.loaded_session_count_max,
+        sample.loaded_session_count,
+    );
+    max_opt(
+        &mut entry.loaded_history_bytes_max,
+        sample.loaded_history_bytes,
+    );
+    max_opt(
+        &mut entry.session_memory_max_mb_max,
+        sample.session_memory_max_mb,
+    );
+    let active_key = sample
+        .active_session_count
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    if let Some(value) = sample.active_session_count {
+        entry.active_session_count.push(value);
+    }
+    let bucket = entry.by_active_session_count.entry(active_key).or_default();
+    bucket.sample_count = bucket.sample_count.saturating_add(1);
+    if let Some(server_rss) = sample.server_rss_mb {
+        bucket.server_rss_mb.push(server_rss);
+        bucket
+            .total_rss_mb
+            .push(server_rss.saturating_add(sample.plugin_child_rss_mb.unwrap_or(0)));
+    }
+    if let Some(value) = sample.plugin_child_rss_mb {
+        bucket.plugin_child_rss_mb.push(value);
+    }
+}
+
+fn finalize_runtime_hosts(
+    runtime_hosts: std::collections::BTreeMap<String, RuntimeHostAccumulator>,
+) -> std::collections::BTreeMap<String, RuntimeHostSummary> {
+    runtime_hosts
+        .into_iter()
+        .map(|(host, acc)| {
+            let by_active_session_count = acc
+                .by_active_session_count
+                .into_iter()
+                .map(|(key, bucket)| {
+                    (
+                        key,
+                        RuntimeConcurrencySummary {
+                            sample_count: bucket.sample_count,
+                            server_rss_mb: percentile_stats_from_u64(bucket.server_rss_mb),
+                            plugin_child_rss_mb: percentile_stats_from_u64(
+                                bucket.plugin_child_rss_mb,
+                            ),
+                            total_rss_mb: percentile_stats_from_u64(bucket.total_rss_mb),
+                        },
+                    )
+                })
+                .collect();
+            (
+                host,
+                RuntimeHostSummary {
+                    sample_count: acc.sample_count,
+                    cap_breach_count: acc.cap_breach_count,
+                    server_rss_mb: percentile_stats_from_u64(acc.server_rss_mb),
+                    server_peak_rss_mb_max: acc.server_peak_rss_mb_max,
+                    server_swap_mb_max: acc.server_swap_mb_max,
+                    plugin_child_rss_mb: percentile_stats_from_u64(acc.plugin_child_rss_mb),
+                    total_rss_mb: percentile_stats_from_u64(acc.total_rss_mb),
+                    active_session_count: int_stats(acc.active_session_count),
+                    loaded_session_count_max: acc.loaded_session_count_max,
+                    loaded_history_bytes_max: acc.loaded_history_bytes_max,
+                    session_memory_max_mb_max: acc.session_memory_max_mb_max,
+                    by_active_session_count,
+                },
+            )
+        })
+        .collect()
 }
 
 /// Read the local perf JSONL store in read-only mode, filter it, and compute a
@@ -851,11 +1034,21 @@ pub fn query_perf_samples(
     let mut tokens_output_sum = 0u64;
     let mut cost_sum = 0.0f64;
     let mut retrieval_sample_count = 0u64;
+    let mut runtime_sample_count = 0u64;
+    let mut cap_breach_count = 0u64;
+    let mut runtime_hosts: std::collections::BTreeMap<String, RuntimeHostAccumulator> =
+        std::collections::BTreeMap::new();
 
     for sample in &matched_samples {
         if sample_has_retrieval(sample) {
             retrieval_sample_count += 1;
         }
+        accumulate_runtime_sample(
+            sample,
+            &mut runtime_sample_count,
+            &mut cap_breach_count,
+            &mut runtime_hosts,
+        );
         bump_opt(&mut by_provider, sample.retrieval_provider.as_deref());
         bump_opt(&mut by_profile, sample.retrieval_profile.as_deref());
         bump_opt(
@@ -952,6 +1145,9 @@ pub fn query_perf_samples(
         record_type: query.record_type.clone(),
         sample_count: matched_samples.len() as u64,
         parse_error_count,
+        runtime_sample_count,
+        cap_breach_count,
+        by_hostname: finalize_runtime_hosts(runtime_hosts),
         retrieval_sample_count,
         by_provider,
         by_profile,
@@ -1428,11 +1624,12 @@ pub fn append(sample: &PerfSample) {
     let _ = tx.try_send(line);
 }
 
-/// Return the current hostname (best effort, no extra dependency).
+/// Return the current hostname (best effort).
 pub fn hostname() -> String {
     if let Ok(value) = std::env::var("HOSTNAME") {
-        if !value.trim().is_empty() {
-            return value;
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
         }
     }
     if let Ok(value) = std::fs::read_to_string("/etc/hostname") {
@@ -1441,7 +1638,43 @@ pub fn hostname() -> String {
             return trimmed.to_string();
         }
     }
+    if let Some(value) = system_hostname() {
+        return value;
+    }
     "unknown".to_string()
+}
+
+fn hostname_from_buf(buf: &[u8]) -> Option<String> {
+    let end = buf.iter().position(|byte| *byte == 0).unwrap_or(buf.len());
+    if end == 0 {
+        return None;
+    }
+    let value = std::str::from_utf8(&buf[..end]).ok()?.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+#[cfg(unix)]
+fn system_hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    let result = unsafe {
+        libc::gethostname(
+            buf.as_mut_ptr() as *mut libc::c_char,
+            buf.len() as libc::size_t,
+        )
+    };
+    if result != 0 {
+        return None;
+    }
+    hostname_from_buf(&buf)
+}
+
+#[cfg(not(unix))]
+fn system_hostname() -> Option<String> {
+    None
 }
 
 /// Return the compiled-in build version.
@@ -1671,6 +1904,215 @@ mod tests {
             ..Default::default()
         })
         .unwrap()
+    }
+
+    fn runtime_sample(
+        created_at: i64,
+        hostname: Option<&str>,
+        active_session_count: Option<u64>,
+        server_rss_mb: Option<u64>,
+        plugin_child_rss_mb: Option<u64>,
+        runtime_event: Option<&str>,
+    ) -> PerfSample {
+        PerfSample {
+            schema_version: PERF_SCHEMA_VERSION,
+            record_type: "runtime".to_string(),
+            created_at,
+            hostname: hostname.map(str::to_string),
+            active_session_count,
+            server_rss_mb,
+            plugin_child_rss_mb,
+            runtime_event: runtime_event.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn runtime_rollups_group_by_host_and_active_session_count() {
+        let path = temp_perf_path("runtime-rollup");
+        let records = [
+            PerfSample {
+                server_peak_rss_mb: Some(400),
+                server_swap_mb: Some(8),
+                loaded_session_count: Some(12),
+                loaded_history_bytes: Some(4096),
+                session_memory_max_mb: Some(8192),
+                ..runtime_sample(
+                    1000,
+                    Some("host-a"),
+                    Some(1),
+                    Some(100),
+                    Some(50),
+                    Some("sample"),
+                )
+            },
+            PerfSample {
+                session_memory_max_mb: Some(8192),
+                ..runtime_sample(
+                    2000,
+                    Some("host-a"),
+                    Some(1),
+                    Some(200),
+                    Some(60),
+                    Some("sample"),
+                )
+            },
+            PerfSample {
+                session_memory_max_mb: Some(8192),
+                ..runtime_sample(
+                    3000,
+                    Some("host-a"),
+                    Some(2),
+                    Some(300),
+                    Some(70),
+                    Some("cap_breach"),
+                )
+            },
+            runtime_sample(
+                4000,
+                Some("host-b"),
+                Some(0),
+                Some(80),
+                None,
+                Some("sample"),
+            ),
+            runtime_sample(5000, None, None, None, None, Some("sample")),
+            PerfSample {
+                schema_version: PERF_SCHEMA_VERSION,
+                record_type: "turn".to_string(),
+                created_at: 6000,
+                hostname: Some("host-a".to_string()),
+                ..Default::default()
+            },
+        ];
+        let content = records
+            .iter()
+            .map(|record| serde_json::to_string(record).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, format!("{content}\n")).unwrap();
+
+        let result = query_perf_samples(
+            &path,
+            &PerfQuery {
+                record_type: "runtime".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let summary = &result.summary;
+        assert_eq!(summary.sample_count, 5);
+        assert_eq!(summary.runtime_sample_count, 5);
+        assert_eq!(summary.cap_breach_count, 1);
+
+        let host_a = summary.by_hostname.get("host-a").expect("host-a rollup");
+        assert_eq!(host_a.sample_count, 3);
+        assert_eq!(host_a.cap_breach_count, 1);
+        assert_eq!(host_a.server_rss_mb.count, 3);
+        assert_eq!(host_a.server_rss_mb.p50, Some(200.0));
+        assert_eq!(host_a.server_rss_mb.p95, Some(300.0));
+        assert_eq!(host_a.server_rss_mb.max, Some(300.0));
+        assert_eq!(host_a.total_rss_mb.p50, Some(260.0));
+        assert_eq!(host_a.total_rss_mb.p95, Some(370.0));
+        assert_eq!(host_a.total_rss_mb.max, Some(370.0));
+        assert_eq!(host_a.server_peak_rss_mb_max, Some(400));
+        assert_eq!(host_a.server_swap_mb_max, Some(8));
+        assert_eq!(host_a.loaded_session_count_max, Some(12));
+        assert_eq!(host_a.loaded_history_bytes_max, Some(4096));
+        assert_eq!(host_a.session_memory_max_mb_max, Some(8192));
+        assert_eq!(host_a.active_session_count.count, 3);
+        assert_eq!(host_a.active_session_count.sum, 4);
+        assert_eq!(host_a.active_session_count.min, Some(1));
+        assert_eq!(host_a.active_session_count.max, Some(2));
+        let active_1 = host_a
+            .by_active_session_count
+            .get("1")
+            .expect("active=1 bucket");
+        assert_eq!(active_1.sample_count, 2);
+        assert_eq!(active_1.server_rss_mb.p50, Some(100.0));
+        assert_eq!(active_1.server_rss_mb.max, Some(200.0));
+        assert_eq!(active_1.total_rss_mb.max, Some(260.0));
+        let active_2 = host_a
+            .by_active_session_count
+            .get("2")
+            .expect("active=2 bucket");
+        assert_eq!(active_2.sample_count, 1);
+        assert_eq!(active_2.server_rss_mb.max, Some(300.0));
+        assert_eq!(active_2.total_rss_mb.max, Some(370.0));
+
+        let host_b = summary.by_hostname.get("host-b").expect("host-b rollup");
+        assert_eq!(host_b.sample_count, 1);
+        assert_eq!(host_b.total_rss_mb.max, Some(80.0));
+        assert_eq!(host_b.plugin_child_rss_mb.count, 0);
+        assert_eq!(
+            host_b
+                .by_active_session_count
+                .get("0")
+                .unwrap()
+                .sample_count,
+            1
+        );
+
+        let unknown = summary
+            .by_hostname
+            .get("unknown")
+            .expect("unknown host rollup");
+        assert_eq!(unknown.sample_count, 1);
+        assert_eq!(unknown.active_session_count.count, 0);
+        assert_eq!(
+            unknown
+                .by_active_session_count
+                .get("unknown")
+                .unwrap()
+                .sample_count,
+            1
+        );
+
+        let filtered = query_perf_samples(
+            &path,
+            &PerfQuery {
+                record_type: "runtime".to_string(),
+                hostname: Some("host-a".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(filtered.summary.sample_count, 3);
+        assert_eq!(filtered.summary.runtime_sample_count, 3);
+        assert_eq!(filtered.summary.by_hostname.len(), 1);
+
+        let turns = query_perf_samples(
+            &path,
+            &PerfQuery {
+                record_type: "turn".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(turns.summary.sample_count, 1);
+        assert_eq!(turns.summary.runtime_sample_count, 0);
+        assert_eq!(turns.summary.cap_breach_count, 0);
+        assert!(turns.summary.by_hostname.is_empty());
+
+        let json = serde_json::to_string(summary).unwrap();
+        assert!(json.contains("\"runtime_sample_count\":5"));
+        assert!(json.contains("\"by_hostname\""));
+        assert!(json.contains("\"host-a\""));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn hostname_buffer_parsing_trims_nul() {
+        assert_eq!(
+            hostname_from_buf(b"myhost\0junk"),
+            Some("myhost".to_string())
+        );
+        assert_eq!(
+            hostname_from_buf(b"  spaced  \0"),
+            Some("spaced".to_string())
+        );
+        assert_eq!(hostname_from_buf(b"\0"), None);
+        assert_eq!(hostname_from_buf(b"   \0"), None);
     }
 
     #[test]

@@ -290,12 +290,23 @@ response text is ever present.
 the local JSONL store read-only and prints a summary or matching samples, so
 ScopeMux evaluation and owner QA do not have to wait for the standards archive
 (`STD-246`) or hand-parse JSONL. It supports `--session` correlation with the
-transcript metadata above, retrieval filters (`--provider`, `--activated`,
+transcript metadata above, `--hostname` (FEAT-106), retrieval filters (`--provider`, `--activated`,
 `--skip-reason`, `--fallback-reason`, `--freshness`, `--profile`,
 `--representation`), `--record-type`, `--since`, and
 `--format summary|json|jsonl`. The summary reports counts by those dimensions,
 nearest-rank p50/p95/max latency, candidate/injected-token stats, and parse
-errors. Examples:
+errors.
+
+For `record_type = "runtime"` queries the summary also rolls memory and
+concurrency up per `hostname` (`FEAT-106`): `runtime_sample_count`,
+`cap_breach_count`, and `by_hostname` with per-host `server_rss_mb`,
+`plugin_child_rss_mb`, and `total_rss_mb` p50/p95/max, `active_session_count`
+stats, loaded-state maxima, the observed `session_memory_max_mb` cap, and
+`by_active_session_count` buckets holding the same RSS stats. This answers
+"what max active ORT session limit should each host set?" from existing
+runtime samples without a new sampler schema (measurement only; fleet policy
+stays in `~/standards/opencode/host-limits.json`). `hostname()` falls back to
+the Unix OS host name so macOS records are not labeled `unknown`. Examples:
 
 ```bash
 opencode-modded-rust debug perf --session <ses_id> --format json

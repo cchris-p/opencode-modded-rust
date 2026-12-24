@@ -568,6 +568,8 @@ enum DebugCommands {
         record_type: String,
         #[arg(long, value_name = "SESSION_ID")]
         session: Option<String>,
+        #[arg(long, value_name = "HOSTNAME")]
+        hostname: Option<String>,
         #[arg(long, value_name = "TASK_ID")]
         task_id: Option<String>,
         #[arg(long, value_parser = ["scopemux", "generic", "none"])]
@@ -609,6 +611,8 @@ enum DebugCommands {
         record_type: String,
         #[arg(long, value_name = "SESSION_ID")]
         session: Option<String>,
+        #[arg(long, value_name = "HOSTNAME")]
+        hostname: Option<String>,
         #[arg(long, value_name = "TASK_ID")]
         task_id: Option<String>,
         #[arg(long, value_parser = ["scopemux", "generic", "none"])]
@@ -6493,6 +6497,7 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
             path,
             record_type,
             session,
+            hostname,
             task_id,
             provider,
             activated,
@@ -6517,6 +6522,7 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
             let query = opencode_util::perf::PerfQuery {
                 record_type,
                 session_id: session,
+                hostname,
                 task_id,
                 provider,
                 activated,
@@ -6547,6 +6553,7 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
             local_only,
             record_type,
             session,
+            hostname,
             task_id,
             provider,
             activated,
@@ -6570,6 +6577,7 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
             let query = opencode_util::perf::PerfQuery {
                 record_type,
                 session_id: session,
+                hostname,
                 task_id,
                 provider,
                 activated,
@@ -6656,6 +6664,37 @@ fn print_perf_summary(summary: &opencode_util::perf::PerfSummary) {
     println!("record_type: {}", summary.record_type);
     println!("samples: {}", summary.sample_count);
     println!("parse_errors: {}", summary.parse_error_count);
+    if summary.runtime_sample_count > 0 {
+        println!("runtime_samples: {}", summary.runtime_sample_count);
+        println!("cap_breaches: {}", summary.cap_breach_count);
+        for (host, host_summary) in &summary.by_hostname {
+            println!(
+                "host {host}: samples={} cap_breaches={} active_max={} rss_p50={} rss_p95={} rss_max={} total_rss_p50={} total_rss_p95={} total_rss_max={} peak_rss_max={} cap_mb={}",
+                host_summary.sample_count,
+                host_summary.cap_breach_count,
+                opt_u64(host_summary.active_session_count.max),
+                opt_f64(host_summary.server_rss_mb.p50),
+                opt_f64(host_summary.server_rss_mb.p95),
+                opt_f64(host_summary.server_rss_mb.max),
+                opt_f64(host_summary.total_rss_mb.p50),
+                opt_f64(host_summary.total_rss_mb.p95),
+                opt_f64(host_summary.total_rss_mb.max),
+                opt_u64(host_summary.server_peak_rss_mb_max),
+                opt_u64(host_summary.session_memory_max_mb_max),
+            );
+            for (active, bucket) in &host_summary.by_active_session_count {
+                println!(
+                    "host {host} active={active}: samples={} rss_p50={} rss_p95={} rss_max={} total_rss_p95={} total_rss_max={}",
+                    bucket.sample_count,
+                    opt_f64(bucket.server_rss_mb.p50),
+                    opt_f64(bucket.server_rss_mb.p95),
+                    opt_f64(bucket.server_rss_mb.max),
+                    opt_f64(bucket.total_rss_mb.p95),
+                    opt_f64(bucket.total_rss_mb.max),
+                );
+            }
+        }
+    }
     println!("retrieval_samples: {}", summary.retrieval_sample_count);
     println!(
         "retrieval_activated: true={} false={} absent={}",
