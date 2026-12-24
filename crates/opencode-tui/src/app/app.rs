@@ -7489,11 +7489,11 @@ mod tests {
         first.model = Some("ollama/inkling-2-mini:latest".to_string());
         let tool_output = message_with_role("msg_tool", MessageRole::Assistant, "tool output");
         let mut second = assistant_message(Vec::new());
-        second.model = Some("opencode-go/deepseek-v4.1-flash".to_string());
+        second.model = Some("opencode-go/iceman-contributor-free".to_string());
 
         assert_eq!(
             session_model_from_messages(&[user, first, tool_output, second]).as_deref(),
-            Some("opencode-go/deepseek-v4.1-flash")
+            Some("opencode-go/iceman-contributor-free")
         );
     }
 

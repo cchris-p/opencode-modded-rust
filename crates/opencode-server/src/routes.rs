@@ -11965,7 +11965,7 @@ mod session_recorded_model_tests {
 
         assert_eq!(
             session_recorded_model(&session).as_deref(),
-            Some("opencode-go/deepseek-v4.1-flash")
+            Some("opencode-go/iceman-contributor-free")
         );
     }
 

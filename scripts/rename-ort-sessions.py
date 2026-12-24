@@ -165,7 +165,7 @@ def seed_auth(data_dir: Path) -> None:
 def fallback_models(env: dict[str, str], providers: set[str]) -> list[str]:
     models: list[str] = []
     if env.get("OPENCODE_API_KEY") or "opencode-go" in providers:
-        models.append("opencode-go/deepseek-v4.1-flash")
+        models.append("opencode-go/iceman-contributor-free")
     if env.get("DEEPSEEK_API_KEY") or "deepseek" in providers:
         models.append("deepseek/deepseek-flash")
     if env.get("ANTHROPIC_API_KEY") or "anthropic" in providers:

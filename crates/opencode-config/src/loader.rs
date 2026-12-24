@@ -96,7 +96,7 @@ fn read_existing_config(config_path: &Path) -> Result<Config> {
 /// config, or managed config still overrides it. Model-only inline content from
 /// the shared vanilla global config path is treated as another global default
 /// and ignored.
-pub const DEFAULT_MODEL: &str = "opencode-go/deepseek-v4.1-flash";
+pub const DEFAULT_MODEL: &str = "opencode-go/iceman-contributor-free";
 
 /// Labels describing which source produced the effective `model` value.
 ///

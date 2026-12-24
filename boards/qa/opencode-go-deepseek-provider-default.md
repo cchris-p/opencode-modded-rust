@@ -7,7 +7,7 @@ area: "FEAT"
 spec: "invariants/providers.md"
 status: "qa"
 created: "2026-11-13"
-updated: "2026-12-16"
+updated: "2026-12-24"
 ---
 
 # Support OpenCode Go DeepSeek And Make It The Product Default
@@ -121,3 +121,14 @@ to run `ort-deepseek-novita` (a launcher profile later removed by standards
 see `BUG-081` "Root cause of the recurring ... on mb1" for evidence and the
 backup. On `v0.1.7`, `opencode-go` is present in `/provider`,
 `/config/providers`, and `Settings > Provider`.
+
+## Addendum (2026-12-24) - product default moved to Iceman Contributor Free
+
+Owner directive set the fleet default model to `opencode-go/iceman-contributor-free`
+(Iceman Contributor Free, zero-cost) in `~/standards/opencode/opencode.base.json`
+and in ORT `crates/opencode-config/src/loader.rs` `DEFAULT_MODEL`. All
+non-historical references and tests for the default were updated. The parity
+test `product_default_model_matches_centralized_base_config` and the CLI test
+`ollama_config_model_is_not_a_bare_run_default` pass on `matrillobase1`.
+`opencode-go/deepseek-v4.1-flash` remains available as an explicit model; it is
+no longer the product default.

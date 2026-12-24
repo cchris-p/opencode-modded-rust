@@ -8716,13 +8716,13 @@ mod tests {
         assert_eq!(bare_run_model, None);
         assert_eq!(
             opencode_config::DEFAULT_MODEL,
-            "opencode-go/deepseek-v4.1-flash",
+            "opencode-go/iceman-contributor-free",
             "a bare run must keep the product default model"
         );
-        let explicit_model = Some("opencode-go/deepseek-v4.1-flash".to_string());
+        let explicit_model = Some("opencode-go/iceman-contributor-free".to_string());
         assert_eq!(
             explicit_model,
-            Some("opencode-go/deepseek-v4.1-flash".to_string())
+            Some("opencode-go/iceman-contributor-free".to_string())
         );
     }
 
