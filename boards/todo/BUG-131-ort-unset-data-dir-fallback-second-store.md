@@ -60,6 +60,30 @@ keeps the historical fallback `dirs::data_local_dir()/opencode/opencode.db`
 when `OPENCODE_DATA_DIR` is unset/blank, while the canonical isolated ORT path
 is `opencode-ort`.
 
+## Origin investigation (2026-12-23)
+
+- There was never a separate macOS fallback and Linux fallback. The initial
+  publish (`e937c3c`) resolved the DB with one expression,
+  `dirs::data_local_dir()/opencode/opencode.db`, mirroring vanilla OpenCode's
+  default. `dirs::data_local_dir()` is the cross-platform resolver
+  (`~/Library/Application Support` on macOS, `$XDG_DATA_HOME` /
+  `~/.local/share` on Linux), so the single fallback manifests on both OSes.
+- `STD-076` (`b8666a0`, PR #146, 2026-10-18, "honor OPENCODE_DATA_DIR for the
+  session DB") added the `OPENCODE_DATA_DIR` override so the launcher could
+  isolate ORT, but its commit explicitly *preserved*
+  `dirs::data_local_dir()/opencode/opencode.db` when the variable was unset or
+  blank. Its new test (`unset_opencode_data_dir_falls_back_to_default`) locked
+  that mismatch in.
+- Isolation was therefore opt-in via launcher env only: any direct/unset-env
+  ORT run created or opened the shared vanilla-style `opencode/opencode.db`,
+  producing the third store observed on `OIZG-REM-034`.
+- Same-shape parallel found during investigation (not a session store, decide
+  fold-in vs separate card): `auth_data_dir()` in
+  `crates/opencode-server/src/server.rs:535` also falls back to
+  `dirs::data_local_dir()/opencode/data` when `OPENCODE_DATA_DIR` is unset, so
+  a direct run writes `auth.json` there instead of the canonical
+  `opencode-ort/auth.json` (docs/provider-setup.md).
+
 ## Desired fix
 
 - Change the unset/blank `OPENCODE_DATA_DIR` fallback to the canonical isolated
@@ -67,6 +91,10 @@ is `opencode-ort`.
   `~/Library/Application Support/opencode-ort/opencode.db`, Linux
   `$XDG_DATA_HOME/opencode-ort/opencode.db`). Keep `OPENCODE_DATA_DIR` as the
   override used by the launcher and scratch runs.
+- Keep one canonical resolution expression with no separate macOS/Linux
+  fallback branches: `OPENCODE_DATA_DIR` override, else
+  `dirs::data_local_dir()/opencode-ort/opencode.db`. A direct ORT run must never
+  resolve or write the session DB inside vanilla's `opencode/` directory.
 - Update `tests/database_path.rs` and `docs/opencode-storage.md`, and ensure the
   `opencode-ort` directory is created as needed.
 - No write should ever target `data_local_dir()/opencode/opencode.db` again;
