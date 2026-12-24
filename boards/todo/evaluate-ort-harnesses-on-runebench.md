@@ -128,6 +128,9 @@ report it as a failure.
 - `START-022` Define review quality rubric and fixtures (hold)
 - `START-023` Persist structured evaluation results (hold)
 - `START-024` Add lightweight evaluation rerun workflow (hold)
+- `BENCH-001` cross-harness benchmark program (canonical method:
+  `wiki/harness-benchmarking.md`; this RuneBench probe stays a separate
+  capability/stability arm)
 - `PHASE-004` Evaluation harness (archived phase parent)
 - `agent-evaluation-strategy` / `define-agent-evaluation-strategy` (wiki + card)
 - `BUG-063` DeepSeek native tool-call stream termination (provider transport risk)

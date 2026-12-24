@@ -34,6 +34,7 @@
 - `wiki/` contains architecture and version-direction documents.
 - `invariants/` contains absolute truths for the final desired system.
 - `boards/` tracks execution work, deferred work, and future feature triage.
+- `wiki/harness-benchmarking.md` is the canonical method for comparing ORT against external agent harnesses and execution environments (`BENCH-001`). Cross-harness benchmarking is promotion/application measurement, not an evaluation track.
 - Keep board lane directories flat: do not create subdirectories under `boards/<lane>/`; place board item markdown files directly in the lane directory.
 - `docs/archive/session.md` is archived brainstorming source material, not the authoritative plan.
 - The TypeScript reference line and the `dev`-branch convention are defined under "Reference Repo Convention" above.

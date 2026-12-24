@@ -174,6 +174,12 @@ Compare `ort` against vanilla OpenCode on the same real tasks and record:
 These are harness properties. They do not improve just because the model gets
 better, which is why they are first-class rather than tie-breakers.
 
+The canonical method for comparing ORT against external harnesses, including
+vanilla OpenCode, Terminal-Bench, Harness-Bench, and Harbor, is
+`wiki/harness-benchmarking.md` (program `BENCH-001`). Cross-harness benchmarking
+is promotion/application measurement, not an evaluation track; it does not
+redefine the tracks above.
+
 ### Continuous performance telemetry (`FUTURE-PROOFING-018`)
 
 The one-shot scoreboard (`FUTURE-PROOFING-007`) is complemented by continuous,
@@ -454,4 +460,6 @@ This strategy implies at least six concrete follow-ups:
 - add a lightweight evaluation runner or operator workflow for repeated reruns
 - build the harness efficiency scoreboard against vanilla OpenCode
   (`FUTURE-PROOFING-007`)
+- execute the external-harness benchmark program and publish its first report
+  (`BENCH-001`, `wiki/harness-benchmarking.md`)
 - build the per-class decision evaluation harness (`DECISION-006`)
