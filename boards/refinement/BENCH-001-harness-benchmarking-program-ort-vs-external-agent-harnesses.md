@@ -128,6 +128,30 @@ Each run declares exactly one axis and does not mix them in a ranking:
   matched infrastructure.
 - Replacing the evaluation tracks or the agent-benchmarks suite.
 
+## Next Agent Instructions
+
+**Current state:** Method and program cards are committed; no benchmark
+implementation has started.
+
+**Start here:** `BENCH-002`. Read `wiki/harness-benchmarking.md` sections
+"Runner: Harbor" and "ORT integration requirements".
+
+**Verify:** run a `hello-world` Harbor trial through the new ORT adapter and
+record the exact ORT version/commit and command.
+
+**Known issues:** ORT is not a Harbor built-in agent; pin the binary and never
+use the TUI or the user's host config. `BENCH-002` and `BENCH-003` gate
+`BENCH-004`.
+
+**Gates:** `BENCH-004` waits for a passing adapter smoke test and a versioned
+job config. `BENCH-005` is an independent infrastructure slice.
+
+**Do not:** create a separate repo, fork the `agent-benchmarks` suite, or claim
+a win from one run or a sub-3-point difference without matched infrastructure.
+
+**References:** `wiki/harness-benchmarking.md`, `BENCH-002` through `BENCH-005`,
+`FUTURE-PROOFING-007`, `RESEARCH-010`.
+
 ## Open Questions
 
 - Which model/provider gives the broadest stable harness support for the first slice?
