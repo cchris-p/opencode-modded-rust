@@ -118,17 +118,20 @@ impl Database {
     /// Shared by [`Database::new`] and tests that need to exercise multiple
     /// connections against the same file.
     ///
-    /// BUG-130: a malformed or unreadable local store must never brick the
-    /// product. The bad file (and any `-wal`/`-shm` sidecars) is quarantined
+    /// BUG-131: only the pre-provisioned canonical store may be opened. A
+    /// missing file fails loudly instead of creating a new store at another
+    /// path. BUG-130: an existing but malformed/unreadable store is quarantined
     /// aside under a timestamped `.corrupt-*` name and a fresh empty store is
-    /// created in its place. The quarantined file is preserved for off-product
+    /// created in its place; the quarantined file is preserved for off-product
     /// recovery/migration instead of being silently dropped.
     pub async fn open(db_path: impl Into<PathBuf>) -> Result<Self, DatabaseError> {
         let db_path = db_path.into();
 
-        if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| DatabaseError::ConnectionError(e.to_string()))?;
+        if !db_path.is_file() {
+            return Err(DatabaseError::ConnectionError(format!(
+                "Canonical local database {} does not exist or is not a file; refusing to start (no fallback path)",
+                db_path.display()
+            )));
         }
 
         info!("Connecting to database at {}", db_path.display());
@@ -143,6 +146,13 @@ impl Database {
                     err,
                     quarantined.display()
                 );
+                std::fs::File::create(&db_path).map_err(|e| {
+                    DatabaseError::ConnectionError(format!(
+                        "failed to create fresh database {}: {}",
+                        db_path.display(),
+                        e
+                    ))
+                })?;
                 Self::connect_and_migrate(&db_path).await
             }
             Err(err) => Err(err),
@@ -174,7 +184,7 @@ impl Database {
     fn connect_options(db_path: &Path) -> SqliteConnectOptions {
         SqliteConnectOptions::new()
             .filename(db_path)
-            .create_if_missing(true)
+            .create_if_missing(false)
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .busy_timeout(CONCURRENT_WRITER_BUSY_TIMEOUT)
@@ -271,26 +281,47 @@ impl Database {
         Ok(())
     }
 
-    /// Resolve the path of the shared `opencode.db`.
+    /// Resolve the canonical path of the ORT session database.
     ///
-    /// `OPENCODE_DATA_DIR`, when set to a non-empty value, names the directory
-    /// that holds the database file. Honoring it keeps ORT's session store
-    /// separate from vanilla `opencode`'s on hosts that run both harnesses.
-    /// When the variable is unset (or blank) the historical default,
-    /// `dirs::data_local_dir()/opencode/opencode.db`, is preserved.
+    /// BUG-131: there is exactly one canonical ORT data directory per platform
+    /// and no `OPENCODE_DATA_DIR` override:
+    /// - macOS: `~/Library/Application Support/opencode-ort/opencode.db`
+    /// - Linux: `~/.local/share/opencode-ort/opencode.db`
+    ///
+    /// The store is expected to be provisioned on the machine; opening a
+    /// missing file fails loudly rather than creating or falling back to
+    /// another location.
     pub fn get_database_path() -> Result<PathBuf, DatabaseError> {
-        if let Ok(value) = std::env::var("OPENCODE_DATA_DIR") {
-            let value = value.trim();
-            if !value.is_empty() {
-                return Ok(PathBuf::from(value).join("opencode.db"));
-            }
-        }
+        Ok(canonical_ort_data_dir()?.join("opencode.db"))
+    }
+}
 
-        let data_dir = dirs::data_local_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("opencode");
+/// Canonical ORT data directory, hardcoded per platform from the home
+/// directory. No environment override and no cross-platform fallback path.
+pub fn canonical_ort_data_dir() -> Result<PathBuf, DatabaseError> {
+    let home = dirs::home_dir().ok_or_else(|| {
+        DatabaseError::ConnectionError(
+            "could not resolve the home directory for the canonical ORT data directory".to_string(),
+        )
+    })?;
 
-        Ok(data_dir.join("opencode.db"))
+    #[cfg(target_os = "macos")]
+    {
+        Ok(home
+            .join("Library")
+            .join("Application Support")
+            .join("opencode-ort"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Ok(home.join(".local").join("share").join("opencode-ort"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = home;
+        Err(DatabaseError::ConnectionError(
+            "unsupported platform for the canonical ORT data directory".to_string(),
+        ))
     }
 }
 
@@ -317,9 +348,14 @@ mod tests {
         }
     }
 
+    fn create_empty_db_file(path: &Path) {
+        std::fs::File::create(path).expect("create empty db file");
+    }
+
     #[tokio::test]
     async fn shared_database_uses_wal_and_busy_timeout() {
         let path = temp_db_path("pragmas");
+        create_empty_db_file(&path);
         let db = Database::open(&path).await.expect("open database");
 
         let (journal_mode,): (String,) = sqlx::query_as("PRAGMA journal_mode")
@@ -362,6 +398,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_writer_waits_for_lock_instead_of_failing() {
         let path = temp_db_path("concurrent");
+        create_empty_db_file(&path);
         let db_a = Database::open(&path).await.expect("open first database");
         let db_b = Database::open(&path).await.expect("open second database");
 
@@ -447,13 +484,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn absent_and_cleared_store_starts_fresh_and_reopens_cleanly() {
-        let path = temp_db_path("cleared");
+    async fn missing_database_fails_loud_and_is_not_created() {
+        let path = temp_db_path("missing");
         assert!(!path.exists());
 
+        let err = Database::open(&path)
+            .await
+            .err()
+            .expect("missing canonical store must fail loudly");
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("does not exist"),
+            "unexpected error: {rendered}"
+        );
+        assert!(
+            rendered.contains(&path.display().to_string()),
+            "error must name the canonical path: {rendered}"
+        );
+        assert!(
+            !path.exists(),
+            "opening a missing store must not create a new database"
+        );
+    }
+
+    #[tokio::test]
+    async fn cleared_store_reopens_cleanly_after_swap() {
+        let path = temp_db_path("cleared");
+        create_empty_db_file(&path);
         let db = Database::open(&path)
             .await
-            .expect("absent store starts fresh");
+            .expect("provisioned store opens");
         let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
             .fetch_one(db.pool())
             .await
@@ -461,9 +521,10 @@ mod tests {
         assert_eq!(count, 0);
         drop(db);
 
-        // Simulate the whole-file archive-reset swap: remove the store and its
-        // sidecars, then open again as a clean slate.
+        // Simulate the whole-file archive-reset swap: the store and sidecars
+        // are replaced by a fresh empty file at the same canonical path.
         remove_db_files(&path);
+        create_empty_db_file(&path);
         let db = Database::open(&path)
             .await
             .expect("cleared store reopens cleanly");

@@ -200,7 +200,7 @@ impl ServerState {
 
     pub async fn new_with_storage_for_url(server_url: String) -> anyhow::Result<Self> {
         let mut state = Self::new();
-        let auth_manager = Arc::new(AuthManager::load_from_file(&auth_data_dir()).await);
+        let auth_manager = Arc::new(AuthManager::load_from_file(&auth_data_dir()?).await);
         state.auth_manager = auth_manager.clone();
         load_plugin_auth_store(&server_url, auth_manager.clone()).await;
         let auth_store = auth_manager.list().await;
@@ -532,19 +532,8 @@ fn variant_to_bootstrap(
     values
 }
 
-fn auth_data_dir() -> PathBuf {
-    if let Ok(path) = std::env::var("OPENCODE_DATA_DIR") {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-
-    dirs::data_local_dir()
-        .or_else(dirs::data_dir)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("opencode")
-        .join("data")
+fn auth_data_dir() -> anyhow::Result<PathBuf> {
+    Ok(opencode_storage::canonical_ort_data_dir()?)
 }
 
 async fn load_plugin_auth_store(server_url: &str, auth_manager: Arc<AuthManager>) {

@@ -24,7 +24,9 @@ use opencode_provider::{
     ProviderRegistry, StreamEvent,
 };
 use opencode_session::system::{EnvironmentContext, SystemPrompt};
-use opencode_storage::{Database, MessageRepository, SessionRepository, SessionRunRepository};
+use opencode_storage::{
+    canonical_ort_data_dir, Database, MessageRepository, SessionRepository, SessionRunRepository,
+};
 use opencode_tool::skill::list_available_skills;
 use opencode_tool::{registry::create_default_registry, ToolContext};
 use opencode_types::{
@@ -3462,11 +3464,8 @@ fn truncate_text(input: &str, max_chars: usize) -> String {
     out
 }
 
-fn local_database_path() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("opencode")
-        .join("opencode.db")
+fn local_database_path() -> anyhow::Result<PathBuf> {
+    Ok(Database::get_database_path()?)
 }
 
 fn workspace_task_target_path() -> anyhow::Result<PathBuf> {
@@ -4288,11 +4287,17 @@ async fn handle_db_command(
     format: DbOutputFormat,
 ) -> anyhow::Result<()> {
     if matches!(action, Some(DbCommands::Path)) {
-        println!("{}", local_database_path().display());
+        println!("{}", local_database_path()?.display());
         return Ok(());
     }
 
-    let db_path = local_database_path();
+    let db_path = local_database_path()?;
+    if !db_path.is_file() {
+        anyhow::bail!(
+            "Canonical ORT database {} does not exist or is not a file; refusing to open it",
+            db_path.display()
+        );
+    }
     if let Some(query) = query {
         let mut args = vec![db_path.display().to_string()];
         match format {
@@ -4851,7 +4856,7 @@ async fn handle_uninstall_command(
     force: bool,
 ) -> anyhow::Result<()> {
     let mut targets = vec![
-        ("data", dirs::data_local_dir().map(|p| p.join("opencode"))),
+        ("data", canonical_ort_data_dir().ok()),
         ("cache", dirs::cache_dir().map(|p| p.join("opencode"))),
         ("config", dirs::config_dir().map(|p| p.join("opencode"))),
         ("state", dirs::state_dir().map(|p| p.join("opencode"))),

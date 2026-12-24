@@ -2,7 +2,7 @@ pub mod database;
 pub mod repository;
 pub mod schema;
 
-pub use database::{Database, DatabaseError};
+pub use database::{canonical_ort_data_dir, Database, DatabaseError};
 pub use repository::{
     MessageCursor, MessagePage, MessageRepository, PromptIndexEntry, SessionRepository, SessionRun,
     SessionRunRepository, TodoItem, TodoRepository,
