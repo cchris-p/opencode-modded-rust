@@ -40,6 +40,15 @@ qa_init() {
   export XDG_CACHE_HOME="$HOME/.cache"
   export XDG_STATE_HOME="$HOME/.local/state"
   mkdir -p "$XDG_CONFIG_HOME/opencode" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
+  # BUG-131: the product opens only the pre-provisioned canonical ORT database
+  # and fails loudly when it is missing. Provision an empty store inside the
+  # isolated HOME so the QA server starts without touching the operator's DB.
+  case "$(uname -s)" in
+    Darwin) QA_DB_DIR="$HOME/Library/Application Support/opencode-ort" ;;
+    *)      QA_DB_DIR="$HOME/.local/share/opencode-ort" ;;
+  esac
+  mkdir -p "$QA_DB_DIR"
+  : > "$QA_DB_DIR/opencode.db"
   QA_WORKSPACE="$QA_DIR/workspace"
   mkdir -p "$QA_WORKSPACE"
   QA_SERVER_LOG="$QA_DIR/server.log"

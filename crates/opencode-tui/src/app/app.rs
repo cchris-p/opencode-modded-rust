@@ -7292,22 +7292,25 @@ fn message_text(message: &Message) -> String {
 
 /// Items shown in the Message Actions menu. ORT intentionally omits vanilla's
 /// "Jump to" and "Revert" (the owner uses Fork/Copy, not jump or revert);
-/// timeline/keyboard jump still exist. The menu is Copy + Fork only.
+/// timeline/keyboard jump still exist. Copy is available on every selectable
+/// message; Fork is offered only for user prompts, never for assistant
+/// responses, thinking blocks, or tool calls.
 fn message_action_items(is_user: bool, has_text: bool) -> Vec<MessageActionItem> {
-    vec![
-        MessageActionItem {
-            action: MessageAction::Copy,
-            label: "Copy",
-            description: "message text to clipboard",
-            enabled: has_text,
-        },
-        MessageActionItem {
+    let mut items = vec![MessageActionItem {
+        action: MessageAction::Copy,
+        label: "Copy",
+        description: "message text to clipboard",
+        enabled: has_text,
+    }];
+    if is_user {
+        items.push(MessageActionItem {
             action: MessageAction::Fork,
             label: "Fork",
             description: "create a new session",
-            enabled: is_user,
-        },
-    ]
+            enabled: true,
+        });
+    }
+    items
 }
 
 fn timeline_entries_from_messages(msgs: &[Message]) -> Vec<TimelineEntry> {
@@ -7414,7 +7417,7 @@ mod tests {
     }
 
     #[test]
-    fn message_actions_offer_copy_and_fork_only() {
+    fn message_actions_offer_copy_everywhere_and_fork_only_for_user_prompts() {
         let user = message_action_items(true, true);
         let actions: Vec<MessageAction> = user.iter().map(|item| item.action).collect();
         assert_eq!(actions, vec![MessageAction::Copy, MessageAction::Fork]);
@@ -7426,11 +7429,22 @@ mod tests {
 
         let user_without_text = message_action_items(true, false);
         assert!(!user_without_text[0].enabled, "Copy disabled without text");
+        assert!(
+            user_without_text[1].enabled,
+            "Fork remains enabled for a user message"
+        );
 
         let assistant = message_action_items(false, true);
+        let assistant_actions: Vec<MessageAction> =
+            assistant.iter().map(|item| item.action).collect();
+        assert_eq!(
+            assistant_actions,
+            vec![MessageAction::Copy],
+            "Fork must not be shown for assistant responses, thinking, or tool calls"
+        );
         assert!(
-            !assistant[1].enabled,
-            "Fork is disabled for a non-user message"
+            assistant[0].enabled,
+            "Copy remains available on an assistant message"
         );
     }
 
