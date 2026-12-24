@@ -274,6 +274,7 @@ Implemented 2026-12-24.
   memory bound on hosts without one as a guardrail against process-level
   outliers unrelated to concurrency.
 - `~/standards/opencode/host-limits.json` was not modified (standards-owned).
+
 ### QA handoff
 
 - PR merged into `development` on 2026-12-24; QA the merged `development` build.
@@ -282,3 +283,24 @@ Implemented 2026-12-24.
   samples; expect `runtime_samples`, `cap_breaches`, per-host and
   per-active-count lines, and `by_hostname` in JSON.
 - Recommendation evidence: `docs/per-host-session-limits.md`.
+
+## Next Agent Instructions
+
+**Current state:** Implementation merged into `development` at `870305b` (PR
+#318); card is in `qa`; no worktree remains.
+**Start here:** this card and `docs/per-host-session-limits.md`.
+**Verify:** build the merged `development` binary (`ort-build`), then run
+`opencode-modded-rust debug perf --record-type runtime --format summary`
+and the same query with `--format json` / `--hostname <host>` against a store
+with runtime samples. Expect `runtime_samples`, `cap_breaches`, per-host and
+per-active-count lines, and `by_hostname` in JSON.
+**Known issues:** memory is process-level (no per-session RSS attribution);
+15s sampling can miss short session overlaps; two archived hosts had pre-fix
+`hostname=unknown`.
+**Gates:** QA verification on the merged `development` build; any change to
+`~/standards/opencode/host-limits.json` is a separate owner/standards decision
+(not made here).
+**Do not:** edit `~/standards/opencode/host-limits.json` without an owner
+decision; promote this card to `done` without recorded QA.
+**References:** PR #318, `docs/per-host-session-limits.md`,
+`docs/opencode-cli.md`, `wiki/agent-evaluation-strategy.md`.
