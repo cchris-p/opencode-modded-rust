@@ -248,7 +248,6 @@ pub struct ContentSelection {
     anchor_col: u16,
     cursor_line: usize,
     cursor_col: u16,
-    scrolled: bool,
 }
 
 impl ContentSelection {
@@ -258,7 +257,6 @@ impl ContentSelection {
             anchor_col,
             cursor_line: anchor_line,
             cursor_col: anchor_col,
-            scrolled: false,
         }
     }
 
@@ -266,15 +264,6 @@ impl ContentSelection {
     pub fn update_cursor(&mut self, line: usize, col: u16) {
         self.cursor_line = line;
         self.cursor_col = col;
-    }
-
-    /// Record that auto-scroll has moved the transcript since the drag began.
-    pub fn mark_scrolled(&mut self) {
-        self.scrolled = true;
-    }
-
-    pub fn scrolled(&self) -> bool {
-        self.scrolled
     }
 
     pub fn anchor_line(&self) -> usize {
@@ -609,11 +598,8 @@ mod tests {
         // Anchor on content line 5, then scroll so the pointer ends on line 20.
         let mut selection = ContentSelection::new(5, 0);
         selection.update_cursor(10, 4);
-        selection.mark_scrolled();
         selection.update_cursor(20, 6);
-        selection.mark_scrolled();
 
-        assert!(selection.scrolled());
         assert_eq!(selection.content_range(), (5, 20));
 
         let text = selection.get_selected_text(line_map(0..=25));
@@ -629,7 +615,6 @@ mod tests {
         // Dragging upward from line 20 to line 8 keeps the anchor at 20.
         let mut selection = ContentSelection::new(20, 0);
         selection.update_cursor(12, 0);
-        selection.mark_scrolled();
         selection.update_cursor(8, 3);
 
         assert_eq!(selection.anchor_line(), 20);
