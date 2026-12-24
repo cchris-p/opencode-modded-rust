@@ -1355,13 +1355,21 @@ async fn prepare_local_tui_server(
         &cors,
         model,
     )?;
-    let server = LocalTuiServer {
+    let mut server = LocalTuiServer {
         base_url: base_url.clone(),
         child: spawned.child,
         scope_unit: spawned.scope_unit,
         terminate_on_drop: true,
     };
-    wait_for_server_ready(&base_url, Duration::from_secs(90), None).await?;
+    let log_path = server_log_path();
+    wait_for_server_ready(
+        &base_url,
+        Duration::from_secs(90),
+        None,
+        Some(&mut server.child),
+        log_path.as_deref(),
+    )
+    .await?;
     Ok(server)
 }
 
@@ -1823,11 +1831,14 @@ async fn wait_for_server_ready(
     base_url: &str,
     timeout: Duration,
     server_handle: Option<&mut tokio::task::JoinHandle<anyhow::Result<()>>>,
+    server_child: Option<&mut Child>,
+    server_log: Option<&Path>,
 ) -> anyhow::Result<()> {
     let client = reqwest::Client::new();
     let start = tokio::time::Instant::now();
     let health = server_url(base_url, "/health");
     let mut server_handle = server_handle;
+    let mut server_child = server_child;
 
     loop {
         if let Some(handle) = server_handle.as_mut() {
@@ -1839,6 +1850,16 @@ async fn wait_for_server_ready(
                     Ok(Err(error)) => anyhow::bail!("Local server failed to start: {}", error),
                     Err(join_error) => anyhow::bail!("Local server task failed: {}", join_error),
                 }
+            }
+        }
+
+        // BUG-130: on the detached path a dead `serve` child used to be missed,
+        // leaving the TUI polling `/health` for the full 90 s before a generic
+        // timeout. Notice the exit immediately and surface the child's status
+        // plus the tail of its server log (the real SQLite/startup error).
+        if let Some(child) = server_child.as_deref_mut() {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(server_exit_error(base_url, status, server_log).await);
             }
         }
 
@@ -1855,6 +1876,54 @@ async fn wait_for_server_ready(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+const SERVER_EXIT_LOG_TAIL_LINES: usize = 20;
+
+/// Return the last bounded lines of the server log, if it has content.
+fn server_log_tail(path: &Path) -> Option<String> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    let lines: Vec<&str> = contents.lines().collect();
+    let start = lines.len().saturating_sub(SERVER_EXIT_LOG_TAIL_LINES);
+    let tail = lines[start..].join("\n");
+    let tail = tail.trim();
+    if tail.is_empty() {
+        None
+    } else {
+        Some(tail.to_string())
+    }
+}
+
+async fn server_exit_error(
+    base_url: &str,
+    status: std::process::ExitStatus,
+    server_log: Option<&Path>,
+) -> anyhow::Error {
+    let mut message = format!(
+        "Local server exited before becoming ready at {} ({})",
+        base_url, status
+    );
+    if let Some(path) = server_log {
+        // Let the pipe-drain thread flush the child's final output to the log.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut tail = server_log_tail(path);
+        for _ in 0..10 {
+            if tail.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            tail = server_log_tail(path);
+        }
+        match tail {
+            Some(tail) => {
+                message.push_str(&format!("\nServer log ({}):\n{}", path.display(), tail));
+            }
+            None => {
+                message.push_str(&format!("\nServer log: {}", path.display()));
+            }
+        }
+    }
+    anyhow::anyhow!(message)
 }
 
 /// Resolve Ollama configuration at startup and export it for the rest of the
@@ -8631,6 +8700,50 @@ mod tests {
         // `base` is held, so the next free port must be strictly greater.
         let free = find_available_port("127.0.0.1", base).unwrap();
         assert!(free > base);
+    }
+
+    #[tokio::test]
+    async fn wait_for_server_ready_fails_fast_when_child_exits() {
+        let log_path = std::env::temp_dir().join(format!(
+            "opencode-bug130-server-{}-{:?}.log",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(
+            &log_path,
+            "Starting opencode-modded-rust serve server on 127.0.0.1:3187\nError: Database connection error: error returned from database: (code: 11) database disk image is malformed\n",
+        )
+        .expect("write server log");
+        let mut child = ProcessCommand::new("sh")
+            .args(["-c", "exit 7"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn exiting child");
+
+        let started = Instant::now();
+        let err = wait_for_server_ready(
+            "http://127.0.0.1:1",
+            Duration::from_secs(30),
+            None,
+            Some(&mut child),
+            Some(&log_path),
+        )
+        .await
+        .expect_err("immediately exiting child must fail fast");
+
+        let rendered = err.to_string();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "should fail fast, took {:?}",
+            started.elapsed()
+        );
+        assert!(rendered.contains("exit status: 7"), "{rendered}");
+        assert!(
+            rendered.contains("database disk image is malformed"),
+            "{rendered}"
+        );
+        let _ = std::fs::remove_file(&log_path);
     }
 
     #[test]
