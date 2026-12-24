@@ -159,3 +159,11 @@ _Open — unverdicted._
 - Docs updated: `AGENTS.md`, `docs/opencode-storage.md`,
   `docs/provider-setup.md`, `wiki/headless-usage.md`.
 - Awaiting QA on merged `development`.
+
+## QA harness adaptation (2026-12-24)
+
+- `scripts/qa/ort-qa-lib.sh` now provisions an empty canonical ORT DB inside the
+  isolated QA `HOME` (`~/Library/Application Support/opencode-ort/opencode.db` on
+  macOS, `~/.local/share/opencode-ort/opencode.db` elsewhere). Without this the
+  self-QA server correctly failed loud on the missing canonical store; the QA
+  harness still never touches the operator's real database.

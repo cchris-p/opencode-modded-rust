@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "qa"
+status: "done"
 created: "2026-09-30"
-updated: "2026-12-16"
+updated: "2026-12-24"
 ---
 
 # Interrupt still does not stop a running session; deepseek keeps thinking after Esc
@@ -565,3 +565,17 @@ Verification:
 
 Disposition: Fixed on `development` via PR #285 (merge `ec87cfb`); card in `qa`
 for merged-build verification.
+
+## QA pass (2026-12-24) — PASSED
+
+- Owner live QA confirmed interrupt during thinking stops the session.
+- Automated:
+  - `scripts/qa/ort-qa.sh interrupt` PASSED for both `reasoning_stream` and
+    `reasoning_quiet`: abort returns idle, persists a durable terminal record,
+    the mock observed provider connection close, and content stops growing.
+  - `scripts/qa/ort-qa.sh tui-interrupt` PASSED: real TUI `Esc Esc` stopped
+    generation on the quiet-thinking scenario.
+  - `scripts/qa/ort-qa.sh interrupt-queue` and `tui-interrupt-queue` PASSED:
+    Esc Esc also cleared the queued follow-up with no second provider step.
+  - `cargo test -p opencode-tui --lib interrupt` passed (8/8).
+- Accepted as done.

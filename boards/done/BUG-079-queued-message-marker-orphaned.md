@@ -5,8 +5,9 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/message-queuing.md"
-status: "qa"
+status: "done"
 created: "2026-12-04"
+updated: "2026-12-24"
 ---
 
 # Queued prompt marker can be orphaned and show `will be considered` forever
@@ -322,3 +323,21 @@ queued message; it does not cover placement.
   `invariants/qa/README.md` (90-day shipped-unverified auto-close), if no defect
   is reported by **2027-03-06**, move to `done` (Fixed) with the ship/deploy
   evidence unless a harness check closes it sooner.
+
+## QA pass (2026-12-24) — PASSED
+
+- Owner live QA confirmed queued-prompt acknowledgement/steering/clearing works
+  correctly; no stale `will be considered` rows observed.
+- Automated:
+  - `cargo test -p opencode-server --lib queue` passed (21/21), including
+    pop/abort no-orphan, cancel status, restart reconcile, and steered-prompt
+    tests.
+  - `cargo test -p opencode-server --lib steer` passed (3/3).
+  - `cargo test -p opencode-session --lib steers` passed (2/2).
+  - `cargo test -p opencode-tui --lib queued` passed (12/12), including
+    acknowledgement-footer and optimistic reconciliation tests.
+  - `scripts/qa/ort-qa.sh interrupt-queue` passed (`aborted=true`,
+    `cleared_queued=1`, no second provider step).
+  - `scripts/qa/ort-qa.sh tui-interrupt-queue` passed (Esc Esc cleared queued
+    follow-up and no second model step ran).
+- Accepted as done.

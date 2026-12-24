@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "qa"
+status: "done"
 created: "2026-10-12"
-updated: "2026-10-25"
+updated: "2026-12-24"
 ---
 
 # Interrupted session keeps running after the user stops it
@@ -198,3 +198,17 @@ separate until a live TUI capture distinguishes them.
 
 Remaining QA: live `ort` interrupt during a running bash tool; confirm no file mutation after the
 interrupt and a durable interrupted terminal state. The original transcript cannot be replayed.
+
+## QA pass (2026-12-24) — PASSED
+
+- Owner live QA confirmed an interrupted session stops and does not keep running.
+- Automated:
+  - `scripts/qa/ort-qa.sh interrupt` PASSED (server abort stops generation,
+    idle + terminal record + provider connection close).
+  - `scripts/qa/ort-qa.sh tui-interrupt` PASSED (real TUI Esc Esc path).
+  - `scripts/qa/ort-qa.sh interrupt-queue` / `tui-interrupt-queue` PASSED
+    (queued follow-up cleared; no post-interrupt model step).
+  - `cargo test -p opencode-tool --lib drop` passed
+    (`dropping_the_tool_future_kills_the_child_process`), covering the detached
+    bash child cancellation fix for BUG-064.
+- Accepted as done.

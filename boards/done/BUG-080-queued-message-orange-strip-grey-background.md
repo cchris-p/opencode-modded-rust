@@ -5,8 +5,9 @@ priority: "P3"
 type: "bug"
 area: "BUG"
 spec: "invariants/message-queuing.md"
-status: "qa"
+status: "done"
 created: "2026-12-04"
+updated: "2026-12-24"
 ---
 
 # Queued message shows an orange strip and grey background
@@ -130,3 +131,13 @@ Applied the QA refinements from above.
   `fix(tui): align queued strip with input box and use build orange` commit.
 - Card stays in `qa`; visual QA of the aligned build-orange strip, absent `QUEUED` badge, and
   acknowledgement footer is the remaining gate.
+
+## QA pass (2026-12-24) — PASSED
+
+- Owner live QA confirmed the queued-message orange strip, grey background, and
+  acknowledgement footer work correctly.
+- Automated: `cargo test -p opencode-tui --lib queued` passed (12/12),
+  including `queued_strip_aligns_with_the_prompt_input_border_and_uses_build_orange`,
+  `queued_message_uses_orange_strip_and_grey_background`, and
+  `queued_surface_uses_grey_background_and_orange_border`.
+- Accepted as done.
