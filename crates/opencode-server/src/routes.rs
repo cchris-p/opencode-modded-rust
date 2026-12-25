@@ -11960,7 +11960,7 @@ mod session_recorded_model_tests {
         session.messages.push(assistant_with_model(
             &session.id,
             "opencode-go",
-            "deepseek-v4.1-flash",
+            "iceman-contributor-free",
         ));
 
         assert_eq!(
