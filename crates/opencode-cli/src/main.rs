@@ -144,7 +144,7 @@ enum Commands {
         #[command(subcommand)]
         action: TaskCommands,
     },
-    #[command(about = "Start HTTP server")]
+    #[command(about = "Start HTTP server", hide = true)]
     Serve {
         #[arg(long, default_value_t = 0)]
         port: u16,
@@ -163,7 +163,7 @@ enum Commands {
         #[arg(long)]
         cors: Vec<String>,
     },
-    #[command(about = "Start headless server and open web interface")]
+    #[command(about = "Start headless server and open web interface", hide = true)]
     Web {
         #[arg(long, default_value_t = 0)]
         port: u16,
@@ -176,7 +176,7 @@ enum Commands {
         #[arg(long)]
         cors: Vec<String>,
     },
-    #[command(about = "Start ACP (Agent Client Protocol) server")]
+    #[command(about = "Start ACP (Agent Client Protocol) server", hide = true)]
     Acp {
         #[arg(long, default_value_t = 0)]
         port: u16,
@@ -261,7 +261,7 @@ enum Commands {
         #[arg(value_name = "FILE_OR_URL")]
         file: String,
     },
-    #[command(about = "Manage the GitHub agent")]
+    #[command(about = "Manage the GitHub agent", hide = true)]
     Github {
         #[command(subcommand)]
         action: GithubCommands,
@@ -8693,6 +8693,23 @@ mod tests {
     fn version_subcommand_still_parses() {
         let cli = Cli::try_parse_from(["opencode-modded-rust", "version"]).unwrap();
         assert!(matches!(cli.command, Some(Commands::Version)));
+    }
+
+    #[test]
+    fn hidden_inherited_commands_are_absent_from_top_level_help() {
+        use clap::CommandFactory;
+
+        let help = Cli::command().render_help().to_string();
+        for name in ["serve", "web", "acp", "github"] {
+            assert!(
+                !help.contains(&format!("  {name} ")),
+                "{name} should be hidden from top-level help"
+            );
+        }
+        assert!(
+            help.contains("  task "),
+            "task should remain visible in top-level help"
+        );
     }
 
     #[test]

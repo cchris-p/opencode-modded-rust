@@ -14,16 +14,13 @@
 
 ## Top-level subcommands
 
-As of `opencode-modded-rust --help` (2026-02-23):
+As of `opencode-modded-rust --help` (2026-12-25):
 
 - `tui`
 - `attach`
 - `run`
 - `oco`
 - `task`
-- `serve`
-- `web`
-- `acp`
 - `models`
 - `session`
 - `stats`
@@ -35,12 +32,22 @@ As of `opencode-modded-rust --help` (2026-02-23):
 - `mcp`
 - `export`
 - `import`
-- `github`
 - `pr`
 - `upgrade`
 - `uninstall`
 - `generate`
 - `version`
+
+### Hidden top-level subcommands
+
+The following are retained and still invocable, but omitted from `--help` (`CLI-019`):
+
+- `serve`
+- `web`
+- `acp`
+- `github`
+
+`serve` remains the supported local HTTP server entrypoint for an external supervisor such as Watchdog; hiding it from help does not change supervisor usage.
 
 ### `oco` (OpenCommit-compatible)
 
@@ -87,9 +94,9 @@ OpenAI-compatible endpoints (`OCO_AI_PROVIDER=openai` plus `OCO_API_URL`).
 - `--thinking`
 - `--agent <AGENT>` / `--model <MODEL>`
 
-### `opencode-modded-rust serve`
+### `opencode-modded-rust serve` (hidden from `--help`)
 
-`opencode-modded-rust serve` is the supported local HTTP server entrypoint for an external supervisor such as Watchdog.
+`opencode-modded-rust serve` is the supported local HTTP server entrypoint for an external supervisor such as Watchdog. It is omitted from top-level `--help` but remains fully supported.
 
 - `--cwd <PATH>` selects the workspace/root before server startup.
 - `--hostname <HOSTNAME>` selects the bind host. The default is `127.0.0.1`.

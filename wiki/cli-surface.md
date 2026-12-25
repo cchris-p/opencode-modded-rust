@@ -98,7 +98,8 @@ alive independently of any TUI. Detached + headless together are what make the C
 Available today:
 
 - `opencode-modded-rust serve` starts a headless server (no TUI); alternatively `ort` + `/detach` leaves a
-  TUI-launched server alive.
+  TUI-launched server alive. It is hidden from top-level `--help` (`CLI-019`) but remains supported;
+  `web`, `acp`, and `github` are hidden the same way.
 - `opencode-modded-rust task target select --server <url>` records the server/session to use (`CLI-007`).
 - `opencode-modded-rust task new|send|view|status` drive the canonical session runtime headlessly
   (`CLI-001`/`CLI-006`).
