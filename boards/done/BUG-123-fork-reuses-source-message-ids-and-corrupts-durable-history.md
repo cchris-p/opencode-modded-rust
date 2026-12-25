@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "wiki/v1.md"
-status: "qa"
+status: "done"
 created: "2026-12-18"
-updated: "2026-12-18"
+updated: "2026-12-24"
 ---
 
 # Forked sessions reuse source message IDs and corrupt durable history
@@ -136,3 +136,29 @@ session because `sync_for_session` upserts with
 - Merged into `development` via PR #299 (merge commit `cbb8bda`); card remains
   in `qa` pending runtime QA on the merged development build (fork,
   restart/reload, verify both source and fork transcripts).
+
+## Runtime QA pass (2026-12-24) — PASSED
+
+Owner-directed QA pass for actual forking on the merged `development` build
+(HEAD `1daa22d` + local QA/UI refinement, binary
+`target/debug/opencode-modded-rust`).
+
+- `scripts/qa/ort-qa.sh tui-mouse` PASSED end-to-end on a real tmux TUI:
+  - clicked a visible earlier user prompt -> Message Actions -> Fork -> fork
+    entry; a new `(fork #1)` session became active with the source retained and
+    the selected prompt prefilled;
+  - the fork boundary carried earlier source history (`SEED-0001` present) and
+    excluded the selected message (`SEED-0023`);
+  - after killing and restarting the server on the same isolated SQLite store,
+    source (48 messages) and fork (44 messages) both hydrated with their
+    expected histories;
+  - source and fork message ID sets were disjoint and stable across reload
+    (`independent_ids=ok`), confirming the BUG-123 fresh-ID persistence fix.
+- Auxiliary QA harness fix: `scripts/qa/ort-qa-lib.sh` now provisions an empty
+  canonical ORT DB inside the isolated QA `HOME` (`BUG-131` canonical-path rule)
+  so the QA server can start without touching the operator store.
+- Focused tests passed:
+  - `cargo test -p opencode-session --lib fork` (2/2).
+  - `cargo test -p opencode-server --lib fork` (2/2, including
+    `fork_persists_independent_histories_across_reload`).
+- Forking operation is accepted as passing with strong OpenCode vanilla parity.

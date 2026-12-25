@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "SCOPE"
 spec: "wiki/workspace-intelligence.md"
-status: "qa"
+status: "done"
 created: "2026-12-22"
 updated: "2026-12-22"
 ---
@@ -164,3 +164,30 @@ Rules:
   --all-targets` passed.
 - Post-merge QA on `development` remains in this lane; `STD-246` (standards)
   must expose the new message metadata.
+
+## QA Report — 2026-12-22 (merged `development`)
+
+- Artifact: `target/debug/opencode-modded-rust 0.1.27` built from merged
+  `development` `9badf86`.
+- Unit tests: `cargo test -p opencode-session --lib prompt::tests::` (82
+  passed, including retrieval metadata skip/failure/stale/no-match/no-profile
+  and accept-time preservation tests) and `retrieval` (27 passed).
+- Live transcript metadata (SQLite `messages.data` metadata):
+  - Active retrieval, session `ses_8a8189576efb46ecb8d8c4c917eaf89f`:
+    `retrieval_activated=true`, `retrieval_provider=scopemux`,
+    `retrieval_profile=qwen-sail-experiment`,
+    `retrieval_representation=search`, `retrieval_candidates=[.../sample.rs]`,
+    `retrieval_fallback_reason=none`, `retrieval_freshness=fresh`.
+  - Zero-candidate, session `ses_2c3886235c8448a9b822aadcf3730122`:
+    `retrieval_candidates=[]`, `retrieval_fallback_reason=no_matches`,
+    `retrieval_freshness=fresh`.
+  - Generic-profile skip, session `ses_2f52b9e70fde4d4eb38ee948e00a22bb`:
+    `retrieval_activated=false`, `retrieval_provider=none`,
+    `retrieval_profile=generic-experiment`, `retrieval_skip_reason=no_seeds`;
+    no fabricated representation/candidates/freshness keys.
+  - No-profile turn, session `ses_f651e3e3aced4b4b872b739e9aa5ce49`: no
+    `retrieval_*` metadata keys.
+  - No-text invariant: metadata contains no prompt text, response text, code
+    snippet, or code; only the existing `retrieval_candidates` path key carries
+    paths.
+- Result: **PASS**; card promoted `qa -> done`.

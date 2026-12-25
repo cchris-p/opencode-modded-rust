@@ -99,6 +99,10 @@ however, it is a future-proofing anti-pattern:
 - Follow-ups: record the profile in the decision log (not only session metadata), carry
   the policy into in-memory `SubtaskExecutor` subsessions, and measure DeepSeek with and
   without ScopeMux (`Measure ScopeMux against generic retrieval`).
+- BUG-120 clarified the activation boundary: a matching profile whose provider is
+  `scopemux` also activates retrieval for text-only prompts with zero `seed_files`,
+  deriving the objective from prompt text/task state. Candidate dedupe/cap/ranking and
+  bounded snippet injection live in the provider/runtime, not a new profile field.
 
 ## Related
 

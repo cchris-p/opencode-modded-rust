@@ -747,6 +747,7 @@ impl Session {
             self.status = SessionStatus::Active;
         }
         self.touch();
+        crate::perf::emit_task_outcome(self);
     }
 
     pub fn advance_task(&mut self, action: TaskAction) -> Result<(), TaskStageError> {
@@ -851,6 +852,7 @@ impl Session {
 
         task.touch();
         self.touch();
+        crate::perf::emit_task_outcome(self);
         Ok(())
     }
 
@@ -878,6 +880,7 @@ impl Session {
         }
         self.status = SessionStatus::Completed;
         self.touch();
+        crate::perf::emit_task_outcome(self);
         Ok(())
     }
 

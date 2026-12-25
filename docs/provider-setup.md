@@ -17,17 +17,17 @@ Behavior outside that screen is secondary:
 
 The provider screen shows the effective provider, effective model, selection source, auth source, and Ollama host source so overrides are visible instead of implicit. The selection source distinguishes the product default from an explicit launch `--model`, session restore, and tracked config or managed overrides; ambient environment model values are ignored.
 
-When you press `Enter` on a highlighted model in `Settings > Provider`, the choice applies to the **current session only**. It is persisted when the session's next assistant turn records the model, and switching back to or resuming that session restores it; it never writes config. The model-cycle dialog has the same session-scoped behavior. To change the workspace default, press `w` in `Settings > Provider` and confirm: this writes the top-level `"model"` key in the tracked `<workspace>/opencode.jsonc` while preserving comments and other keys (creating the file if absent), and it never writes the gitignored `opencode.json` overlay. Press `d` and confirm to clear that tracked `model` pin so the product/fleet default (`opencode-go/deepseek-v4.1-flash`) is effective again. New sessions use the current workspace/product default (or the launch `--model`, when provided).
+When you press `Enter` on a highlighted model in `Settings > Provider`, the choice applies to the **current session only**. It is persisted when the session's next assistant turn records the model, and switching back to or resuming that session restores it; it never writes config. The model-cycle dialog has the same session-scoped behavior. To change the workspace default, press `w` in `Settings > Provider` and confirm: this writes the top-level `"model"` key in the tracked `<workspace>/opencode.jsonc` while preserving comments and other keys (creating the file if absent), and it never writes the gitignored `opencode.json` overlay. Press `d` and confirm to clear that tracked `model` pin so the product/fleet default (`opencode-go/iceman-contributor-free`) is effective again. New sessions use the current workspace/product default (or the launch `--model`, when provided).
 
 Resuming or switching to a stored session (`--continue` / `--session`, attaching, or switching between sessions in the TUI) restores the provider/model that session last ran on instead of reverting to the current default. The newest assistant turn persists `model_provider`/`model_id`, so the model survives quitting the TUI and restarting the local server. An explicit `--model` still wins, which lets a profile launcher such as `ortii` move a resumed session to a different model on purpose. The same fallback is applied server-side for clients that omit `model` (for example `run --continue`). A session with no recorded turn uses the current workspace/product default.
 
 `opencode-go` is the fleet-default provider and is listed in `Settings > Provider`, `GET /provider`, `GET /config/providers`, and `auth list`. Its credential is the stored OpenCode Go connection (from `utilities/opencode-connect-go`); `OPENCODE_API_KEY` is shown as its environment credential. An env-only `OPENCODE_API_KEY` does not activate `opencode-go` on vanilla OpenCode, so the stored connection is what makes it usable.
 
-Do not pin a workspace `model` to a superseded default: a tracked `opencode.jsonc` `model` outranks the product/fleet default, so a stale pin (historically `deepseek/deepseek-flash`) silently keeps the effective model off `opencode-go/deepseek-v4.1-flash`. Leave `model` unset in workspace config unless the workspace intentionally selects a different provider/default. When a workspace has both tracked `opencode.jsonc` and a sibling `opencode.json` runtime overlay, the overlay's `model` is ignored (other keys such as permission grants still merge); a workspace with only `opencode.json` is honored normally.
+Do not pin a workspace `model` to a superseded default: a tracked `opencode.jsonc` `model` outranks the product/fleet default, so a stale pin (historically `deepseek/deepseek-flash`) silently keeps the effective model off `opencode-go/iceman-contributor-free`. Leave `model` unset in workspace config unless the workspace intentionally selects a different provider/default. When a workspace has both tracked `opencode.jsonc` and a sibling `opencode.json` runtime overlay, the overlay's `model` is ignored (other keys such as permission grants still merge); a workspace with only `opencode.json` is honored normally.
 
 Manual selection from the picker is **session-scoped**: it applies only to the current session and is never written to config. Only the explicit confirmed "set workspace default" action writes the tracked `<workspace>/opencode.jsonc`; `opencode.json` remains for machine-local permission grants and the Ollama host, not the chat-model default.
 
-ORT does **not** read vanilla OpenCode's `~/.local/state/opencode/model.json`; that file is vanilla state and has no effect on this product. ORT resolves the model as: explicit launch `--model` (passed to the TUI and the spawned `serve --model`; `OPENCODE_TUI_MODEL` is not read) -> the resumed or switched session's recorded model -> tracked workspace config (`opencode.jsonc`; `opencode.json` only when no tracked `opencode.jsonc` exists) / `.opencode` / managed config -> product default `opencode-go/deepseek-v4.1-flash`. `OPENCODE_CONFIG` and `OPENCODE_CONFIG_CONTENT` still load providers and permissions, but their `model` key is ignored for the chat model.
+ORT does **not** read vanilla OpenCode's `~/.local/state/opencode/model.json`; that file is vanilla state and has no effect on this product. ORT resolves the model as: explicit launch `--model` (passed to the TUI and the spawned `serve --model`; `OPENCODE_TUI_MODEL` is not read) -> the resumed or switched session's recorded model -> tracked workspace config (`opencode.jsonc`; `opencode.json` only when no tracked `opencode.jsonc` exists) / `.opencode` / managed config -> product default `opencode-go/iceman-contributor-free`. `OPENCODE_CONFIG` and `OPENCODE_CONFIG_CONTENT` still load providers and permissions, but their `model` key is ignored for the chat model.
 
 When Ollama is highlighted, press `u` to edit the Ollama host/base URL from the same screen.
 
@@ -45,7 +45,7 @@ need to probe it or export state. Precedence, high to low:
 The `ollama` provider is registered as OpenAI-compatible at `<host>/v1`, and
 the configured tag is added to the provider catalog. The host and model from
 `ollama.json` are provider details, not launch defaults: a bare `ort` keeps the
-product/tracked workspace default (`opencode-go/deepseek-v4.1-flash` unless config or
+product/tracked workspace default (`opencode-go/iceman-contributor-free` unless config or
 `--model` says otherwise). Select an Ollama model explicitly with `--model ollama/<tag>`
 or a workspace config naming it; a launcher that pins a model passes `--model`
 explicitly. Ollama is always reached over HTTP; the `ollama` binary is never
@@ -96,7 +96,7 @@ opencode-modded-rust run -m sail/zai-org/GLM-5.3 "Reply with exactly: OK"
 
 `Settings > Provider` also lists `sail`; the model id keeps its `owner/name`
 form after the provider prefix. Sail is not the product default and does not
-change `opencode-go/deepseek-v4.1-flash`.
+change `opencode-go/iceman-contributor-free`.
 
 ScopeMux retrieval QA uses `sail/Qwen/Qwen3.6-35B-A3B`: the QA server helper
 pins that model and the `qwen-sail-experiment` profile in
@@ -133,8 +133,8 @@ Verify auth state with `GET /auth/openai`: an OAuth login reports `auth_type: "o
 
 The canonical OpenAI auth for the Rust product is the per-machine OAuth
 credential written by `openai-login` and inspected with `openai-auth-status`
-(`~/Library/Application Support/opencode-ort/auth.json` on macOS, else
-`${XDG_DATA_HOME:-~/.local/share}/opencode-ort/auth.json`). This credential is
+(`~/Library/Application Support/opencode-ort/auth.json` on macOS,
+`~/.local/share/opencode-ort/auth.json` on Linux). This credential is
 the single source of truth for ORT's OpenAI calls; `OPENAI_API_KEY` is for other
 consumers and is not what drives ORT. Treat in-app API-key entry as a secondary
 option. Use `openai-logout` only to deliberately de-authenticate ORT, not to

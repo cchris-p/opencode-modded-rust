@@ -72,6 +72,8 @@ commit and policy version for both harnesses.
 - `FUTURE-PROOFING-001`
 - `FUTURE-PROOFING-006`
 - `DECISION-001`
+- `BENCH-001` cross-harness benchmark program (canonical method:
+  `wiki/harness-benchmarking.md`)
 - `wiki/agent-evaluation-strategy.md` (`#evaluation-tracks`)
 - `wiki/harness-substrate.md`
 

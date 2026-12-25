@@ -203,3 +203,22 @@ If implementing text-only retrieval:
 - PR #296 (`bug/BUG-120-text-only-scopemux-retrieval`) merged into `development`
   at merge commit `74102b5`.
 - Local and remote PR branch deleted; checkout returned to synced `development`.
+
+## Refinement resolution (2026-12-22, PR #297)
+
+- PR #297 was originally opened from the pre-#296 base with a parallel text-only
+  implementation plus candidate refinement; it conflicted with merged
+  `development`. Resolved by preserving the merged `development` behavior
+  (BUG-120 activation, SCOPE-024/025 telemetry, SCOPE-026 perf reader, and
+  core keyword pull search) and layering the still-relevant refinement:
+  - map search candidates drop empty-path relationship placeholders, dedupe
+    repeated hits keeping the highest score, rank deterministically, and cap to
+    one candidate per file (max 10);
+  - candidates not already attached receive bounded (240-char) source snippets;
+    attached files are not re-read/re-injected; the context reminder dedupes
+    path duplication in symbol/provenance and carries up to 400 chars of snippet;
+  - text-only workspace support requires at least one parseable source file
+    (prose-only workspaces fall back explicitly);
+  - task requests with an empty objective derive it from the prompt text.
+- Unit tests cover candidate dedupe/filter/rank/per-file cap, snippet bounds and
+  attached-file skipping, and text-only workspace support scanning.

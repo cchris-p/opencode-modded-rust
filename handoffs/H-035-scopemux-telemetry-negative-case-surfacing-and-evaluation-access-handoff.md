@@ -246,48 +246,60 @@ created for this handoff work:
 - Standards-owned `STD-246` remains the external archive ingest/query follow-up;
   `SCOPE-020` (owner live-usage gate) and `SCOPE-008` remain untouched.
 
+## Deployment and QA — 2026-12-22
+
+- Release PR #313 (`development -> main`) merged at `8f434a1`; immutable
+  `v0.1.27` published with all assets/checksums/manifest
+  (`scopemux_pin=015e7929c403592ca75176fc9888b2f83af8d51b`,
+  `queries_key=73aa2ff86776cc85`). The `Release` workflow's `macos-15` job was
+  cancelled by hosted capacity; `build (macos-oizg fallback)` and `publish`
+  succeeded (INFRA-018).
+- Fleet deploy report `standards-deploy-ort-20261222T152715Z.tsv`: active
+  reachable machines `jasper`, `webapps`, `matrillobase1`, `matrillosub1`,
+  `j8rsxy` verified at `8f434a1`; `matrillosub2`, `xp-farmer`, `panda-express`
+  unreachable/skipped; inactive `webappssub1`, `webappssub2`, `moldavite`
+  skipped. Deploy state is `v0.1.27 8f434a1`.
+- PR #297 was resolved against current `development` (preserving merged
+  BUG-120 activation, SCOPE-024/025 telemetry, SCOPE-026 perf reader, and core
+  keyword pull) and merged at `9badf86`; it carries the candidate
+  dedupe/rank/cap/snippet refinement and is **not** part of `v0.1.27`.
+- Merged-development QA passed for `SCOPE-024`, `SCOPE-025`, `SCOPE-026`, and
+  `BUG-129`; all four cards are in `done` with QA reports. `BUG-129` was also
+  verified on `matrillosub1` after restarting both ORT TUI/server instances on
+  `v0.1.27` (stuck plugin-host PIDs reaped; OpenAI/Codex OAuth `gpt-6-astra`
+  turn completed with `finish=stop`, `error=null`).
+
 ## Next Agent Instructions
 
-**Current state:** `development` is clean and synced with `origin/development`
-(release content at `d99b6e2`, version bump `c4dc9ed`; `main` is synced in to
-clear the release PR BEHIND state; workspace version `0.1.27`); `main` is still
-`bf401e2` (`v0.1.26`). PRs #311 (`SCOPE-024`/`SCOPE-025`) and #312 (`SCOPE-026`)
-are merged; `H-035` is `complete` and the three covered cards are in `qa`.
-`development` also now contains PR #314 (`BUG-129` plugin-host large-frame
-framing fix; card in `qa`), merged after `H-035` and therefore included in the
-release range. Production deploy PR #313 (`development -> main`, "Release v0.1.27: ScopeMux
-telemetry coverage, debug perf, and prompt history") is open and mergeable; it
-awaits **explicit owner approval for that specific release** before merge.
-Required checks were green on `c4dc9ed`/`d99b6e2` and are re-running after the
-final docs/sync commits.
+**Current state:** `development` is clean and synced at `9badf86` (includes PRs
+#311/#312/#314 and #297); `main` is at `8f434a1` (`v0.1.27`, released and
+deployed). `SCOPE-024`, `SCOPE-025`, `SCOPE-026`, and `BUG-129` are in `done`
+with recorded QA. `H-035` is complete.
 
-**Start here:** open PR #313 and confirm the owner explicitly approves deploying
-`v0.1.27`. If approved, merge PR #313 in
-https://github.com/cchris-p/opencode-modded-rust/pull/313.
+**Start here:** no remaining work for `H-035`. Next work is outside this
+handoff: `SCOPE-020` owner live-usage/QA gate (remains `todo`, owner-gated),
+standards-owned `STD-246` archive ingest/query follow-up, and `FEAT-037` live
+TUI QA on its card.
 
-**Verify:** before merge, `gh pr checks 313` and `gh pr view 313 --json
-state,mergeable`; after merge, watch the `Release` workflow on `main` and the
-`matrillobase1` `standards-deploy-ort-poll` status, confirm the `v0.1.27`
-manifest/assets/checksums, then verify active machines with
-`opencode-modded-rust version` and `opencode-modded-rust debug scopemux-queries`.
-Run merged-development QA for the three `qa` cards, including a read-only
-`opencode-modded-rust debug perf` smoke on a local store.
+**Verify:** `opencode-modded-rust version` on active machines should report
+`0.1.27`; `opencode-modded-rust debug perf` is read-only over the local JSONL
+store; deploy state/report on `matrillobase1` is
+`v0.1.27 8f434a1` / `standards-deploy-ort-20261222T152715Z.tsv`.
 
-**Known issues:** the `Native artifacts` preview workflow's macOS job was
-cancelled on the `development` push (`c4dc9ed`) due to hosted runner capacity.
-Existing ORT server/TUI on port 3187 was not started by this session and was
-left running.
+**Known issues:** the `Native artifacts` preview workflow's macOS job remains
+subject to hosted runner capacity; the `v0.1.27` release workflow conclusion is
+`failure` only because `macos-15` was cancelled, while the self-hosted fallback
+and `publish` succeeded. PR #297 landed after the release and will ship in the
+next stable release.
 
-**Gates:** explicit owner approval for PR #313; post-merge QA of `SCOPE-024`,
-`SCOPE-025`, and `SCOPE-026`; `SCOPE-020` owner live-usage/QA gate remains in
-effect and blocks `DECISION-*`; standards `STD-246` archive ingest/query remains
-external; `FEAT-037` live TUI QA remains pending on its card.
+**Gates:** `SCOPE-020` owner live-usage/QA gate remains in effect and blocks
+`DECISION-*`; standards `STD-246` archive ingest/query remains external;
+`FEAT-037` live TUI QA remains pending on its card.
 
-**Do not:** merge PR #313 without explicit approval for this release; treat
-`SCOPE-020` as passed or start `DECISION-*`; promote `SCOPE-020` or move
-`SCOPE-024..026` from `qa` to `done` without recorded QA; write to `main`
+**Do not:** treat `SCOPE-020` as passed or start `DECISION-*`; write to `main`
 directly.
 
-**References:** `boards/qa/` cards `SCOPE-024..026`, PRs #311/#312/#313,
-`wiki/agent-evaluation-strategy.md`, `docs/opencode-cli.md`,
-`docs/release-deployment.md`, `STD-246` (standards).
+**References:** `boards/done/` cards `SCOPE-024..026`, `BUG-129`, `BUG-120`;
+PRs #311/#312/#313/#314/#297; release `v0.1.27`; deploy report
+`standards-deploy-ort-20261222T152715Z.tsv`; `wiki/agent-evaluation-strategy.md`,
+`docs/opencode-cli.md`, `docs/release-deployment.md`, `STD-246` (standards).

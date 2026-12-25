@@ -5,8 +5,9 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: "invariants/message-queuing.md"
-status: "qa"
+status: "done"
 created: "2026-11-30"
+updated: "2026-12-24"
 ---
 
 # Acknowledge queued prompts so ingestion into the running agent is unambiguous
@@ -85,3 +86,16 @@ messages are distinguishable and no indicator is shown for ordinary prompts.
 - TUI visual check: send a prompt during a running turn and confirm the queued footer, then confirm
   it flips to "now being considered" when the run picks it up. Card remains in `qa` until owner
   confirms.
+
+## QA pass (2026-12-24) — PASSED
+
+- Owner live QA confirmed the queued-prompt acknowledgement indicator and
+  ingestion transition work correctly.
+- Automated: `cargo test -p opencode-tui --lib queued` passed (12/12),
+  including `queued_message_shows_acknowledgement_footer`,
+  `queued_snapshot_then_ingest_marks_acknowledged`,
+  `optimistic_queued_prompt_reconciled_by_content`, and
+  `normal_prompt_is_not_acknowledged`.
+- Integrated queue checks `scripts/qa/ort-qa.sh interrupt-queue` and
+  `scripts/qa/ort-qa.sh tui-interrupt-queue` passed.
+- Accepted as done.

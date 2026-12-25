@@ -252,3 +252,20 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
   confirmed at `opencode-modded-rust 0.1.25`.
 - Owner pre-drive QA for `SCOPE-021`/`SCOPE-022` and owner live-usage QA for
   `SCOPE-020` remain open on this card.
+
+## Work note — 2026-12-22 (v0.1.27 released + fleet deployed; SCOPE-024..026/BUG-129 QA)
+
+- Release PR #313 (`development -> main`) merged; immutable `v0.1.27` published
+  at `8f434a1` with all assets/checksums/manifest
+  (`scopemux_pin=015e7929c403592ca75176fc9888b2f83af8d51b`,
+  `queries_key=73aa2ff86776cc85`). Fleet deploy report
+  `standards-deploy-ort-20261222T152715Z.tsv`: `jasper`, `webapps`,
+  `matrillobase1`, `matrillosub1`, `j8rsxy` verified at `8f434a1`;
+  `matrillosub2`, `xp-farmer`, `panda-express` unreachable/skipped; inactive
+  `webappssub1`, `webappssub2`, `moldavite` skipped.
+- Merged-development QA passed for `SCOPE-024`, `SCOPE-025`, `SCOPE-026`, and
+  `BUG-129`; cards promoted `qa -> done` with recorded evidence. PR #297
+  (ScopeMux candidate refinement) merged into `development` (`9badf86`) after
+  the release, so it is not in `v0.1.27`.
+- Owner live-usage QA for `SCOPE-020` remains open; this card stays `todo` and
+  owner-gated.

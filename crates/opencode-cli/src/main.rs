@@ -24,7 +24,9 @@ use opencode_provider::{
     ProviderRegistry, StreamEvent,
 };
 use opencode_session::system::{EnvironmentContext, SystemPrompt};
-use opencode_storage::{Database, MessageRepository, SessionRepository, SessionRunRepository};
+use opencode_storage::{
+    canonical_ort_data_dir, Database, MessageRepository, SessionRepository, SessionRunRepository,
+};
 use opencode_tool::skill::list_available_skills;
 use opencode_tool::{registry::create_default_registry, ToolContext};
 use opencode_types::{
@@ -562,10 +564,14 @@ enum DebugCommands {
     Perf {
         #[arg(long, value_name = "FILE")]
         path: Option<PathBuf>,
-        #[arg(long, value_parser = ["turn", "tui", "runtime"], default_value = "turn")]
+        #[arg(long, value_parser = ["turn", "tui", "runtime", "task"], default_value = "turn")]
         record_type: String,
         #[arg(long, value_name = "SESSION_ID")]
         session: Option<String>,
+        #[arg(long, value_name = "HOSTNAME")]
+        hostname: Option<String>,
+        #[arg(long, value_name = "TASK_ID")]
+        task_id: Option<String>,
         #[arg(long, value_parser = ["scopemux", "generic", "none"])]
         provider: Option<String>,
         #[arg(long, value_name = "true|false")]
@@ -584,6 +590,62 @@ enum DebugCommands {
         since: Option<String>,
         #[arg(long, value_parser = ["summary", "json", "jsonl"], default_value = "summary")]
         format: String,
+    },
+    #[command(about = "Export governed, minimized retrieval telemetry (SCOPE-008)")]
+    PerfExport {
+        #[arg(long, value_name = "FILE")]
+        path: Option<PathBuf>,
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        #[arg(
+            long,
+            value_parser = ["public", "internal", "sensitive"],
+            default_value = "internal"
+        )]
+        sensitivity: String,
+        #[arg(long, default_value_t = false)]
+        training: bool,
+        #[arg(long, default_value_t = false)]
+        local_only: bool,
+        #[arg(long, value_parser = ["turn", "task", "tui", "runtime"], default_value = "turn")]
+        record_type: String,
+        #[arg(long, value_name = "SESSION_ID")]
+        session: Option<String>,
+        #[arg(long, value_name = "HOSTNAME")]
+        hostname: Option<String>,
+        #[arg(long, value_name = "TASK_ID")]
+        task_id: Option<String>,
+        #[arg(long, value_parser = ["scopemux", "generic", "none"])]
+        provider: Option<String>,
+        #[arg(long, value_name = "true|false")]
+        activated: Option<bool>,
+        #[arg(long, value_name = "LABEL")]
+        fallback_reason: Option<String>,
+        #[arg(long, value_name = "LABEL")]
+        skip_reason: Option<String>,
+        #[arg(long, value_name = "LABEL")]
+        freshness: Option<String>,
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
+        #[arg(long, value_name = "LABEL")]
+        representation: Option<String>,
+        #[arg(long, value_name = "RFC3339|UNIX_SECONDS")]
+        since: Option<String>,
+    },
+    #[command(about = "Delete local retrieval telemetry records and log a tombstone (SCOPE-008)")]
+    PerfPrune {
+        #[arg(long, value_name = "FILE")]
+        path: Option<PathBuf>,
+        #[arg(long, value_name = "SESSION_ID")]
+        session: Option<String>,
+        #[arg(long, value_name = "TASK_ID")]
+        task_id: Option<String>,
+        #[arg(long, value_name = "RFC3339|UNIX_SECONDS")]
+        older_than: Option<String>,
+        #[arg(long, value_name = "REASON")]
+        reason: Option<String>,
+        #[arg(long, value_name = "DIR")]
+        exports_dir: Option<PathBuf>,
     },
 }
 
@@ -1299,13 +1361,21 @@ async fn prepare_local_tui_server(
         &cors,
         model,
     )?;
-    let server = LocalTuiServer {
+    let mut server = LocalTuiServer {
         base_url: base_url.clone(),
         child: spawned.child,
         scope_unit: spawned.scope_unit,
         terminate_on_drop: true,
     };
-    wait_for_server_ready(&base_url, Duration::from_secs(90), None).await?;
+    let log_path = server_log_path();
+    wait_for_server_ready(
+        &base_url,
+        Duration::from_secs(90),
+        None,
+        Some(&mut server.child),
+        log_path.as_deref(),
+    )
+    .await?;
     Ok(server)
 }
 
@@ -1767,11 +1837,14 @@ async fn wait_for_server_ready(
     base_url: &str,
     timeout: Duration,
     server_handle: Option<&mut tokio::task::JoinHandle<anyhow::Result<()>>>,
+    server_child: Option<&mut Child>,
+    server_log: Option<&Path>,
 ) -> anyhow::Result<()> {
     let client = reqwest::Client::new();
     let start = tokio::time::Instant::now();
     let health = server_url(base_url, "/health");
     let mut server_handle = server_handle;
+    let mut server_child = server_child;
 
     loop {
         if let Some(handle) = server_handle.as_mut() {
@@ -1783,6 +1856,16 @@ async fn wait_for_server_ready(
                     Ok(Err(error)) => anyhow::bail!("Local server failed to start: {}", error),
                     Err(join_error) => anyhow::bail!("Local server task failed: {}", join_error),
                 }
+            }
+        }
+
+        // BUG-130: on the detached path a dead `serve` child used to be missed,
+        // leaving the TUI polling `/health` for the full 90 s before a generic
+        // timeout. Notice the exit immediately and surface the child's status
+        // plus the tail of its server log (the real SQLite/startup error).
+        if let Some(child) = server_child.as_deref_mut() {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(server_exit_error(base_url, status, server_log).await);
             }
         }
 
@@ -1799,6 +1882,54 @@ async fn wait_for_server_ready(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+const SERVER_EXIT_LOG_TAIL_LINES: usize = 20;
+
+/// Return the last bounded lines of the server log, if it has content.
+fn server_log_tail(path: &Path) -> Option<String> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    let lines: Vec<&str> = contents.lines().collect();
+    let start = lines.len().saturating_sub(SERVER_EXIT_LOG_TAIL_LINES);
+    let tail = lines[start..].join("\n");
+    let tail = tail.trim();
+    if tail.is_empty() {
+        None
+    } else {
+        Some(tail.to_string())
+    }
+}
+
+async fn server_exit_error(
+    base_url: &str,
+    status: std::process::ExitStatus,
+    server_log: Option<&Path>,
+) -> anyhow::Error {
+    let mut message = format!(
+        "Local server exited before becoming ready at {} ({})",
+        base_url, status
+    );
+    if let Some(path) = server_log {
+        // Let the pipe-drain thread flush the child's final output to the log.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut tail = server_log_tail(path);
+        for _ in 0..10 {
+            if tail.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            tail = server_log_tail(path);
+        }
+        match tail {
+            Some(tail) => {
+                message.push_str(&format!("\nServer log ({}):\n{}", path.display(), tail));
+            }
+            None => {
+                message.push_str(&format!("\nServer log: {}", path.display()));
+            }
+        }
+    }
+    anyhow::anyhow!(message)
 }
 
 /// Resolve Ollama configuration at startup and export it for the rest of the
@@ -3337,11 +3468,8 @@ fn truncate_text(input: &str, max_chars: usize) -> String {
     out
 }
 
-fn local_database_path() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("opencode")
-        .join("opencode.db")
+fn local_database_path() -> anyhow::Result<PathBuf> {
+    Ok(Database::get_database_path()?)
 }
 
 fn workspace_task_target_path() -> anyhow::Result<PathBuf> {
@@ -4163,11 +4291,17 @@ async fn handle_db_command(
     format: DbOutputFormat,
 ) -> anyhow::Result<()> {
     if matches!(action, Some(DbCommands::Path)) {
-        println!("{}", local_database_path().display());
+        println!("{}", local_database_path()?.display());
         return Ok(());
     }
 
-    let db_path = local_database_path();
+    let db_path = local_database_path()?;
+    if !db_path.is_file() {
+        anyhow::bail!(
+            "Canonical ORT database {} does not exist or is not a file; refusing to open it",
+            db_path.display()
+        );
+    }
     if let Some(query) = query {
         let mut args = vec![db_path.display().to_string()];
         match format {
@@ -4726,7 +4860,7 @@ async fn handle_uninstall_command(
     force: bool,
 ) -> anyhow::Result<()> {
     let mut targets = vec![
-        ("data", dirs::data_local_dir().map(|p| p.join("opencode"))),
+        ("data", canonical_ort_data_dir().ok()),
         ("cache", dirs::cache_dir().map(|p| p.join("opencode"))),
         ("config", dirs::config_dir().map(|p| p.join("opencode"))),
         ("state", dirs::state_dir().map(|p| p.join("opencode"))),
@@ -6363,6 +6497,8 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
             path,
             record_type,
             session,
+            hostname,
+            task_id,
             provider,
             activated,
             fallback_reason,
@@ -6386,6 +6522,8 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
             let query = opencode_util::perf::PerfQuery {
                 record_type,
                 session_id: session,
+                hostname,
+                task_id,
                 provider,
                 activated,
                 fallback_reason,
@@ -6407,6 +6545,105 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                 _ => anyhow::bail!("unsupported perf format: {format}"),
             }
         }
+        DebugCommands::PerfExport {
+            path,
+            out,
+            sensitivity,
+            training,
+            local_only,
+            record_type,
+            session,
+            hostname,
+            task_id,
+            provider,
+            activated,
+            fallback_reason,
+            skip_reason,
+            freshness,
+            profile,
+            representation,
+            since,
+        } => {
+            let resolved = opencode_util::perf::resolve_store_path(path.as_deref())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "could not resolve the local perf telemetry path; set OPENCODE_PERF_TELEMETRY_PATH or pass --path"
+                    )
+                })?;
+            let since_ms = match since {
+                Some(value) => Some(opencode_util::perf::parse_since_ms(&value)?),
+                None => None,
+            };
+            let query = opencode_util::perf::PerfQuery {
+                record_type,
+                session_id: session,
+                hostname,
+                task_id,
+                provider,
+                activated,
+                fallback_reason,
+                skip_reason,
+                freshness,
+                profile,
+                representation,
+                since_ms,
+            };
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0);
+            let manifest = opencode_util::perf::export_retrieval_samples(
+                &resolved,
+                &query,
+                &out,
+                &sensitivity,
+                training,
+                local_only,
+                now_ms,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&manifest)?);
+        }
+        DebugCommands::PerfPrune {
+            path,
+            session,
+            task_id,
+            older_than,
+            reason,
+            exports_dir,
+        } => {
+            let resolved = opencode_util::perf::resolve_store_path(path.as_deref())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "could not resolve the local perf telemetry path; set OPENCODE_PERF_TELEMETRY_PATH or pass --path"
+                    )
+                })?;
+            let older_than_ms = match older_than {
+                Some(value) => Some(opencode_util::perf::parse_since_ms(&value)?),
+                None => None,
+            };
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0);
+            let request = opencode_util::perf::PerfPruneRequest {
+                session_id: session,
+                task_id,
+                older_than_ms,
+                reason,
+            };
+            let report = opencode_util::perf::prune_perf_samples(&resolved, &request, now_ms)?;
+            let exports_removed = match exports_dir.as_deref() {
+                Some(dir) => opencode_util::perf::prune_expired_exports(dir, now_ms)?,
+                None => 0,
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "prune": report,
+                    "exports_removed": exports_removed,
+                }))?
+            );
+        }
     }
     Ok(())
 }
@@ -6427,6 +6664,37 @@ fn print_perf_summary(summary: &opencode_util::perf::PerfSummary) {
     println!("record_type: {}", summary.record_type);
     println!("samples: {}", summary.sample_count);
     println!("parse_errors: {}", summary.parse_error_count);
+    if summary.runtime_sample_count > 0 {
+        println!("runtime_samples: {}", summary.runtime_sample_count);
+        println!("cap_breaches: {}", summary.cap_breach_count);
+        for (host, host_summary) in &summary.by_hostname {
+            println!(
+                "host {host}: samples={} cap_breaches={} active_max={} rss_p50={} rss_p95={} rss_max={} total_rss_p50={} total_rss_p95={} total_rss_max={} peak_rss_max={} cap_mb={}",
+                host_summary.sample_count,
+                host_summary.cap_breach_count,
+                opt_u64(host_summary.active_session_count.max),
+                opt_f64(host_summary.server_rss_mb.p50),
+                opt_f64(host_summary.server_rss_mb.p95),
+                opt_f64(host_summary.server_rss_mb.max),
+                opt_f64(host_summary.total_rss_mb.p50),
+                opt_f64(host_summary.total_rss_mb.p95),
+                opt_f64(host_summary.total_rss_mb.max),
+                opt_u64(host_summary.server_peak_rss_mb_max),
+                opt_u64(host_summary.session_memory_max_mb_max),
+            );
+            for (active, bucket) in &host_summary.by_active_session_count {
+                println!(
+                    "host {host} active={active}: samples={} rss_p50={} rss_p95={} rss_max={} total_rss_p95={} total_rss_max={}",
+                    bucket.sample_count,
+                    opt_f64(bucket.server_rss_mb.p50),
+                    opt_f64(bucket.server_rss_mb.p95),
+                    opt_f64(bucket.server_rss_mb.max),
+                    opt_f64(bucket.total_rss_mb.p95),
+                    opt_f64(bucket.total_rss_mb.max),
+                );
+            }
+        }
+    }
     println!("retrieval_samples: {}", summary.retrieval_sample_count);
     println!(
         "retrieval_activated: true={} false={} absent={}",
@@ -6441,6 +6709,13 @@ fn print_perf_summary(summary: &opencode_util::perf::PerfSummary) {
         ("freshness", &summary.by_freshness),
         ("skip_reason", &summary.by_skip_reason),
         ("fallback_reason", &summary.by_fallback_reason),
+        ("task_stage", &summary.by_task_stage),
+        (
+            "task_verification_status",
+            &summary.by_task_verification_status,
+        ),
+        ("task_review_status", &summary.by_task_review_status),
+        ("task_reopened", &summary.by_task_reopened),
     ] {
         if !map.is_empty() {
             let values = map
@@ -6450,6 +6725,20 @@ fn print_perf_summary(summary: &opencode_util::perf::PerfSummary) {
                 .join(", ");
             println!("{label}: {values}");
         }
+    }
+    for (task_id, outcome) in &summary.tasks {
+        println!(
+            "task {task_id}: retrieval_turns={} activated={} stage={} verification={} review={} reopened={}",
+            outcome.retrieval_turn_count,
+            outcome.retrieval_activated_count,
+            outcome.task_stage.as_deref().unwrap_or("-"),
+            outcome.task_verification_status.as_deref().unwrap_or("-"),
+            outcome.task_review_status.as_deref().unwrap_or("-"),
+            outcome
+                .task_reopened
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+        );
     }
     println!(
         "retrieval_latency_ms: count={} p50={} p95={} max={}",
@@ -8427,13 +8716,13 @@ mod tests {
         assert_eq!(bare_run_model, None);
         assert_eq!(
             opencode_config::DEFAULT_MODEL,
-            "opencode-go/deepseek-v4.1-flash",
+            "opencode-go/iceman-contributor-free",
             "a bare run must keep the product default model"
         );
-        let explicit_model = Some("opencode-go/deepseek-v4.1-flash".to_string());
+        let explicit_model = Some("opencode-go/iceman-contributor-free".to_string());
         assert_eq!(
             explicit_model,
-            Some("opencode-go/deepseek-v4.1-flash".to_string())
+            Some("opencode-go/iceman-contributor-free".to_string())
         );
     }
 
@@ -8455,6 +8744,50 @@ mod tests {
         // `base` is held, so the next free port must be strictly greater.
         let free = find_available_port("127.0.0.1", base).unwrap();
         assert!(free > base);
+    }
+
+    #[tokio::test]
+    async fn wait_for_server_ready_fails_fast_when_child_exits() {
+        let log_path = std::env::temp_dir().join(format!(
+            "opencode-bug130-server-{}-{:?}.log",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(
+            &log_path,
+            "Starting opencode-modded-rust serve server on 127.0.0.1:3187\nError: Database connection error: error returned from database: (code: 11) database disk image is malformed\n",
+        )
+        .expect("write server log");
+        let mut child = ProcessCommand::new("sh")
+            .args(["-c", "exit 7"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn exiting child");
+
+        let started = Instant::now();
+        let err = wait_for_server_ready(
+            "http://127.0.0.1:1",
+            Duration::from_secs(30),
+            None,
+            Some(&mut child),
+            Some(&log_path),
+        )
+        .await
+        .expect_err("immediately exiting child must fail fast");
+
+        let rendered = err.to_string();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "should fail fast, took {:?}",
+            started.elapsed()
+        );
+        assert!(rendered.contains("exit status: 7"), "{rendered}");
+        assert!(
+            rendered.contains("database disk image is malformed"),
+            "{rendered}"
+        );
+        let _ = std::fs::remove_file(&log_path);
     }
 
     #[test]

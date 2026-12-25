@@ -55,10 +55,11 @@ ORT self-QA checks:
   tui-thinking-hidden  Reasoning is hidden on a fresh launch; `/thinking`
                    reveals it and persists the override. Regression net for
                    FEAT-089.
-  tui-mouse        Real TUI mouse flow on a scrolled session: click a message ->
-                   Message Actions -> Fork -> entry -> a new (fork #N) session
-                   becomes active with the source retained. Regression net for
-                   BUG-106 / BUG-107 / FEAT-095.
+  tui-mouse        Real TUI mouse flow on a scrolled session: assistant
+                   response offers Copy only; user prompt -> Message Actions ->
+                   Fork -> entry -> a new (fork #N) session becomes active with
+                   the source retained. Regression net for BUG-106 / BUG-107 /
+                   FEAT-095.
 EOF
 }
 

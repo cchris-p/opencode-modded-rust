@@ -62,17 +62,21 @@ pub fn build_request_with_prompt(
     prompt_text: &str,
     token_budget: usize,
 ) -> RetrievalRequest {
+    let prompt = prompt_text.trim();
     match &session.task {
         Some(task) => {
             let mut request = RetrievalRequest::from_task(task);
             request.seed_files = seed_files;
             request.token_budget = Some(token_budget);
+            if request.objective.trim().is_empty() && !prompt.is_empty() {
+                request.objective = prompt.to_string();
+            }
             request
         }
         None => {
             let stage = stage_retrieval(&TaskStage::Selected);
             let objective = if seed_files.is_empty() {
-                prompt_text.trim().to_string()
+                prompt.to_string()
             } else {
                 String::new()
             };
@@ -136,6 +140,17 @@ fn confidence_label(confidence: RetrievalConfidence) -> &'static str {
     }
 }
 
+/// Highest candidate confidence label for retrieval provenance (`SCOPE-008`).
+pub fn max_confidence_label(
+    candidates: &[opencode_types::RetrievalCandidate],
+) -> Option<&'static str> {
+    candidates
+        .iter()
+        .map(|candidate| candidate.confidence)
+        .max_by_key(|confidence| confidence_rank(*confidence))
+        .map(confidence_label)
+}
+
 pub(crate) fn representation_label(representation: RetrievalRepresentation) -> &'static str {
     match representation {
         RetrievalRepresentation::Search => "search",
@@ -187,17 +202,34 @@ pub fn retrieval_context_reminder(
             confidence_label(candidate.confidence),
             candidate.path
         );
+        let candidate_path = candidate
+            .path
+            .strip_prefix("file://")
+            .unwrap_or(&candidate.path);
         if let Some(symbol) = &candidate.symbol {
-            line.push_str(&format!(" :: {symbol}"));
+            let symbol_path = symbol.strip_prefix("file://").unwrap_or(symbol);
+            if !symbol.is_empty() && symbol_path != candidate_path {
+                line.push_str(&format!(" :: {symbol}"));
+            }
         }
-        line.push_str(&format!(" - {}", candidate.provenance));
+        let provenance = candidate
+            .provenance
+            .strip_prefix("file://")
+            .unwrap_or(&candidate.provenance);
+        let provenance_content = provenance
+            .strip_prefix("scopemux:")
+            .map(str::trim)
+            .unwrap_or(provenance);
+        if !provenance.trim().is_empty() && provenance_content != candidate_path {
+            line.push_str(&format!(" - {provenance}"));
+        }
         if let Some(snippet) = &candidate.snippet {
             let snippet: String = snippet
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
                 .chars()
-                .take(160)
+                .take(400)
                 .collect();
             if !snippet.is_empty() {
                 line.push_str(&format!(": {snippet}"));
@@ -980,5 +1012,16 @@ mod tests {
             assert_eq!(response.freshness, Some(freshness));
             assert_eq!(response.candidates.len(), 1);
         }
+    }
+
+    #[test]
+    fn max_confidence_label_returns_highest_candidate_label() {
+        assert_eq!(max_confidence_label(&[]), None);
+        let candidates = vec![
+            candidate(RetrievalConfidence::Low, "low.rs"),
+            candidate(RetrievalConfidence::Exact, "exact.rs"),
+            candidate(RetrievalConfidence::Medium, "medium.rs"),
+        ];
+        assert_eq!(max_confidence_label(&candidates), Some("exact"));
     }
 }

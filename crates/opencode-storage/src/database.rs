@@ -55,6 +55,57 @@ pub struct Database {
 
 pub type SqliteTransaction<'a> = Transaction<'a, Sqlite>;
 
+/// True when a SQLite failure means the on-disk store is unusable rather than
+/// transient contention or a permission problem. Matches the SQLite result
+/// codes for corruption (`11`), not-a-database (`26`), and encrypted files.
+fn is_corrupt_database_error(err: &DatabaseError) -> bool {
+    let message = err.to_string().to_ascii_lowercase();
+    message.contains("malformed")
+        || message.contains("not a database")
+        || message.contains("file is encrypted")
+        || message.contains("(code: 11)")
+        || message.contains("(code: 26)")
+}
+
+/// Move a malformed database and its WAL/SHM sidecars aside so a fresh store
+/// can be created in place. The original bytes are preserved under a
+/// timestamped `.corrupt-*` name for later recovery or migration.
+fn quarantine_database_files(db_path: &Path) -> Result<PathBuf, DatabaseError> {
+    let timestamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let mut destination_os = db_path.as_os_str().to_os_string();
+    destination_os.push(format!(".corrupt-{}", timestamp));
+    let mut destination = PathBuf::from(destination_os);
+    let mut counter = 1u32;
+    while destination.exists() {
+        let mut candidate_os = db_path.as_os_str().to_os_string();
+        candidate_os.push(format!(".corrupt-{}-{}", timestamp, counter));
+        destination = PathBuf::from(candidate_os);
+        counter += 1;
+    }
+
+    std::fs::rename(db_path, &destination).map_err(|e| {
+        DatabaseError::ConnectionError(format!(
+            "failed to quarantine malformed database {}: {}",
+            db_path.display(),
+            e
+        ))
+    })?;
+
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar_os = db_path.as_os_str().to_os_string();
+        sidecar_os.push(suffix);
+        let sidecar = PathBuf::from(sidecar_os);
+        if !sidecar.exists() {
+            continue;
+        }
+        let mut moved_os = destination.as_os_str().to_os_string();
+        moved_os.push(suffix);
+        let _ = std::fs::rename(&sidecar, PathBuf::from(moved_os));
+    }
+
+    Ok(destination)
+}
+
 impl Database {
     pub async fn new() -> Result<Self, DatabaseError> {
         let db_path = Self::get_database_path()?;
@@ -66,19 +117,52 @@ impl Database {
     ///
     /// Shared by [`Database::new`] and tests that need to exercise multiple
     /// connections against the same file.
+    ///
+    /// BUG-131: only the pre-provisioned canonical store may be opened. A
+    /// missing file fails loudly instead of creating a new store at another
+    /// path. BUG-130: an existing but malformed/unreadable store is quarantined
+    /// aside under a timestamped `.corrupt-*` name and a fresh empty store is
+    /// created in its place; the quarantined file is preserved for off-product
+    /// recovery/migration instead of being silently dropped.
     pub async fn open(db_path: impl Into<PathBuf>) -> Result<Self, DatabaseError> {
         let db_path = db_path.into();
 
-        if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| DatabaseError::ConnectionError(e.to_string()))?;
+        if !db_path.is_file() {
+            return Err(DatabaseError::ConnectionError(format!(
+                "Canonical local database {} does not exist or is not a file; refusing to start (no fallback path)",
+                db_path.display()
+            )));
         }
 
         info!("Connecting to database at {}", db_path.display());
 
+        match Self::connect_and_migrate(&db_path).await {
+            Ok(db) => Ok(db),
+            Err(err) if is_corrupt_database_error(&err) && db_path.exists() => {
+                let quarantined = quarantine_database_files(&db_path)?;
+                eprintln!(
+                    "Local database {} was unusable ({}); moved it to {} and starting with a fresh database",
+                    db_path.display(),
+                    err,
+                    quarantined.display()
+                );
+                std::fs::File::create(&db_path).map_err(|e| {
+                    DatabaseError::ConnectionError(format!(
+                        "failed to create fresh database {}: {}",
+                        db_path.display(),
+                        e
+                    ))
+                })?;
+                Self::connect_and_migrate(&db_path).await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn connect_and_migrate(db_path: &Path) -> Result<Self, DatabaseError> {
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
-            .connect_with(Self::connect_options(&db_path))
+            .connect_with(Self::connect_options(db_path))
             .await
             .map_err(|e| DatabaseError::ConnectionError(e.to_string()))?;
 
@@ -100,7 +184,7 @@ impl Database {
     fn connect_options(db_path: &Path) -> SqliteConnectOptions {
         SqliteConnectOptions::new()
             .filename(db_path)
-            .create_if_missing(true)
+            .create_if_missing(false)
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .busy_timeout(CONCURRENT_WRITER_BUSY_TIMEOUT)
@@ -197,26 +281,47 @@ impl Database {
         Ok(())
     }
 
-    /// Resolve the path of the shared `opencode.db`.
+    /// Resolve the canonical path of the ORT session database.
     ///
-    /// `OPENCODE_DATA_DIR`, when set to a non-empty value, names the directory
-    /// that holds the database file. Honoring it keeps ORT's session store
-    /// separate from vanilla `opencode`'s on hosts that run both harnesses.
-    /// When the variable is unset (or blank) the historical default,
-    /// `dirs::data_local_dir()/opencode/opencode.db`, is preserved.
+    /// BUG-131: there is exactly one canonical ORT data directory per platform
+    /// and no `OPENCODE_DATA_DIR` override:
+    /// - macOS: `~/Library/Application Support/opencode-ort/opencode.db`
+    /// - Linux: `~/.local/share/opencode-ort/opencode.db`
+    ///
+    /// The store is expected to be provisioned on the machine; opening a
+    /// missing file fails loudly rather than creating or falling back to
+    /// another location.
     pub fn get_database_path() -> Result<PathBuf, DatabaseError> {
-        if let Ok(value) = std::env::var("OPENCODE_DATA_DIR") {
-            let value = value.trim();
-            if !value.is_empty() {
-                return Ok(PathBuf::from(value).join("opencode.db"));
-            }
-        }
+        Ok(canonical_ort_data_dir()?.join("opencode.db"))
+    }
+}
 
-        let data_dir = dirs::data_local_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("opencode");
+/// Canonical ORT data directory, hardcoded per platform from the home
+/// directory. No environment override and no cross-platform fallback path.
+pub fn canonical_ort_data_dir() -> Result<PathBuf, DatabaseError> {
+    let home = dirs::home_dir().ok_or_else(|| {
+        DatabaseError::ConnectionError(
+            "could not resolve the home directory for the canonical ORT data directory".to_string(),
+        )
+    })?;
 
-        Ok(data_dir.join("opencode.db"))
+    #[cfg(target_os = "macos")]
+    {
+        Ok(home
+            .join("Library")
+            .join("Application Support")
+            .join("opencode-ort"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Ok(home.join(".local").join("share").join("opencode-ort"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = home;
+        Err(DatabaseError::ConnectionError(
+            "unsupported platform for the canonical ORT data directory".to_string(),
+        ))
     }
 }
 
@@ -243,9 +348,14 @@ mod tests {
         }
     }
 
+    fn create_empty_db_file(path: &Path) {
+        std::fs::File::create(path).expect("create empty db file");
+    }
+
     #[tokio::test]
     async fn shared_database_uses_wal_and_busy_timeout() {
         let path = temp_db_path("pragmas");
+        create_empty_db_file(&path);
         let db = Database::open(&path).await.expect("open database");
 
         let (journal_mode,): (String,) = sqlx::query_as("PRAGMA journal_mode")
@@ -288,6 +398,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_writer_waits_for_lock_instead_of_failing() {
         let path = temp_db_path("concurrent");
+        create_empty_db_file(&path);
         let db_a = Database::open(&path).await.expect("open first database");
         let db_b = Database::open(&path).await.expect("open second database");
 
@@ -328,6 +439,102 @@ mod tests {
 
         drop(db_a);
         drop(db_b);
+        remove_db_files(&path);
+    }
+
+    #[tokio::test]
+    async fn malformed_database_is_quarantined_and_starts_fresh() {
+        let path = temp_db_path("malformed");
+        let garbage = b"this is not a sqlite database, just garbage bytes".repeat(64);
+        std::fs::write(&path, &garbage).expect("write malformed database");
+
+        let db = Database::open(&path)
+            .await
+            .expect("malformed database should start fresh");
+
+        let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+            .fetch_one(db.pool())
+            .await
+            .expect("fresh store has migrated sessions table");
+        assert_eq!(count, 0);
+
+        let mut quarantined = None;
+        let prefix = format!("{}.", path.file_name().unwrap().to_string_lossy());
+        for entry in std::fs::read_dir(path.parent().unwrap()).expect("read temp dir") {
+            let entry = entry.expect("dir entry");
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(&prefix) && name.contains(".corrupt-") {
+                quarantined = Some(entry.path());
+                break;
+            }
+        }
+        let quarantined = quarantined.expect("malformed database is preserved aside");
+        assert_eq!(
+            std::fs::read(&quarantined).expect("read quarantined database"),
+            garbage
+        );
+        assert!(
+            path.exists(),
+            "fresh database replaces the quarantined path"
+        );
+
+        drop(db);
+        let _ = std::fs::remove_file(quarantined);
+        remove_db_files(&path);
+    }
+
+    #[tokio::test]
+    async fn missing_database_fails_loud_and_is_not_created() {
+        let path = temp_db_path("missing");
+        assert!(!path.exists());
+
+        let err = Database::open(&path)
+            .await
+            .err()
+            .expect("missing canonical store must fail loudly");
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("does not exist"),
+            "unexpected error: {rendered}"
+        );
+        assert!(
+            rendered.contains(&path.display().to_string()),
+            "error must name the canonical path: {rendered}"
+        );
+        assert!(
+            !path.exists(),
+            "opening a missing store must not create a new database"
+        );
+    }
+
+    #[tokio::test]
+    async fn cleared_store_reopens_cleanly_after_swap() {
+        let path = temp_db_path("cleared");
+        create_empty_db_file(&path);
+        let db = Database::open(&path)
+            .await
+            .expect("provisioned store opens");
+        let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+            .fetch_one(db.pool())
+            .await
+            .expect("migrated store");
+        assert_eq!(count, 0);
+        drop(db);
+
+        // Simulate the whole-file archive-reset swap: the store and sidecars
+        // are replaced by a fresh empty file at the same canonical path.
+        remove_db_files(&path);
+        create_empty_db_file(&path);
+        let db = Database::open(&path)
+            .await
+            .expect("cleared store reopens cleanly");
+        let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+            .fetch_one(db.pool())
+            .await
+            .expect("cleared store migrated");
+        assert_eq!(count, 0);
+
+        drop(db);
         remove_db_files(&path);
     }
 }

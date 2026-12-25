@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "docs/provider-setup.md"
-status: "qa"
+status: "done"
 created: "2026-12-22"
 updated: "2026-12-22"
 ---
@@ -102,7 +102,8 @@ host wedges.
 
 - PR: https://github.com/cchris-p/opencode-modded-rust/pull/314 (base
   `development`).
-- Merge: pending.
+- Merge: PR #314 merged into `development` (`c4d1a6a`); included in
+  `v0.1.27` (`8f434a1`) and deployed to the fleet 2026-12-22.
 
 ## QA Handoff
 
@@ -118,5 +119,36 @@ host wedges.
 
 ## Disposition
 
-Fix ready for QA — PR #314 merged to `development`? pending (recorded in
-PR / Merge and deployment evidence sections).
+Fixed and QA-verified on the `v0.1.27` fleet deploy; card promoted `qa -> done`
+2026-12-22 (see QA Report below).
+
+## QA Report — 2026-12-22 (v0.1.27 fleet deploy)
+
+- Release: `v0.1.27` published from `main` commit
+  `8f434a15eaf3c56f2f9f17cddbf312004d2ba2d0`; manifest/assets/checksums
+  verified (`scopemux_pin=015e7929c403592ca75176fc9888b2f83af8d51b`,
+  `queries_key=73aa2ff86776cc85`).
+- Fleet deploy report `standards-deploy-ort-20261222T152715Z.tsv`: active
+  reachable machines `jasper`, `webapps`, `matrillobase1`, `matrillosub1`,
+  `j8rsxy` verified at `8f434a1`; `matrillosub2`, `xp-farmer`,
+  `panda-express` unreachable/skipped; inactive `webappssub1`,
+  `webappssub2`, `moldavite` skipped.
+- `matrillosub1`: `~/.local/share/ort/bin/current` -> `8f434a1`;
+  `opencode-modded-rust version` = `0.1.27`.
+- Restarted both ORT TUI/server instances on `matrillosub1` (ports 3187 and
+  3188, including affected session `ses_7ea97a6ae4ba4744b4da8d2bfba0c436`) on
+  the new binary with the standards environment (`OPENCODE_DATA_DIR=.../opencode-ort`,
+  bun on PATH). Old stuck plugin-host PIDs `461157` and `3821402` are gone; new
+  plugin-host children are healthy (~3-5% CPU).
+- `~/.cache/opencode/plugin-host.ts` now contains the queued stdin
+  `data`-listener reader (`process.stdin.on("data"` at line 88; no
+  `stdin.resume()`/`reader.once("readable")`).
+- Direct harness against the deployed cached host script with the builtin Codex
+  auth plugin and a local streaming endpoint: 10,000-byte body completed in
+  0.013s and 200,000-byte body in 0.056s; both returned the stream result and
+  `auth.fetch.stream.end`.
+- OpenAI/Codex OAuth turn on restarted server `127.0.0.1:3188`, new session
+  `ses_b89cd4ab7b8246fbbbaef65735b9fe3a`, model `openai/gpt-6-astra`:
+  accepted `status=started`, completed in 4s with assistant `finish=stop`,
+  `error=null`; server log has no `plugin response timeout` or provider error.
+- Result: **PASS**; card promoted `qa -> done`.

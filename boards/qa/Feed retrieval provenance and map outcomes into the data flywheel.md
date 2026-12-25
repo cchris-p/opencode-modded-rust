@@ -5,8 +5,9 @@ priority: "P2"
 type: "feature"
 area: "SCOPE"
 spec: "wiki/workspace-intelligence.md"
-status: "todo"
+status: "qa"
 created: "2026-10-24"
+updated: "2026-12-22"
 ---
 
 # Feed retrieval provenance and map outcomes into the data flywheel
@@ -69,3 +70,37 @@ useful. The decision log covers decisions; retrieval needs the same treatment.
 - `wiki/decision-log-egress.md`
 - `wiki/workspace-intelligence.md`
 - `invariants/workspace-intelligence.md`
+
+## Implementation note — 2026-12-22 (SCOPE-008 refined onto existing perf telemetry)
+
+SCOPE-023/024/025/026 already provide the per-turn retrieval emit, negative-case
+labels, transcript metadata, and local read surface. SCOPE-008 therefore extends
+that same text-free contract instead of adding a second store:
+
+- Additive `PerfSample` fields: `retrieval_provider_version`,
+  `retrieval_map_schema_version`, `retrieval_max_confidence`,
+  `retrieval_plan_signal_count`, and the outcome join `task_id`, `task_stage`,
+  `task_verification_status`, `task_review_status`, `task_reopened`
+  (`PERF_SCHEMA_VERSION` stays 1).
+- `record_type = "task"` outcome snapshots emitted on task-state transitions
+  (`set_task`, `advance_task`, `complete`); turn samples carry the current task
+  join. Join by `session_id` + `task_id`. Labels/ids only — no objective, notes,
+  prompts, code, or candidate paths.
+- `debug perf` filters by `--task-id` and the `tasks` summary joins per-task
+  retrieval usage (turns, activations, providers, fallbacks, candidate/injected
+  tokens) with the latest task outcome.
+- Governed export `debug perf-export`: allowlisted minimized JSONL, drops
+  host-identifying paths, manifest with schema/policy version/sensitivity/
+  training flag/retention/delete-after; `secret` always denied, `sensitive`
+  excluded from non-local training, owner-only file permissions
+  (`wiki/decision-log-egress.md`).
+- Retention/deletion `debug perf-prune`: atomic rewrite, requires a selector,
+  preserves malformed lines, appends a text-free deletion tombstone
+  (`retrieval-deletion/v1`), and prunes expired export manifests.
+
+Prepared in worktree branch `feature/SCOPE-008-retrieval-outcome-flywheel`.
+Verification so far: `cargo test -p opencode-util --lib perf` (12 passed),
+`cargo test -p opencode-session --lib perf` (8 passed), `max_confidence` test
+passed, `cargo check -p opencode-session -p opencode-cli` passed, `cargo fmt
+--all --check` passed. Pending: PR merge to `development`, merged-development QA,
+and the STD-246 archive ingest/query surface (extended to these fields).

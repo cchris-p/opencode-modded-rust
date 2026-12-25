@@ -5,8 +5,9 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/message-queuing.md"
-status: "qa"
+status: "done"
 created: "2026-12-02"
+updated: "2026-12-24"
 ---
 
 # Queued prompt sent while the agent is thinking renders above the thinking block
@@ -109,3 +110,14 @@ deviation.
   confirm the queued prompt renders below the thinking block with the `QUEUED` badge and the
   acknowledgement footer until the run consumes it.
 
+## QA pass (2026-12-24) — PASSED
+
+- Owner live QA confirmed queued-message rendering/order works correctly.
+- Automated: `cargo test -p opencode-tui --lib queued` passed (12/12),
+  including `queued_message_renders_below_a_live_thinking_block`,
+  `queued_messages_render_below_the_live_assistant_turn`, and
+  `queued_message_stays_below_a_finalized_tool_call_turn`.
+- Queue/lifecycle integration: `scripts/qa/ort-qa.sh interrupt-queue` and
+  `scripts/qa/ort-qa.sh tui-interrupt-queue` passed; server queue tests passed
+  (21/21).
+- Accepted as done.

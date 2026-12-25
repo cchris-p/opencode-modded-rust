@@ -32,7 +32,7 @@ standards launcher cleanup (`STD-235`).
 
 ### The product default is product-owned, not inherited from vanilla
 - Rule: ORT's default chat model is the compiled constant `DEFAULT_MODEL`
-  (`opencode-go/deepseek-v4.1-flash`), and a parity test asserts it matches the
+  (`opencode-go/iceman-contributor-free`), and a parity test asserts it matches the
   centralized standards base (`opencode/opencode.base.json`, resolved via
   `$OPENCODE_STANDARDS_DIR` or `~/standards/opencode/opencode.base.json`,
   skipped cleanly when absent). The `model` key loaded from the global config is

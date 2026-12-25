@@ -63,12 +63,16 @@ It is distinct from:
     a blank Home. Regression net for BUG-085.
   - `tui-thinking-hidden` - reasoning is hidden on a fresh isolated launch and
     `/thinking` persists the visibility override. Regression net for FEAT-089.
-  - `tui-mouse` - the real TUI mouse path on a long, scrolled session: a left
-    click on a visible earlier message opens Message Actions, clicking Fork
-    opens the fork dialog, and clicking an entry creates and switches to a new
-    `(fork #N)` session while the source is retained. Regression net for
-    BUG-106 (wrong-line click mapping), BUG-107 (dialogs not mouse-operable),
-    and FEAT-095.
+  - `tui-mouse` - the real TUI mouse path on a long, scrolled session: clicking
+    an assistant response opens Message Actions with Copy only (no Fork on
+    agent responses/thinking/tool calls); clicking a visible earlier user
+    message opens Message Actions with Copy + Fork; clicking Fork opens the
+    fork dialog, and clicking an entry creates and switches to a new
+    `(fork #N)` session while the source is retained. The check then restarts
+    the server on the same isolated store and verifies both source and fork
+    reload with independent message IDs and their expected histories.
+    Regression net for BUG-106 (wrong-line click mapping), BUG-107 (dialogs not
+    mouse-operable), BUG-123 (fork durable identity/history), and FEAT-095.
 
 ## Usage
 
@@ -98,10 +102,13 @@ scripts/qa/ort-qa.sh all
 
 `tui-mouse` seeds a multi-turn session, scrolls the attached TUI to the bottom
 with `/bottom`, and injects raw SGR left-click events (`ESC [ < 0 ; COL ; ROW M`
-/ `m`) into the tmux pane. It asserts the click resolves the exact message, that
-the Message Actions and Fork Session dialogs are operable by mouse, and that the
-fork creates and switches to a new `(fork #N)` session while the source
-remains. Set `QA_MOUSE_SEED_TURNS` to change the seeded turn count (default 24).
+/ `m`) into the tmux pane. It asserts an assistant response offers Copy only
+(no Fork), a user prompt offers Copy + Fork, the click resolves the exact
+message, the Message Actions and Fork Session dialogs are operable by mouse, and
+the fork creates and switches to a new `(fork #N)` session while the source
+remains. It also restarts the server on the same isolated store and asserts the
+source and fork hydrate with independent message IDs and boundaries (BUG-123).
+Set `QA_MOUSE_SEED_TURNS` to change the seeded turn count (default 24).
 
 `interrupt` runs two scenarios: continuous reasoning streaming (abort mid-stream)
 and a quiet thinking phase (abort while no output is arriving). `tui-interrupt`

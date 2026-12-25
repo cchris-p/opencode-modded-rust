@@ -128,7 +128,9 @@ ort session find "headless guide"
 ort session inspect ses_abc123 --full
 ```
 
-DB path: `~/.local/share/opencode/opencode.db` (`ort db path`).
+DB path: `~/Library/Application Support/opencode-ort/opencode.db` on macOS or
+`~/.local/share/opencode-ort/opencode.db` on Linux (`ort db path`). The path is
+hardcoded per platform; `OPENCODE_DATA_DIR` is ignored.
 
 ### Raw HTTP equivalents
 

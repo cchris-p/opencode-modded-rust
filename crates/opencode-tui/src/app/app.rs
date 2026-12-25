@@ -2901,7 +2901,6 @@ impl App {
                 let line = sv.scroll_offset() + usize::from(clamped - area.y);
                 if let Some(ts) = self.transcript_selection.as_mut() {
                     ts.update_cursor(line, pointer_col);
-                    ts.mark_scrolled();
                 }
             }
         }
@@ -6123,24 +6122,16 @@ impl App {
             // matching standard terminal selection behavior (like opentui).
             if selection.is_active() {
                 use ratatui::style::Color;
-                let content_select = transcript_selection.filter(|ts| ts.scrolled());
                 for y in area.y..area.y + area.height {
                     for x in area.x..area.x + area.width {
-                        let selected = if let (Some(ts), Some(transcript_area)) =
-                            (content_select, transcript_area)
-                        {
-                            if y < transcript_area.y
-                                || y >= transcript_area.y.saturating_add(transcript_area.height)
-                            {
-                                false
-                            } else {
-                                let line = transcript_scroll_offset
-                                    .saturating_add(usize::from(y - transcript_area.y));
-                                ts.is_selected(line, x)
-                            }
-                        } else {
-                            selection.is_selected(y, x)
-                        };
+                        let selected = screen_cell_is_selected(
+                            x,
+                            y,
+                            transcript_area,
+                            transcript_scroll_offset,
+                            transcript_selection,
+                            selection,
+                        );
                         if !selected {
                             continue;
                         }
@@ -6187,6 +6178,29 @@ impl App {
         }
         Ok(())
     }
+}
+
+/// Whether a rendered screen cell lies inside the active selection.
+///
+/// Transcript selections are anchored in content-line coordinates so the
+/// highlight stays on the selected text as the transcript scrolls. Screen
+/// coordinate selections are only used for non-transcript surfaces.
+fn screen_cell_is_selected(
+    x: u16,
+    y: u16,
+    transcript_area: Option<ratatui::layout::Rect>,
+    transcript_scroll_offset: usize,
+    transcript_selection: Option<&ContentSelection>,
+    screen_selection: &Selection,
+) -> bool {
+    if let (Some(ts), Some(area)) = (transcript_selection, transcript_area) {
+        if y < area.y || y >= area.y.saturating_add(area.height) {
+            return false;
+        }
+        let line = transcript_scroll_offset.saturating_add(usize::from(y - area.y));
+        return ts.is_selected(line, x);
+    }
+    screen_selection.is_selected(y, x)
 }
 
 /// Build clipboard text for a transcript selection from accumulated content
@@ -7292,22 +7306,25 @@ fn message_text(message: &Message) -> String {
 
 /// Items shown in the Message Actions menu. ORT intentionally omits vanilla's
 /// "Jump to" and "Revert" (the owner uses Fork/Copy, not jump or revert);
-/// timeline/keyboard jump still exist. The menu is Copy + Fork only.
+/// timeline/keyboard jump still exist. Copy is available on every selectable
+/// message; Fork is offered only for user prompts, never for assistant
+/// responses, thinking blocks, or tool calls.
 fn message_action_items(is_user: bool, has_text: bool) -> Vec<MessageActionItem> {
-    vec![
-        MessageActionItem {
-            action: MessageAction::Copy,
-            label: "Copy",
-            description: "message text to clipboard",
-            enabled: has_text,
-        },
-        MessageActionItem {
+    let mut items = vec![MessageActionItem {
+        action: MessageAction::Copy,
+        label: "Copy",
+        description: "message text to clipboard",
+        enabled: has_text,
+    }];
+    if is_user {
+        items.push(MessageActionItem {
             action: MessageAction::Fork,
             label: "Fork",
             description: "create a new session",
-            enabled: is_user,
-        },
-    ]
+            enabled: true,
+        });
+    }
+    items
 }
 
 fn timeline_entries_from_messages(msgs: &[Message]) -> Vec<TimelineEntry> {
@@ -7414,7 +7431,7 @@ mod tests {
     }
 
     #[test]
-    fn message_actions_offer_copy_and_fork_only() {
+    fn message_actions_offer_copy_everywhere_and_fork_only_for_user_prompts() {
         let user = message_action_items(true, true);
         let actions: Vec<MessageAction> = user.iter().map(|item| item.action).collect();
         assert_eq!(actions, vec![MessageAction::Copy, MessageAction::Fork]);
@@ -7426,11 +7443,22 @@ mod tests {
 
         let user_without_text = message_action_items(true, false);
         assert!(!user_without_text[0].enabled, "Copy disabled without text");
+        assert!(
+            user_without_text[1].enabled,
+            "Fork remains enabled for a user message"
+        );
 
         let assistant = message_action_items(false, true);
+        let assistant_actions: Vec<MessageAction> =
+            assistant.iter().map(|item| item.action).collect();
+        assert_eq!(
+            assistant_actions,
+            vec![MessageAction::Copy],
+            "Fork must not be shown for assistant responses, thinking, or tool calls"
+        );
         assert!(
-            !assistant[1].enabled,
-            "Fork is disabled for a non-user message"
+            assistant[0].enabled,
+            "Copy remains available on an assistant message"
         );
     }
 
@@ -7461,11 +7489,11 @@ mod tests {
         first.model = Some("ollama/inkling-2-mini:latest".to_string());
         let tool_output = message_with_role("msg_tool", MessageRole::Assistant, "tool output");
         let mut second = assistant_message(Vec::new());
-        second.model = Some("opencode-go/deepseek-v4.1-flash".to_string());
+        second.model = Some("opencode-go/iceman-contributor-free".to_string());
 
         assert_eq!(
             session_model_from_messages(&[user, first, tool_output, second]).as_deref(),
-            Some("opencode-go/deepseek-v4.1-flash")
+            Some("opencode-go/iceman-contributor-free")
         );
     }
 
@@ -8039,6 +8067,61 @@ mod tests {
 
         let text = compose_transcript_selection(&selection, &lines, &copy_rows);
         assert_eq!(text, "hello");
+    }
+
+    #[test]
+    fn transcript_selection_highlight_stays_pinned_to_content_when_scrolled() {
+        let area = ratatui::layout::Rect {
+            x: 0,
+            y: 2,
+            width: 40,
+            height: 10,
+        };
+
+        let mut screen_selection = Selection::new();
+        screen_selection.start(7, 0);
+        screen_selection.update(7, 4);
+        screen_selection.finalize();
+
+        let mut content_selection = ContentSelection::new(5, 0);
+        content_selection.update_cursor(5, 4);
+
+        // At scroll offset 0, content line 5 is on screen row 7.
+        assert!(screen_cell_is_selected(
+            0,
+            7,
+            Some(area),
+            0,
+            Some(&content_selection),
+            &screen_selection,
+        ));
+        assert!(!screen_cell_is_selected(
+            0,
+            6,
+            Some(area),
+            0,
+            Some(&content_selection),
+            &screen_selection,
+        ));
+
+        // After scrolling down three lines, the same selected content is on
+        // row 4 and the old screen row must no longer be highlighted.
+        assert!(screen_cell_is_selected(
+            0,
+            4,
+            Some(area),
+            3,
+            Some(&content_selection),
+            &screen_selection,
+        ));
+        assert!(!screen_cell_is_selected(
+            0,
+            7,
+            Some(area),
+            3,
+            Some(&content_selection),
+            &screen_selection,
+        ));
     }
 
     fn question_step(text: &str) -> ApiQuestionPromptInfo {

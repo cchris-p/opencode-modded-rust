@@ -10,10 +10,12 @@
 # Flow:
 #   1. seed a long session (many completed turns) so the transcript scrolls;
 #   2. attach the TUI, `/bottom` to the newest content;
-#   3. inject a left click on a visible earlier user message;
-#   4. assert Message Actions is visible with Revert/Copy/Fork;
-#   5. click Fork -> assert Fork Session dialog;
-#   6. click that message's entry -> assert a new (fork #N) session is created,
+#   3. click a visible assistant response -> assert Message Actions offers Copy
+#      only (no Fork on agent responses/thinking/tool calls); close it;
+#   5. click a visible earlier user message -> assert Message Actions is visible
+#      with Copy/Fork;
+#   6. click Fork -> assert Fork Session dialog;
+#   7. click that message's entry -> assert a new (fork #N) session is created,
 #      the source is retained, and the active view switched (the forked prompt is
 #      prefilled with the selected message while the fork itself excludes it).
 #
@@ -66,6 +68,19 @@ pane_wait_for() {
   local needle="$1" timeout="${2:-$QA_MOUSE_TIMEOUT}" i
   for i in $(seq 1 $((timeout * 5))); do
     if capture_pane | grep -qF -- "$needle"; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+
+# pane_wait_for_gone <needle> [timeout] - success once the pane no longer
+# contains `needle`.
+pane_wait_for_gone() {
+  local needle="$1" timeout="${2:-$QA_MOUSE_TIMEOUT}" i
+  for i in $(seq 1 $((timeout * 5))); do
+    if ! capture_pane | grep -qF -- "$needle"; then
       return 0
     fi
     sleep 0.2
@@ -154,6 +169,34 @@ if printf '%s' "$pane" | grep -qF -- "SEED-0001"; then
   fail "oldest message still visible; the session did not scroll (BUG-106 needs a scrolled window)"
 fi
 
+# Click a visible assistant response: Message Actions must offer Copy but must
+# not offer Fork on agent responses, thinking, or tool calls.
+read -r reply_row reply_col < <(
+  capture_pane | python3 -c '
+import sys
+rows = [
+    (i, line.index("QA mock reply.") + 1)
+    for i, line in enumerate(sys.stdin.read().splitlines(), start=1)
+    if "QA mock reply." in line
+]
+if rows:
+    row, col = rows[-1]
+    print(row, col)
+'
+) || true
+if [ -z "${reply_row:-}" ]; then
+  fail "could not find a visible assistant reply to click"
+fi
+qa_log "clicking assistant reply at row=$reply_row col=$reply_col"
+mouse_click "$reply_col" "$reply_row"
+pane_wait_for "Message Actions" || fail "Message Actions did not open on an assistant response click"
+capture_pane | grep -qF -- "Copy" || fail "Copy is missing from assistant Message Actions"
+if capture_pane | grep -qF -- "create a new session" || capture_pane | grep -qF -- "Fork"; then
+  fail "Fork must not be shown for assistant responses, thinking, or tool calls"
+fi
+tmux send-keys -t "$QA_TMUX" Escape
+pane_wait_for_gone "Message Actions" || fail "Esc did not close assistant Message Actions"
+
 # Pick the second-newest visible user marker: an earlier, on-screen message that
 # still exercises the non-zero window offset. Its fork entry is near the top of
 # the dialog (newest-first), so it is on-screen without list scrolling.
@@ -239,8 +282,14 @@ msgs = json.load(urllib.request.urlopen(base + "/session/%s/message" % new))
 if not msgs:
     print("FAIL[tui-mouse]: forked session has no copied messages", file=sys.stderr)
     sys.exit(1)
-if any(marker in (m.get("content") or "") for m in msgs):
+def message_text(m):
+    return "\n".join((p.get("text") or "") for p in (m.get("parts") or []))
+
+if any(marker in message_text(m) for m in msgs):
     print("FAIL[tui-mouse]: fork boundary included the selected message", file=sys.stderr)
+    sys.exit(1)
+if not any("SEED-0001" in message_text(m) for m in msgs):
+    print("FAIL[tui-mouse]: fork did not carry earlier source history", file=sys.stderr)
     sys.exit(1)
 print("fork session=%s title=%r" % (new, title))
 PY
@@ -252,4 +301,64 @@ pane_wait_for "$target_marker" || fail "active view did not switch to the fork (
 echo "--- TUI pane (after fork) ---"
 capture_pane | sed '/^$/d' | tail -12 || true
 echo ""
-echo "ort-qa-tui-mouse: PASSED (click message -> Message Actions -> Fork -> entry -> new (fork #N) session active)"
+
+# BUG-123 durability QA: both source and fork must reload from SQLite with
+# their own independent message histories and fresh fork message IDs.
+tmux kill-session -t "$QA_TMUX" 2>/dev/null || true
+python3 - "$QA_BASE" "$QA_SID" "$new_sid" "$target_marker" > "$QA_DIR/fork-before.json" <<'PY'
+import json, sys, urllib.request
+base, source, new, marker = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+def messages(sid):
+    return json.load(urllib.request.urlopen(base + "/session/%s/message" % sid))
+def message_text(m):
+    return "\n".join((p.get("text") or "") for p in (m.get("parts") or []))
+src = messages(source)
+fork = messages(new)
+print(json.dumps({
+    "marker": marker,
+    "source_ids": [m.get("id") for m in src],
+    "fork_ids": [m.get("id") for m in fork],
+    "source_marker_count": sum(marker in message_text(m) for m in src),
+    "fork_marker_count": sum(marker in message_text(m) for m in fork),
+}))
+PY
+if [ -n "$QA_SERVER_PID" ] && kill -0 "$QA_SERVER_PID" 2>/dev/null; then
+  kill "$QA_SERVER_PID" 2>/dev/null || true
+  wait "$QA_SERVER_PID" 2>/dev/null || true
+fi
+QA_SERVER_PID=""
+qa_start_server || fail "server did not restart on the same isolated store (BUG-123 reload QA)"
+python3 - "$QA_BASE" "$QA_SID" "$new_sid" "$QA_DIR/fork-before.json" <<'PY' || exit 1
+import json, sys, urllib.request
+base, source, new, before_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+before = json.load(open(before_path))
+marker = before["marker"]
+def messages(sid):
+    return json.load(urllib.request.urlopen(base + "/session/%s/message" % sid))
+def message_text(m):
+    return "\n".join((p.get("text") or "") for p in (m.get("parts") or []))
+src = messages(source)
+fork = messages(new)
+src_ids = [m.get("id") for m in src]
+fork_ids = [m.get("id") for m in fork]
+if not fork_ids:
+    print("FAIL[tui-mouse]: fork lost its copied history after reload", file=sys.stderr)
+    sys.exit(1)
+if set(src_ids) != set(before["source_ids"]) or set(fork_ids) != set(before["fork_ids"]):
+    print("FAIL[tui-mouse]: source/fork message IDs changed across reload", file=sys.stderr)
+    sys.exit(1)
+if set(src_ids) & set(fork_ids):
+    print("FAIL[tui-mouse]: source and fork share message IDs (BUG-123)", file=sys.stderr)
+    sys.exit(1)
+src_marker = sum(marker in message_text(m) for m in src)
+fork_marker = sum(marker in message_text(m) for m in fork)
+if src_marker != before["source_marker_count"] or src_marker < 1:
+    print("FAIL[tui-mouse]: source history lost the selected marker after reload", file=sys.stderr)
+    sys.exit(1)
+if fork_marker != before["fork_marker_count"] or fork_marker != 0:
+    print("FAIL[tui-mouse]: fork boundary/reload copied the selected message after reload", file=sys.stderr)
+    sys.exit(1)
+print("reload session=%s source_msgs=%d fork_msgs=%d independent_ids=ok" % (new, len(src), len(fork)))
+PY
+
+echo "ort-qa-tui-mouse: PASSED (assistant response shows Copy only; user prompt -> Message Actions -> Fork -> entry -> new (fork #N) session active; source+fork survive reload with independent IDs)"

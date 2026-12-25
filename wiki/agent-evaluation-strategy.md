@@ -174,6 +174,12 @@ Compare `ort` against vanilla OpenCode on the same real tasks and record:
 These are harness properties. They do not improve just because the model gets
 better, which is why they are first-class rather than tie-breakers.
 
+The canonical method for comparing ORT against external harnesses, including
+vanilla OpenCode, Terminal-Bench, Harness-Bench, and Harbor, is
+`wiki/harness-benchmarking.md` (program `BENCH-001`). Cross-harness benchmarking
+is promotion/application measurement, not an evaluation track; it does not
+redefine the tracks above.
+
 ### Continuous performance telemetry (`FUTURE-PROOFING-018`)
 
 The one-shot scoreboard (`FUTURE-PROOFING-007`) is complemented by continuous,
@@ -248,8 +254,8 @@ response text is ever present.
 - GPU host (best-effort, local endpoints only, sampled off-thread after the
   turn): `gpu_vram_used_mb`, `gpu_vram_total_mb`, `gpu_util_pct`,
   `cold_prefill`.
-- Retrieval dimensions (`SCOPE-023`/`SCOPE-024`, additive on `turn` records;
-  absent when no workspace-intelligence profile matched): `retrieval_activated`,
+- Retrieval dimensions (`SCOPE-023`/`SCOPE-024`/`SCOPE-008`, additive on `turn`
+  records; absent when no workspace-intelligence profile matched): `retrieval_activated`,
   `retrieval_provider` (`scopemux` | `generic` | `none`),
   `retrieval_profile`, `retrieval_representation`,
   `retrieval_candidate_count`, `retrieval_budget`, `retrieval_skip_reason`,
@@ -267,17 +273,40 @@ response text is ever present.
   (`stale` | `unknown`). Transcript message metadata mirrors the same labels,
   including skipped and failed cases, on the user message for matched-profile
   turns (`SCOPE-025`).
+- Retrieval provenance and downstream outcome join (`SCOPE-008`, additive on
+  `turn` records and emitted as `record_type = "task"` snapshots on task-state
+  transitions): `retrieval_provider_version`, `retrieval_map_schema_version`,
+  `retrieval_max_confidence`, `retrieval_plan_signal_count`, `task_id`,
+  `task_stage`, `task_verification_status`, `task_review_status`,
+  `task_reopened`. Labels, counts, and ids only — never task objectives, notes,
+  prompts, candidate paths, or code. Join a task's retrieval turns to its latest
+  outcome by `session_id` + `task_id` (or read the `tasks` summary in
+  `debug perf --format json`). Governed exports (`debug perf-export`) follow
+  `wiki/decision-log-egress.md` (minimized allowlist, sensitivity/retention
+  manifest, training flag); deletion (`debug perf-prune`) rewrites the store
+  atomically and appends a text-free tombstone.
 
 **Local read surface (`SCOPE-026`).** `opencode-modded-rust debug perf` reads
 the local JSONL store read-only and prints a summary or matching samples, so
 ScopeMux evaluation and owner QA do not have to wait for the standards archive
 (`STD-246`) or hand-parse JSONL. It supports `--session` correlation with the
-transcript metadata above, retrieval filters (`--provider`, `--activated`,
+transcript metadata above, `--hostname` (FEAT-106), retrieval filters (`--provider`, `--activated`,
 `--skip-reason`, `--fallback-reason`, `--freshness`, `--profile`,
 `--representation`), `--record-type`, `--since`, and
 `--format summary|json|jsonl`. The summary reports counts by those dimensions,
 nearest-rank p50/p95/max latency, candidate/injected-token stats, and parse
-errors. Examples:
+errors.
+
+For `record_type = "runtime"` queries the summary also rolls memory and
+concurrency up per `hostname` (`FEAT-106`): `runtime_sample_count`,
+`cap_breach_count`, and `by_hostname` with per-host `server_rss_mb`,
+`plugin_child_rss_mb`, and `total_rss_mb` p50/p95/max, `active_session_count`
+stats, loaded-state maxima, the observed `session_memory_max_mb` cap, and
+`by_active_session_count` buckets holding the same RSS stats. This answers
+"what max active ORT session limit should each host set?" from existing
+runtime samples without a new sampler schema (measurement only; fleet policy
+stays in `~/standards/opencode/host-limits.json`). `hostname()` falls back to
+the Unix OS host name so macOS records are not labeled `unknown`. Examples:
 
 ```bash
 opencode-modded-rust debug perf --session <ses_id> --format json
@@ -442,4 +471,6 @@ This strategy implies at least six concrete follow-ups:
 - add a lightweight evaluation runner or operator workflow for repeated reruns
 - build the harness efficiency scoreboard against vanilla OpenCode
   (`FUTURE-PROOFING-007`)
+- execute the external-harness benchmark program and publish its first report
+  (`BENCH-001`, `wiki/harness-benchmarking.md`)
 - build the per-class decision evaluation harness (`DECISION-006`)

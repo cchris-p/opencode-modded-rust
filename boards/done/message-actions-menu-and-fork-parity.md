@@ -8,7 +8,7 @@ spec: "wiki/v1.md"
 status: "done"
 predecessors: ""
 created: "2026-12-12"
-updated: "2026-12-12"
+updated: "2026-12-24"
 ---
 
 # Message Actions menu parity (select a message -> Fork/Revert/Copy/Jump to)
@@ -304,3 +304,25 @@ prompt-restore action that replaced it, "Rewind prompt", was also removed as not
 useful. Message Actions now offers **Copy** and **Fork** only. Earlier references
 to Jump to / Revert / Rewind prompt above are historical. `FEAT-098`/`FEAT-099`
 are archived.
+
+## Refinement and QA pass (2026-12-24)
+
+- Per owner direction, Message Actions now offers **Fork only for user prompts**
+  in the conversation. Assistant responses, thinking blocks, and tool calls no
+  longer show a Fork row (`message_action_items` omits the item for non-user
+  messages instead of rendering it disabled).
+- **Copy remains unchanged on every selectable message** (user prompts and
+  assistant/thinking/tool sections), enabled when the message has text.
+- Updated TUI unit coverage to assert user prompts show Copy + Fork, while
+  assistant messages show Copy only.
+- Extended `scripts/qa/ort-qa-tui-mouse.sh` (`scripts/qa/ort-qa.sh tui-mouse`)
+  to click a visible assistant response and assert Message Actions offers Copy
+  only (no Fork), then click a user prompt and run the full Fork flow.
+- QA evidence on `development` (HEAD `1daa22d` + local change, binary
+  `target/debug/opencode-modded-rust`):
+  - `cargo fmt --all --check` passed.
+  - `cargo test -p opencode-tui --lib` passed (355/355).
+  - `scripts/qa/ort-qa.sh tui-mouse` PASSED: assistant response shows Copy
+    only; user prompt -> Message Actions -> Fork -> entry -> new `(fork #1)`
+    session active; source retained and prompt prefilled.
+- Copy selection/drag behavior is unchanged; existing copy tests pass.
