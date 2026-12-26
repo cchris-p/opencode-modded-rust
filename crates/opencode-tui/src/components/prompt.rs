@@ -1666,8 +1666,35 @@ impl Prompt {
     }
 
     fn render_status_line(&self, theme: &Theme, width: u16) -> Line<'static> {
-        let resolving = self.context.session_resolving();
         let queued = self.context.prompt_queued();
+        match self.context.server_state() {
+            crate::ServerReadiness::Connecting => {
+                let mut spans = vec![Span::styled(
+                    "connecting to server…",
+                    Style::default().fg(theme.text_muted),
+                )];
+                if queued {
+                    spans.push(Span::raw("  "));
+                    spans.push(Span::styled(
+                        "prompt queued",
+                        Style::default().fg(theme.warning),
+                    ));
+                }
+                return self.with_footer_id(Line::from(spans), theme, width);
+            }
+            crate::ServerReadiness::Failed(_) => {
+                return self.with_footer_id(
+                    Line::from(vec![Span::styled(
+                        "server failed to start",
+                        Style::default().fg(theme.error),
+                    )]),
+                    theme,
+                    width,
+                );
+            }
+            crate::ServerReadiness::Ready => {}
+        }
+        let resolving = self.context.session_resolving();
         if resolving || queued {
             let mut spans = Vec::new();
             if resolving {

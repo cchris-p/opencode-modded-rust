@@ -1181,6 +1181,7 @@ async fn run_tui(
         agent: Some(agent_name),
         session: selected_session,
         continue_resolution,
+        server_readiness: local_server.as_ref().map(|server| server.readiness.clone()),
     };
 
     let run_result = tokio::task::spawn_blocking(move || opencode_tui::run_tui(launch)).await;
@@ -1290,11 +1291,14 @@ fn resume_hint_lines(session_id: Option<&str>, launcher: &str) -> Vec<String> {
 /// path for intentional re-attachment.
 struct LocalTuiServer {
     base_url: String,
-    child: Child,
+    /// Shared with the background `/health` monitor so the TUI can start
+    /// before readiness while detach/stop/drop still own the process (BUG-143 B).
+    child: Arc<Mutex<Child>>,
     /// Transient systemd user-scope unit that bounds the server tree (BUG-103).
     /// `None` when the server was spawned directly (macOS or fallback).
     scope_unit: Option<String>,
     terminate_on_drop: bool,
+    readiness: opencode_tui::SharedServerReadiness,
 }
 
 /// Stop the transient user scope that bounds the server tree, if one was used.
@@ -1319,7 +1323,11 @@ impl LocalTuiServer {
         // this TUI, so the watchdog never installs and SIGUSR1 would hit its
         // default terminate action. Leave the scoped server running instead.
         if self.scope_unit.is_none() {
-            server_lifecycle::request_detach(self.child.id());
+            let child = self
+                .child
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            server_lifecycle::request_detach(child.id());
         }
     }
 
@@ -1331,11 +1339,15 @@ impl LocalTuiServer {
         // Stopping the scope kills the whole bounded server tree (server +
         // plugin children); killing `systemd-run`'s pid alone would not.
         stop_session_scope(self.scope_unit.as_deref());
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
+        let mut child = self
+            .child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(child.try_wait(), Ok(Some(_))) {
             return;
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -1345,11 +1357,15 @@ impl Drop for LocalTuiServer {
             return;
         }
         stop_session_scope(self.scope_unit.as_deref());
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
+        let mut child = self
+            .child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(child.try_wait(), Ok(Some(_))) {
             return;
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -1405,23 +1421,45 @@ async fn prepare_local_tui_server(
         model,
     )?;
     opencode_tui::trace::startup_phase("cli_spawn");
-    let mut server = LocalTuiServer {
-        base_url: base_url.clone(),
-        child: spawned.child,
+    let child = Arc::new(Mutex::new(spawned.child));
+    let readiness = Arc::new(Mutex::new(opencode_tui::ServerReadiness::Connecting));
+    let log_path = server_log_path();
+    let monitor_base_url = base_url.clone();
+    let monitor_child = child.clone();
+    let monitor_readiness = readiness.clone();
+    let monitor_log_path = log_path.clone();
+    // BUG-143 stage B: the TUI starts immediately; the existing single 90 s
+    // `/health` timeout (with BUG-130 dead-child fast-fail) runs here and
+    // publishes readiness to the already-interactive TUI.
+    tokio::spawn(async move {
+        let result = wait_for_server_ready(
+            &monitor_base_url,
+            Duration::from_secs(90),
+            None,
+            Some(&monitor_child),
+            monitor_log_path.as_deref(),
+        )
+        .await;
+        let mut guard = monitor_readiness
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match result {
+            Ok(()) => {
+                opencode_tui::trace::startup_phase("cli_health_ready");
+                *guard = opencode_tui::ServerReadiness::Ready;
+            }
+            Err(error) => {
+                *guard = opencode_tui::ServerReadiness::Failed(error.to_string());
+            }
+        }
+    });
+    Ok(LocalTuiServer {
+        base_url,
+        child,
         scope_unit: spawned.scope_unit,
         terminate_on_drop: true,
-    };
-    let log_path = server_log_path();
-    wait_for_server_ready(
-        &base_url,
-        Duration::from_secs(90),
-        None,
-        Some(&mut server.child),
-        log_path.as_deref(),
-    )
-    .await?;
-    opencode_tui::trace::startup_phase("cli_health_ready");
-    Ok(server)
+        readiness,
+    })
 }
 
 /// Return the first TCP port at or above `base_port` that can be bound on
@@ -1865,14 +1903,14 @@ async fn wait_for_server_ready(
     base_url: &str,
     timeout: Duration,
     server_handle: Option<&mut tokio::task::JoinHandle<anyhow::Result<()>>>,
-    server_child: Option<&mut Child>,
+    server_child: Option<&Arc<Mutex<Child>>>,
     server_log: Option<&Path>,
 ) -> anyhow::Result<()> {
     let client = reqwest::Client::new();
     let start = tokio::time::Instant::now();
     let health = server_url(base_url, "/health");
     let mut server_handle = server_handle;
-    let mut server_child = server_child;
+    let server_child = server_child;
 
     loop {
         if let Some(handle) = server_handle.as_mut() {
@@ -1891,8 +1929,14 @@ async fn wait_for_server_ready(
         // leaving the TUI polling `/health` for the full 90 s before a generic
         // timeout. Notice the exit immediately and surface the child's status
         // plus the tail of its server log (the real SQLite/startup error).
-        if let Some(child) = server_child.as_deref_mut() {
-            if let Ok(Some(status)) = child.try_wait() {
+        if let Some(child) = server_child {
+            let exit_status = {
+                let mut child = child
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                child.try_wait().ok().flatten()
+            };
+            if let Some(status) = exit_status {
                 return Err(server_exit_error(base_url, status, server_log).await);
             }
         }
@@ -8809,13 +8853,14 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn exiting child");
+        let child = Arc::new(Mutex::new(child));
 
         let started = Instant::now();
         let err = wait_for_server_ready(
             "http://127.0.0.1:1",
             Duration::from_secs(30),
             None,
-            Some(&mut child),
+            Some(&child),
             Some(&log_path),
         )
         .await

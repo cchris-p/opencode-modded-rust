@@ -58,6 +58,16 @@ pub enum SessionResolution {
     Failed(String),
 }
 
+/// Server readiness resolved asynchronously by the CLI (`BUG-143` stage B).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServerReadiness {
+    Connecting,
+    Ready,
+    Failed(String),
+}
+
+pub type SharedServerReadiness = std::sync::Arc<std::sync::Mutex<ServerReadiness>>;
+
 #[derive(Clone, Debug, Default)]
 pub struct TuiLaunch {
     pub base_url: String,
@@ -68,6 +78,9 @@ pub struct TuiLaunch {
     /// When set, the CLI is resolving `--continue` in the background while the
     /// prompt is already interactive.
     pub continue_resolution: Option<std::sync::Arc<std::sync::Mutex<SessionResolution>>>,
+    /// When set (local spawned server), readiness is monitored asynchronously
+    /// and the TUI starts before `/health` succeeds.
+    pub server_readiness: Option<SharedServerReadiness>,
 }
 
 pub fn run_tui(launch: TuiLaunch) -> anyhow::Result<TuiExit> {

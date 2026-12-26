@@ -10,6 +10,7 @@ use crate::context::{KeybindRegistry, SessionContext};
 use crate::event::EventBus;
 use crate::router::Router;
 use crate::theme::Theme;
+use crate::ServerReadiness;
 
 const DEFAULT_TIPS_HIDDEN: bool = true;
 const DEFAULT_THINKING_VISIBLE: bool = false;
@@ -146,6 +147,8 @@ pub struct AppContext {
     /// True while the first submitted prompt is queued locally until the
     /// session/server is ready (BUG-143 B/C).
     pub prompt_queued: RwLock<bool>,
+    /// Local server readiness shown in the prompt footer (BUG-143 B).
+    pub server_state: RwLock<ServerReadiness>,
     pub update_notice: RwLock<Option<UpdateNotice>>,
     pub show_timestamps: RwLock<bool>,
     pub show_thinking: RwLock<bool>,
@@ -236,6 +239,7 @@ impl AppContext {
             awaiting_input: RwLock::new(false),
             session_resolving: RwLock::new(false),
             prompt_queued: RwLock::new(false),
+            server_state: RwLock::new(ServerReadiness::Ready),
             update_notice: RwLock::new(None),
             show_timestamps: RwLock::new(seed_timestamps(&ui_kv, tui.and_then(|t| t.timestamps))),
             show_thinking: RwLock::new(seed_bool(
@@ -340,6 +344,14 @@ impl AppContext {
 
     pub fn prompt_queued(&self) -> bool {
         *self.prompt_queued.read()
+    }
+
+    pub fn set_server_state(&self, state: ServerReadiness) {
+        *self.server_state.write() = state;
+    }
+
+    pub fn server_state(&self) -> ServerReadiness {
+        self.server_state.read().clone()
     }
 
     pub fn set_model(&self, model: String, provider: String) {

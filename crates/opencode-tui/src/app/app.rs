@@ -42,8 +42,8 @@ use crate::memory::{MemoryLevel, MemoryMonitor};
 use crate::router::Route;
 use crate::trace;
 use crate::ui::{next_scroll_offset, AutoScroll, Clipboard, ContentSelection, CopyRow, Selection};
-use crate::SessionResolution;
 use crate::TuiExit;
+use crate::{ServerReadiness, SessionResolution, SharedServerReadiness};
 use opencode_util::update::{
     self, short_rev, AvailableUpdate, CheckOutcome, InstallReport, UpdateConfig,
 };
@@ -128,6 +128,30 @@ struct PendingSubmit {
     agent: Option<String>,
     model: Option<String>,
     variant: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubmitGate {
+    ServerConnecting,
+    SessionResolving,
+    ServerFailed,
+}
+
+fn submit_gate(server_state: &ServerReadiness, continue_settled: bool) -> Option<SubmitGate> {
+    match server_state {
+        ServerReadiness::Failed(_) => Some(SubmitGate::ServerFailed),
+        ServerReadiness::Connecting => Some(SubmitGate::ServerConnecting),
+        ServerReadiness::Ready if !continue_settled => Some(SubmitGate::SessionResolving),
+        ServerReadiness::Ready => None,
+    }
+}
+
+fn merge_restored_input(existing: &str, restored: &str) -> String {
+    if existing.trim().is_empty() || existing == restored {
+        restored.to_string()
+    } else {
+        format!("{restored}\n{existing}")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -254,9 +278,12 @@ pub struct App {
     pending_submits: VecDeque<PendingSubmit>,
     continue_resolution: Option<Arc<std::sync::Mutex<SessionResolution>>>,
     continue_settled: bool,
+    server_readiness: Option<SharedServerReadiness>,
+    server_failure_surfaced: bool,
     pending_session_sync: Option<String>,
     pending_page_load: Option<PendingPageLoad>,
     initial_session_id: Option<String>,
+    initial_history_requested: Option<String>,
     startup_work_started: bool,
     last_session_sync: Instant,
     last_aux_sync: Instant,
@@ -276,12 +303,21 @@ impl App {
         let config =
             opencode_config::load_config(std::path::Path::new(&workspace_dir)).unwrap_or_default();
         trace::startup_phase("tui_config");
+        let configured_model = config
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(str::to_string);
         opencode_util::perf::configure(
             config.perf_telemetry.as_ref().and_then(|perf| perf.enabled),
         );
         let context = Arc::new(AppContext::new_with_config(&config));
         *context.directory.write() = workspace_dir.clone();
         *context.git_branch.write() = detect_git_branch(&workspace_dir);
+        if let Some(model) = configured_model.as_deref() {
+            context.set_model_selection(model.to_string(), provider_from_model(model));
+        }
         context.set_experimental_background_subagents(config.experimental_background_subagents());
         context.set_paste_summary_enabled(config.paste_summary_enabled());
         let terminal = terminal::init()?;
@@ -307,6 +343,15 @@ impl App {
         if continue_resolution.is_some() {
             context.set_session_resolving(true);
         }
+        let server_readiness = launch.server_readiness.clone();
+        let initial_server_state = match &server_readiness {
+            Some(shared) => shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone(),
+            None => ServerReadiness::Ready,
+        };
+        context.set_server_state(initial_server_state);
 
         if let Some(agent) = launch
             .agent
@@ -449,15 +494,18 @@ impl App {
             model_variants: HashMap::new(),
             model_variant_selection: HashMap::new(),
             explicit_model_override,
-            base_model: None,
+            base_model: configured_model,
             pending_question_flow: None,
             pending_initial_submit,
             pending_submits: VecDeque::new(),
             continue_settled: continue_resolution.is_none(),
             continue_resolution,
+            server_readiness,
+            server_failure_surfaced: false,
             pending_session_sync: None,
             pending_page_load: None,
             initial_session_id: None,
+            initial_history_requested: None,
             startup_work_started: false,
             last_session_sync: Instant::now(),
             last_aux_sync: Instant::now(),
@@ -491,7 +539,6 @@ impl App {
         trace::startup_phase("first_draw");
         trace::startup_phase("input_ready");
         trace::startup_emit("input_ready");
-        self.start_deferred_startup_work();
         let mut last_iteration = Instant::now();
 
         while !matches!(self.state, AppState::Exiting | AppState::Detaching) {
@@ -3826,14 +3873,28 @@ impl App {
         let agent = selected_agent(&self.context);
         let model = self.selected_model_for_prompt();
         let variant = self.context.current_model_variant();
-        if self.submit_gated() {
-            self.queue_pending_submit(PendingSubmit {
-                input,
-                shell_mode,
-                agent,
-                model,
-                variant,
-            });
+        if let Some(gate) = submit_gate(&self.context.server_state(), self.continue_settled) {
+            match gate {
+                SubmitGate::ServerFailed => {
+                    let error = match self.context.server_state() {
+                        ServerReadiness::Failed(error) => error,
+                        _ => String::new(),
+                    };
+                    self.restore_prompt_input(&input);
+                    self.alert_dialog
+                        .set_message(&format!("Local server failed to start:\n{error}"));
+                    self.alert_dialog.open();
+                }
+                SubmitGate::ServerConnecting | SubmitGate::SessionResolving => {
+                    self.queue_pending_submit(PendingSubmit {
+                        input,
+                        shell_mode,
+                        agent,
+                        model,
+                        variant,
+                    });
+                }
+            }
             return Ok(());
         }
         self.deliver_prompt(input, shell_mode, agent, model, variant, false)
@@ -5635,13 +5696,57 @@ impl App {
         self.startup_work_started = true;
         self.refresh_theme_list_dialog();
         self.spawn_bootstrap_fetch();
-        if let Some(session_id) = self.initial_session_id.clone() {
-            self.spawn_initial_session_load(session_id);
+        self.maybe_start_initial_history();
+    }
+
+    fn server_ready(&self) -> bool {
+        matches!(self.context.server_state(), ServerReadiness::Ready)
+    }
+
+    fn maybe_start_initial_history(&mut self) {
+        if !self.server_ready() {
+            return;
         }
+        let Some(session_id) = self.initial_session_id.clone() else {
+            return;
+        };
+        if self.initial_history_requested.as_deref() == Some(session_id.as_str()) {
+            return;
+        }
+        self.initial_history_requested = Some(session_id.clone());
+        self.spawn_initial_session_load(session_id);
+    }
+
+    fn handle_server_startup_failure(&mut self, error: &str) {
+        self.server_failure_surfaced = true;
+        self.restore_pending_submits_to_prompt();
+        if let Some(session_id) = self.initial_session_id.clone() {
+            let running = self
+                .context
+                .session
+                .read()
+                .transcript_window(&session_id)
+                .is_some_and(|window| window.loading.is_some());
+            if running {
+                self.context
+                    .session
+                    .write()
+                    .fail_transcript_load(&session_id, "local server failed to start".to_string());
+            }
+        }
+        trace::line(format_args!(
+            "STARTUP server_failed={}",
+            error.lines().next().unwrap_or("unknown")
+        ));
+        self.toast
+            .show(ToastVariant::Error, "Local server failed to start", 4000);
+        self.alert_dialog
+            .set_message(&format!("Local server failed to start:\n{error}"));
+        self.alert_dialog.open();
     }
 
     fn submit_gated(&self) -> bool {
-        !self.continue_settled
+        submit_gate(&self.context.server_state(), self.continue_settled).is_some()
     }
 
     fn queue_pending_submit(&mut self, pending: PendingSubmit) {
@@ -5652,11 +5757,7 @@ impl App {
 
     fn restore_prompt_input(&mut self, input: &str) {
         let existing = self.prompt.get_input().to_string();
-        let restored = if existing.trim().is_empty() || existing == input {
-            input.to_string()
-        } else {
-            format!("{input}\n{existing}")
-        };
+        let restored = merge_restored_input(&existing, input);
         self.prompt.set_input(restored);
         self.context.show_prompt();
         self.event_caused_change = true;
@@ -5728,9 +5829,7 @@ impl App {
                                     TranscriptLoadKind::Initial,
                                 );
                                 self.ensure_session_view(&session_id);
-                                if self.startup_work_started {
-                                    self.spawn_initial_session_load(session_id);
-                                }
+                                self.maybe_start_initial_history();
                             }
                             None => {
                                 self.toast.show(
@@ -5761,6 +5860,48 @@ impl App {
             } else {
                 self.continue_settled = true;
             }
+        }
+        if let Some(shared) = self.server_readiness.clone() {
+            let state = shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            match state {
+                ServerReadiness::Connecting => {
+                    if self.context.server_state() != ServerReadiness::Connecting {
+                        self.context.set_server_state(ServerReadiness::Connecting);
+                        changed = true;
+                    }
+                }
+                ServerReadiness::Ready => {
+                    if self.context.server_state() != ServerReadiness::Ready {
+                        self.context.set_server_state(ServerReadiness::Ready);
+                        changed = true;
+                    }
+                    if !self.startup_work_started {
+                        self.start_deferred_startup_work();
+                        changed = true;
+                    }
+                    self.maybe_start_initial_history();
+                }
+                ServerReadiness::Failed(error) => {
+                    if self.context.server_state() != ServerReadiness::Failed(error.clone()) {
+                        self.context
+                            .set_server_state(ServerReadiness::Failed(error.clone()));
+                        changed = true;
+                    }
+                    if !self.server_failure_surfaced {
+                        self.handle_server_startup_failure(&error);
+                        changed = true;
+                    }
+                }
+            }
+        } else {
+            if !self.startup_work_started {
+                self.start_deferred_startup_work();
+                changed = true;
+            }
+            self.maybe_start_initial_history();
         }
         if !self.submit_gated() && !self.pending_submits.is_empty() {
             self.drain_pending_submits()?;
@@ -8162,6 +8303,40 @@ mod tests {
                 now + STREAM_SYNC_MIN_INTERVAL - Duration::from_millis(1)
             ),
             "an update just inside the window must be deferred"
+        );
+    }
+
+    #[test]
+    fn submit_gate_blocks_until_server_ready_and_continue_resolved() {
+        assert_eq!(
+            submit_gate(&ServerReadiness::Connecting, true),
+            Some(SubmitGate::ServerConnecting)
+        );
+        assert_eq!(
+            submit_gate(&ServerReadiness::Ready, false),
+            Some(SubmitGate::SessionResolving)
+        );
+        assert_eq!(submit_gate(&ServerReadiness::Ready, true), None);
+        assert_eq!(
+            submit_gate(&ServerReadiness::Failed("exit 7".to_string()), true),
+            Some(SubmitGate::ServerFailed)
+        );
+    }
+
+    #[test]
+    fn restoring_pending_input_never_drops_typed_text() {
+        assert_eq!(merge_restored_input("", "first prompt"), "first prompt");
+        assert_eq!(
+            merge_restored_input("  \n ", "first prompt"),
+            "first prompt"
+        );
+        assert_eq!(
+            merge_restored_input("first prompt", "first prompt"),
+            "first prompt"
+        );
+        assert_eq!(
+            merge_restored_input("new typing", "first prompt"),
+            "first prompt\nnew typing"
         );
     }
 
