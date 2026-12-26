@@ -674,6 +674,34 @@ impl ApiClient {
         Ok(response.json::<serde_json::Value>()?)
     }
 
+    /// Cancel one waiting queued prompt without interrupting the active run.
+    pub fn cancel_queued_prompt(
+        &self,
+        session_id: &str,
+        message_id: &str,
+    ) -> anyhow::Result<serde_json::Value> {
+        let url = format!("{}/session/{}/prompt/cancel", self.base_url, session_id);
+        let response = self
+            .client
+            .post(&url)
+            .json(&serde_json::json!({ "message_id": message_id }))
+            .send()?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().unwrap_or_default();
+            anyhow::bail!(
+                "Failed to cancel queued prompt {} in {}: {} - {}",
+                message_id,
+                session_id,
+                status,
+                text
+            );
+        }
+
+        Ok(response.json::<serde_json::Value>()?)
+    }
+
     /// FEAT-048: promote a running foreground `task` subagent of this session to
     /// the background (`ctrl+b`).
     pub fn background_session(&self, session_id: &str) -> anyhow::Result<serde_json::Value> {

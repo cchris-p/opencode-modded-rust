@@ -11,11 +11,14 @@ use crate::theme::Theme;
 /// Per-message actions. ORT intentionally omits vanilla's "Jump to" and
 /// "Revert"/rewind actions (not part of the owner workflow). Copy is available
 /// on every selectable message; Fork is offered only for user prompts.
+/// `CancelQueuedPrompt` removes a waiting queued prompt without aborting the
+/// active run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageAction {
     JumpTo,
     Copy,
     Fork,
+    CancelQueuedPrompt,
 }
 
 #[derive(Clone, Debug)]
