@@ -112,3 +112,19 @@ Options retained for future review:
 ## Evaluation tracks
 
 Convention: `wiki/agent-evaluation-strategy.md#evaluation-tracks` — evaluation tracks are the separate pure evaluation methods (ORT sessions ad-hoc/surgical; raven-1 thorough); promotion/application work happens after evaluation.
+
+## Pre-fix baseline — 2026-12-24 (SCOPE-027; not a decision)
+
+- The first deployed-telemetry baseline on `software-analysis` / Qwen is
+  recorded in `SCOPE-027` (matrillobase1 via OIZG and Jasper).
+- It is sufficient for activation/reliability/latency/candidate-quality
+  measurement, but **not** for this card's formal decision: 13 unique retrieval
+  turns, no controlled generic-vs-WIP arm, no task-success/verification join, no
+  subagent tasks, and no archive retrieval fields (`STD-246` open).
+- Early signal: active and fresh, but duplicate/stale/irrelevant candidates and
+  no observed exploration saving. Keep experimental; do not expand.
+- Fix sequencing: `BUG-140` display gate, `BUG-141` dedupe, `SCOPE-028`
+  relevance/activation, `BUG-142` telemetry integrity, `SCOPE-029` measurement
+  joins; `H-036`.
+- Delayed same-study re-evaluation: `EVAL-011` (hold until released). This card
+  is not complete until that decision is recorded.
