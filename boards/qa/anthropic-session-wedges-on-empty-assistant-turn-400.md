@@ -199,3 +199,16 @@ prompt re-sends it and fails forever.
   lacks the empty-content guard.
 Released in `v0.1.30` (main merge `f2d45dc`) and deployed to the fleet on
 2026-12-26; all active machines verified, including `j8rsxy` (lapis).
+
+## Validation (2026-12-26)
+
+A/B on `jasper` via the real server/session path (`ort serve` + `run --attach`), model `anthropic/claude-haiku-4-5`, extended thinking forced with `--variant high`:
+
+| build | result | assistant parts | completion_tokens |
+| --- | --- | --- | --- |
+| `f2d45dc` (v0.1.30, legacy parser) | `output: ""` — silent stop | `[]` | 3 |
+| `c8479e5` (development preview, stateful parser) | `output: "391"` | `["reasoning","text"]` | 80 |
+
+`f2d45dc` reproduces the reported "does nothing, stops completely"; `c8479e5` captures the thinking block and the answer.
+
+Released in `v0.1.31` (main merge `c0aa52f`) and deployed to the fleet on 2026-12-26 (poll state `v0.1.31 c0aa52f…`, all active machines verified). Post-deploy re-test on `jasper` with the stable `v0.1.31` binary and the same haiku + `--variant high` run: `output: "391"`, parts `["reasoning","text"]`, reasoning text present. Awaiting owner confirmation on the originating `lapis` session.
