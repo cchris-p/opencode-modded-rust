@@ -60,6 +60,7 @@ pub struct TuiLaunch {
 
 pub fn run_tui(launch: TuiLaunch) -> anyhow::Result<TuiExit> {
     setup_panic_hook();
+    trace::startup_phase("tui_start");
     trace::init();
 
     let mut app = App::new(launch)?;
