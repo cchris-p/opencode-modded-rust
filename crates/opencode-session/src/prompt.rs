@@ -3768,25 +3768,7 @@ impl SessionPrompt {
             return None;
         }
 
-        let compacted = insert_at;
-        let summary_parts: Vec<String> = session.messages[..insert_at]
-            .iter()
-            .flat_map(|m| m.parts.iter())
-            .filter_map(|p| match &p.part_type {
-                PartType::Text { text, .. } => Some(text.clone()),
-                _ => None,
-            })
-            .collect();
-
-        let summary = format!(
-            "Compacted {} messages. Summary: {}...",
-            compacted,
-            summary_parts
-                .join(" ")
-                .chars()
-                .take(500)
-                .collect::<String>()
-        );
+        let summary = Self::build_local_compaction_summary(&session.messages, insert_at);
 
         // Never carry an unbounded current-turn tool-result tail across a
         // compaction retry. Truncate result content in place so every tool call
@@ -3815,6 +3797,138 @@ impl SessionPrompt {
         session.touch();
 
         Some(summary)
+    }
+
+    /// Build the local, user-visible compaction payload.
+    ///
+    /// This is injected into the model verbatim as the replacement for the
+    /// dropped history, so it must describe the conversation without synthetic
+    /// context (ScopeMux retrieval reminders, attached-file bodies, instruction
+    /// reminders) and without the old 500-character cliff.
+    fn build_local_compaction_summary(messages: &[SessionMessage], insert_at: usize) -> String {
+        const MAX_SUMMARY_CHARS: usize = 8_000;
+        const MAX_MESSAGE_CHARS: usize = 1_000;
+        const MAX_RECENT_MESSAGES: usize = 16;
+        const MAX_FILES: usize = 24;
+        const MAX_TOOLS: usize = 24;
+
+        let compacted = insert_at;
+        let pending_prompt = messages
+            .get(insert_at)
+            .is_some_and(|message| matches!(message.role, MessageRole::User));
+        let tail = &messages[insert_at.saturating_add(1)..];
+        let tool_results = tail
+            .iter()
+            .flat_map(|message| message.parts.iter())
+            .filter(|part| matches!(part.part_type, PartType::ToolResult { .. }))
+            .count();
+
+        let mut retained = Vec::new();
+        if pending_prompt {
+            retained.push("pending user prompt".to_string());
+        }
+        if !tail.is_empty() {
+            retained.push(format!("{} current-turn messages", tail.len()));
+        }
+        if tool_results > 0 {
+            retained.push(format!("{} tool results", tool_results));
+        }
+
+        let mut compacted_header = format!("Compacted {} messages.", compacted);
+        if !retained.is_empty() {
+            compacted_header.push_str(&format!(" Retained: {}.", retained.join(", ")));
+        }
+        let mut sections = vec![compacted_header];
+
+        let mut goal: Option<String> = None;
+        let mut recent: Vec<String> = Vec::new();
+        let mut files: Vec<String> = Vec::new();
+        let mut seen_files: HashSet<String> = HashSet::new();
+        let mut tools: Vec<String> = Vec::new();
+        let mut seen_tools: HashSet<String> = HashSet::new();
+
+        for message in &messages[..insert_at] {
+            for part in &message.parts {
+                match &part.part_type {
+                    PartType::Text {
+                        text,
+                        synthetic,
+                        ignored,
+                    } => {
+                        // Synthetic and ignored text is real model context, but
+                        // it is not user-authored conversation. It must not
+                        // consume the visible summary budget (BUG-135).
+                        if synthetic == &Some(true) || ignored == &Some(true) {
+                            continue;
+                        }
+                        let text = text.trim();
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let role = match message.role {
+                            MessageRole::User => "User",
+                            MessageRole::Assistant => "Assistant",
+                            _ => continue,
+                        };
+                        if goal.is_none() && matches!(message.role, MessageRole::User) {
+                            goal = Some(Self::truncate_summary_text(text, MAX_MESSAGE_CHARS));
+                        }
+                        if recent.len() == MAX_RECENT_MESSAGES {
+                            recent.remove(0);
+                        }
+                        recent.push(format!(
+                            "{}: {}",
+                            role,
+                            Self::truncate_summary_text(text, MAX_MESSAGE_CHARS)
+                        ));
+                    }
+                    PartType::File { filename, .. } => {
+                        let filename = filename.trim();
+                        if !filename.is_empty()
+                            && files.len() < MAX_FILES
+                            && seen_files.insert(filename.to_string())
+                        {
+                            files.push(filename.to_string());
+                        }
+                    }
+                    PartType::ToolCall { name, .. } => {
+                        let is_new = tools.len() < MAX_TOOLS
+                            && !name.trim().is_empty()
+                            && seen_tools.insert(name.clone());
+                        if is_new {
+                            tools.push(name.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if let Some(goal) = goal {
+            sections.push(format!("## Goal\n{}", goal));
+        }
+        if !recent.is_empty() {
+            sections.push(format!("## Recent conversation\n{}", recent.join("\n")));
+        }
+        if !tools.is_empty() {
+            sections.push(format!("## Tools used\n{}", tools.join(", ")));
+        }
+        if !files.is_empty() {
+            sections.push(format!("## Files referenced\n{}", files.join("\n")));
+        }
+
+        let summary = sections.join("\n\n");
+        Self::truncate_summary_text(&summary, MAX_SUMMARY_CHARS)
+    }
+
+    fn truncate_summary_text(text: &str, max_chars: usize) -> String {
+        let text = text.trim();
+        if text.chars().count() <= max_chars {
+            return text.to_string();
+        }
+        let mut truncated: String = text.chars().take(max_chars).collect();
+        truncated.push_str("...");
+        truncated
     }
 
     /// Bound the tool-result content produced after the pending user prompt so
@@ -5569,6 +5683,93 @@ mod tests {
             .parts
             .iter()
             .any(|p| matches!(p.part_type, PartType::Compaction { .. })));
+    }
+
+    #[test]
+    fn manual_compaction_excludes_synthetic_reminders() {
+        let mut session = Session::new("proj", ".");
+        let session_id = session.id.clone();
+
+        let mut user = SessionMessage::user(
+            session_id.clone(),
+            "Investigate the compass calibration bug",
+        );
+        user.add_synthetic_text(
+            "<system-reminder>\nScopeMux delta context (evidence only):\n- [high] src/compass.rs\n</system-reminder>",
+        );
+        session.messages.push(user);
+
+        let mut assistant = SessionMessage::assistant(session_id.clone());
+        assistant.add_text("The calibration table is stale in src/compass.rs.");
+        session.messages.push(assistant);
+        session
+            .messages
+            .push(SessionMessage::user(session_id, "continue"));
+
+        let summary = compact_session_history(&mut session)
+            .expect("history before the pending prompt is compactable");
+
+        assert!(
+            !summary.contains("ScopeMux"),
+            "synthetic ScopeMux context must not enter the summary: {summary}"
+        );
+        assert!(
+            !summary.contains("<system-reminder>"),
+            "system-reminder markup must not enter the summary: {summary}"
+        );
+        assert!(
+            summary.contains("compass calibration bug"),
+            "real user text must be summarized: {summary}"
+        );
+        assert!(
+            summary.contains("calibration table is stale"),
+            "real assistant text must be summarized: {summary}"
+        );
+    }
+
+    #[test]
+    fn manual_compaction_summary_is_structured_beyond_old_cap() {
+        let mut session = Session::new("proj", ".");
+        let session_id = session.id.clone();
+
+        session.messages.push(SessionMessage::user(
+            session_id.clone(),
+            "Plan the release workflow migration",
+        ));
+        for i in 0..6 {
+            let mut assistant = SessionMessage::assistant(session_id.clone());
+            assistant.add_text(format!(
+                "Step {i}: inspected the deployment pipeline and recorded the constraints for the migration."
+            ));
+            session.messages.push(assistant);
+            session.messages.push(SessionMessage::user(
+                session_id.clone(),
+                format!("Continue with release migration detail number {i}"),
+            ));
+        }
+        session
+            .messages
+            .push(SessionMessage::user(session_id, "final pending prompt"));
+
+        let summary = compact_session_history(&mut session)
+            .expect("history before the pending prompt is compactable");
+
+        assert!(
+            summary.chars().count() > 500,
+            "the summary must not stop at the old 500-character cap"
+        );
+        assert!(
+            summary.contains("## Goal"),
+            "the summary should have a goal section: {summary}"
+        );
+        assert!(
+            summary.contains("## Recent conversation"),
+            "the summary should retain recent conversation context: {summary}"
+        );
+        assert!(
+            !summary.contains("final pending prompt"),
+            "the pending prompt is retained separately and must not be summarized"
+        );
     }
 
     #[test]
