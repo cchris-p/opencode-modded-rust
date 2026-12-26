@@ -52,6 +52,14 @@ struct ToolToggleHit {
     tool_id: String,
 }
 
+/// Click target for the `Session compacted` disclosure header/footer.
+#[derive(Debug)]
+struct CompactionToggleHit {
+    start_line: usize,
+    end_line: usize,
+    compaction_id: String,
+}
+
 /// Cached per-message layout height. Only the line *count* is retained, not the
 /// rendered lines, so a long session does not keep a second copy of the whole
 /// transcript in memory. `sig` covers every input that can change the height.
@@ -70,6 +78,7 @@ struct RenderedBody {
     thinking_hits: Vec<ThinkingToggleHit>,
     thinking_code_hits: Vec<ThinkingCodeToggleHit>,
     tool_hits: Vec<ToolToggleHit>,
+    compaction_hits: Vec<CompactionToggleHit>,
 }
 
 /// Everything a single message needs to be laid out, borrowed for one frame.
@@ -94,9 +103,11 @@ struct MessageRenderCtx<'a> {
     collapsed_reasoning: &'a HashSet<String>,
     expanded_reasoning_code: &'a HashSet<String>,
     expanded_tool_calls: &'a HashSet<String>,
+    expanded_compactions: &'a HashSet<String>,
     keybind: &'a crate::context::KeybindRegistry,
     include_background_subagents: bool,
     content_width: usize,
+    context_window: u64,
     activity_frame: usize,
     animations_enabled: bool,
     session_active: bool,
@@ -128,6 +139,8 @@ pub struct SessionView {
     thinking_code_toggle_hits: Vec<ThinkingCodeToggleHit>,
     expanded_tool_calls: HashSet<String>,
     tool_toggle_hits: Vec<ToolToggleHit>,
+    expanded_compactions: HashSet<String>,
+    compaction_toggle_hits: Vec<CompactionToggleHit>,
     last_messages_area: Option<Rect>,
     /// When true, the transcript does not snap back to the newest line while a
     /// selection drag is active (FEAT-072 auto-scroll).
@@ -172,6 +185,8 @@ impl SessionView {
             thinking_code_toggle_hits: Vec::new(),
             expanded_tool_calls: HashSet::new(),
             tool_toggle_hits: Vec::new(),
+            expanded_compactions: HashSet::new(),
+            compaction_toggle_hits: Vec::new(),
             last_messages_area: None,
             follow_suspended: false,
             pending_message_click: None,
@@ -675,6 +690,7 @@ impl SessionView {
             self.messages_viewport_height = 0;
             self.thinking_toggle_hits.clear();
             self.tool_toggle_hits.clear();
+            self.compaction_toggle_hits.clear();
             self.line_to_message.clear();
             return;
         }
@@ -714,6 +730,11 @@ impl SessionView {
         let include_background_subagents = self.context.experimental_background_subagents();
         let animations_enabled = *self.context.animations_enabled.read();
         let keybind = self.context.keybind.read();
+        let context_window = {
+            let providers = self.context.providers.read();
+            let current_model = self.context.current_model.read();
+            super::context_usage::model_context_limit(&providers, current_model.as_deref())
+        };
 
         let session_ctx = self.context.session.read();
         let session_active = !matches!(session_ctx.status(&self.session_id), SessionStatus::Idle);
@@ -740,10 +761,12 @@ impl SessionView {
         awaiting_input.hash(&mut globals_hasher);
         last_assistant_idx.hash(&mut globals_hasher);
         pending_assistant_idx.hash(&mut globals_hasher);
+        context_window.hash(&mut globals_hasher);
         toggle_state_hash(
             &self.collapsed_reasoning,
             &self.expanded_tool_calls,
             &self.expanded_reasoning_code,
+            &self.expanded_compactions,
         )
         .hash(&mut globals_hasher);
         keybind
@@ -772,9 +795,11 @@ impl SessionView {
             collapsed_reasoning: &self.collapsed_reasoning,
             expanded_reasoning_code: &self.expanded_reasoning_code,
             expanded_tool_calls: &self.expanded_tool_calls,
+            expanded_compactions: &self.expanded_compactions,
             keybind: &keybind,
             include_background_subagents,
             content_width,
+            context_window,
             activity_frame,
             animations_enabled,
             session_active,
@@ -864,6 +889,7 @@ impl SessionView {
         let mut thinking_hits: Vec<ThinkingToggleHit> = Vec::new();
         let mut thinking_code_hits: Vec<ThinkingCodeToggleHit> = Vec::new();
         let mut tool_hits: Vec<ToolToggleHit> = Vec::new();
+        let mut compaction_hits: Vec<CompactionToggleHit> = Vec::new();
         let mut window_start_line = 0usize;
         let mut started = false;
         let mut cursor = 0usize;
@@ -911,6 +937,13 @@ impl SessionView {
                         tool_id: hit.tool_id.clone(),
                     });
                 }
+                for hit in &body.compaction_hits {
+                    compaction_hits.push(CompactionToggleHit {
+                        start_line: base + hit.start_line,
+                        end_line: base + hit.end_line,
+                        compaction_id: hit.compaction_id.clone(),
+                    });
+                }
                 let body_start = lines.len();
                 let body_len = body.lines.len();
                 let body_is_queued = is_queue_message(msg, idx, ctx.pending_assistant_idx);
@@ -949,6 +982,7 @@ impl SessionView {
         self.thinking_toggle_hits = thinking_hits;
         self.thinking_code_toggle_hits = thinking_code_hits;
         self.tool_toggle_hits = tool_hits;
+        self.compaction_toggle_hits = compaction_hits;
         self.copy_rows.clear();
         if !started {
             window_start_line = self.scroll_offset;
@@ -1044,6 +1078,19 @@ impl SessionView {
         let line_index = self.scroll_offset + usize::from(row.saturating_sub(area.y));
         if line_index >= self.rendered_line_count {
             return false;
+        }
+
+        if let Some(compaction_id) = self
+            .compaction_toggle_hits
+            .iter()
+            .find(|hit| hit.start_line <= line_index && line_index <= hit.end_line)
+            .map(|hit| hit.compaction_id.clone())
+        {
+            if !self.expanded_compactions.insert(compaction_id.clone()) {
+                self.expanded_compactions.remove(&compaction_id);
+            }
+            self.pending_message_click = None;
+            return true;
         }
 
         if let Some(tool_id) = self
@@ -1556,6 +1603,7 @@ fn toggle_state_hash(
     collapsed: &HashSet<String>,
     expanded: &HashSet<String>,
     expanded_code: &HashSet<String>,
+    expanded_compactions: &HashSet<String>,
 ) -> u64 {
     let mut acc: u64 =
         (collapsed.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (expanded.len() as u64);
@@ -1574,6 +1622,11 @@ fn toggle_state_hash(
         id.hash(&mut h);
         acc ^= h.finish().wrapping_mul(31);
     }
+    for id in expanded_compactions {
+        let mut h = DefaultHasher::new();
+        id.hash(&mut h);
+        acc ^= h.finish().wrapping_mul(37);
+    }
     acc
 }
 
@@ -1585,6 +1638,92 @@ fn finish_allows_running_tool(finish: Option<&str>) -> bool {
         None => true,
         Some(reason) => reason.replace('-', "_").eq_ignore_ascii_case("tool_calls"),
     }
+}
+
+fn message_has_compaction(msg: &Message) -> bool {
+    msg.parts
+        .iter()
+        .any(|part| matches!(part, MessagePart::Compaction { .. }))
+}
+
+/// Messages retained by a compaction marker, stopping before the next marker.
+fn compaction_retained_messages(messages: &[Message], idx: usize) -> &[Message] {
+    let start = idx.saturating_add(1);
+    let end = messages[start..]
+        .iter()
+        .position(message_has_compaction)
+        .map(|offset| start + offset)
+        .unwrap_or(messages.len());
+    &messages[start..end]
+}
+
+fn compaction_compacted_count(summary: &str) -> Option<usize> {
+    summary
+        .strip_prefix("Compacted ")?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+fn compaction_metadata_line(ctx: &MessageRenderCtx, idx: usize, summary: &str) -> String {
+    let retained = compaction_retained_messages(ctx.messages, idx);
+    let pending_prompt = retained
+        .first()
+        .is_some_and(|message| matches!(message.role, MessageRole::User));
+    let tail = if pending_prompt {
+        retained.len().saturating_sub(1)
+    } else {
+        retained.len()
+    };
+    let tool_results = retained
+        .iter()
+        .flat_map(|message| message.parts.iter())
+        .filter(|part| matches!(part, MessagePart::ToolResult { .. }))
+        .count();
+
+    let compacted = compaction_compacted_count(summary).unwrap_or(idx);
+    let mut parts = vec![format!("{compacted} messages compacted")];
+
+    let mut kept = Vec::new();
+    if !summary.trim().is_empty() {
+        kept.push("summary".to_string());
+    }
+    if pending_prompt {
+        kept.push("pending prompt".to_string());
+    }
+    if tail > 0 {
+        kept.push(format!("{tail} current-turn messages"));
+    }
+    if tool_results > 0 {
+        kept.push(format!("{tool_results} tool results"));
+    }
+    if !kept.is_empty() {
+        parts.push(format!("kept {}", kept.join(" + ")));
+    }
+
+    let bytes = summary.len() as u64
+        + retained
+            .iter()
+            .map(|message| message.estimated_context_bytes())
+            .sum::<u64>();
+    let tokens = (bytes / 4).max(1);
+    if ctx.context_window > 0 {
+        let percent = ((tokens as f64 / ctx.context_window as f64) * 100.0).round() as u64;
+        parts.push(format!(
+            "~{} tokens / {} context ({}%)",
+            super::context_usage::format_compact_number(tokens),
+            super::context_usage::format_compact_number(ctx.context_window),
+            percent
+        ));
+    } else {
+        parts.push(format!(
+            "~{} tokens",
+            super::context_usage::format_compact_number(tokens)
+        ));
+    }
+
+    parts.join(" · ")
 }
 
 fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> RenderedBody {
@@ -2026,9 +2165,10 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                             );
                         }
                         MessagePart::Compaction { summary } => {
-                            // Render a distinct "Session compacted" block so a
-                            // manual `/compact` is visible and the user can see
-                            // history was replaced.
+                            // A visible, collapsible marker for manual `/compact`.
+                            // The collapsed state keeps the brief "what survived"
+                            // metadata visible; expanding reveals the exact text
+                            // injected into the model.
                             if prev_was_text || prev_was_tool {
                                 append_message_lines(
                                     &mut lines,
@@ -2037,8 +2177,18 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                                     vec![Line::from("")],
                                 );
                             }
+                            let has_summary = !summary.trim().is_empty();
+                            let expanded =
+                                has_summary && ctx.expanded_compactions.contains(&msg.id);
+                            let marker = if !has_summary {
+                                "• "
+                            } else if expanded {
+                                "▾ "
+                            } else {
+                                "▸ "
+                            };
                             let header = Line::from(vec![
-                                Span::styled("▸ ", Style::default().fg(assistant_marker)),
+                                Span::styled(marker, Style::default().fg(assistant_marker)),
                                 Span::styled(
                                     "Session compacted",
                                     Style::default()
@@ -2046,35 +2196,80 @@ fn render_message_body(ctx: &MessageRenderCtx, msg: &Message, idx: usize) -> Ren
                                         .add_modifier(Modifier::BOLD),
                                 ),
                             ]);
+                            let metadata = Line::from(Span::styled(
+                                compaction_metadata_line(ctx, idx, summary),
+                                Style::default().fg(ctx.theme.text_muted),
+                            ));
+                            let hint = if expanded {
+                                "[click to collapse]"
+                            } else {
+                                "[click to expand injected context]"
+                            };
+                            let hint_style = Style::default()
+                                .fg(ctx.theme.text_muted)
+                                .add_modifier(Modifier::ITALIC);
+                            let mut block_lines = vec![header, metadata];
+                            if has_summary {
+                                if expanded {
+                                    block_lines.push(Line::from(Span::styled(
+                                        "Injected context:",
+                                        hint_style,
+                                    )));
+                                    let rendered = super::session_text::render_text_part_with_code(
+                                        summary,
+                                        ctx.theme,
+                                        assistant_marker,
+                                    );
+                                    code_blocks.extend(rendered.code_blocks);
+                                    block_lines.extend(rendered.lines);
+                                }
+                                block_lines.push(Line::from(Span::styled(hint, hint_style)));
+                            }
+
+                            // Compute painted row offsets before consuming the
+                            // logical lines; `paint_block_lines` prepends one
+                            // padding row and may wrap each line.
+                            let mut offsets = Vec::with_capacity(block_lines.len());
+                            let mut cursor = 0usize;
+                            for line in &block_lines {
+                                offsets.push(cursor);
+                                cursor += painted_line_height(line, ctx.content_width);
+                            }
+                            let start_line = lines.len();
+                            let header_offset = offsets[0];
+                            let header_height = offsets
+                                .get(1)
+                                .copied()
+                                .unwrap_or(cursor)
+                                .saturating_sub(header_offset);
+                            let footer_offset = *offsets.last().unwrap_or(&0);
+                            let footer_height = cursor.saturating_sub(footer_offset);
+
                             append_message_lines(
                                 &mut lines,
                                 &mut line_to_message,
                                 &msg.id,
                                 paint_block_lines(
-                                    vec![header],
+                                    block_lines,
                                     message_bg,
                                     message_border,
                                     ctx.content_width,
                                 ),
                             );
-                            if !summary.trim().is_empty() {
-                                let rendered = super::session_text::render_text_part_with_code(
-                                    summary,
-                                    ctx.theme,
-                                    assistant_marker,
-                                );
-                                code_blocks.extend(rendered.code_blocks);
-                                append_message_lines(
-                                    &mut lines,
-                                    &mut line_to_message,
-                                    &msg.id,
-                                    paint_block_lines(
-                                        rendered.lines,
-                                        message_bg,
-                                        message_border,
-                                        ctx.content_width,
-                                    ),
-                                );
+
+                            if has_summary {
+                                let header_start = start_line + 1 + header_offset;
+                                out.compaction_hits.push(CompactionToggleHit {
+                                    start_line: header_start,
+                                    end_line: header_start + header_height.saturating_sub(1),
+                                    compaction_id: msg.id.clone(),
+                                });
+                                let footer_start = start_line + 1 + footer_offset;
+                                out.compaction_hits.push(CompactionToggleHit {
+                                    start_line: footer_start,
+                                    end_line: footer_start + footer_height.saturating_sub(1),
+                                    compaction_id: msg.id.clone(),
+                                });
                             }
                             prev_was_text = true;
                             prev_was_tool = false;
@@ -4328,6 +4523,28 @@ mod tests {
         }
     }
 
+    fn compaction_message(id: &str, summary: &str) -> Message {
+        Message {
+            id: id.to_string(),
+            role: MessageRole::Assistant,
+            content: String::new(),
+            created_at: chrono::Utc::now(),
+            agent: None,
+            model: None,
+            mode: None,
+            finish: None,
+            error: None,
+            completed_at: Some(chrono::Utc::now()),
+            queued: false,
+            acknowledged: false,
+            cost: 0.0,
+            tokens: Default::default(),
+            parts: vec![MessagePart::Compaction {
+                summary: summary.to_string(),
+            }],
+        }
+    }
+
     #[test]
     fn clicking_the_visible_thinking_affordances_toggles_the_block() {
         use ratatui::backend::TestBackend;
@@ -4395,6 +4612,121 @@ mod tests {
             row_containing(&terminal, "[click to collapse]").len(),
             1,
             "block must expand again after clicking the header"
+        );
+    }
+
+    #[test]
+    fn compaction_block_shows_metadata_and_toggles_the_full_injected_summary() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let context = Arc::new(AppContext::new());
+        let session_id = "test-session".to_string();
+        let summary = format!(
+            "Compacted 3 messages. Retained: pending user prompt.\n\n## Goal\nFix the compaction view.\n\n## Recent conversation\nAssistant: {}\n\nEND_OF_SUMMARY_MARKER",
+            "detail ".repeat(110)
+        );
+        context.session.write().set_messages(
+            &session_id,
+            vec![
+                compaction_message("m1", &summary),
+                message("m2", MessageRole::User, "follow up", false),
+            ],
+        );
+
+        let prompt = Prompt::new(context.clone());
+        let mut session = SessionView::new(context.clone(), session_id.clone());
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+
+        fn draw(terminal: &mut Terminal<TestBackend>, session: &mut SessionView, prompt: &Prompt) {
+            terminal
+                .draw(|frame| {
+                    session.render(frame, frame.size(), prompt);
+                })
+                .expect("draw");
+        }
+
+        draw(&mut terminal, &mut session, &prompt);
+        draw(&mut terminal, &mut session, &prompt);
+
+        assert_eq!(
+            row_containing(&terminal, "Session compacted").len(),
+            1,
+            "collapsed compaction block shows its header"
+        );
+        assert_eq!(
+            row_containing(&terminal, "3 messages compacted").len(),
+            1,
+            "brief metadata must show what was compacted"
+        );
+        assert_eq!(
+            row_containing(&terminal, "kept summary + pending prompt").len(),
+            1,
+            "brief metadata must show what survived"
+        );
+        assert!(
+            !row_containing(&terminal, "tokens").is_empty(),
+            "post-compaction token estimate must be visible"
+        );
+        assert!(
+            row_containing(&terminal, "Injected context:").is_empty(),
+            "the full injection stays collapsed by default"
+        );
+        assert!(
+            row_containing(&terminal, "END_OF_SUMMARY_MARKER").is_empty(),
+            "full summary is hidden while collapsed"
+        );
+
+        let area = session.last_messages_area.expect("messages area");
+        let header_row = u16::try_from(row_containing(&terminal, "Session compacted")[0])
+            .expect("header row fits u16");
+        assert!(
+            session.handle_click(area.x + 1, header_row),
+            "clicking the header must toggle the compaction block"
+        );
+        assert!(
+            session.expanded_compactions.contains("m1"),
+            "header click must mark the compaction block expanded; hits={:?}, row={header_row}",
+            session.compaction_toggle_hits
+        );
+        draw(&mut terminal, &mut session, &prompt);
+
+        assert_eq!(
+            row_containing(&terminal, "Injected context:").len(),
+            1,
+            "expanded compaction block labels the injected context"
+        );
+        assert_eq!(
+            row_containing(&terminal, "END_OF_SUMMARY_MARKER").len(),
+            1,
+            "the full injected summary must be rendered, not truncated at 500 chars"
+        );
+        assert_eq!(
+            row_containing(&terminal, "[click to collapse]").len(),
+            1,
+            "expanded compaction block shows the collapse hint"
+        );
+
+        let footer_row = u16::try_from(row_containing(&terminal, "[click to collapse]")[0])
+            .expect("footer row fits u16");
+        assert!(
+            session.handle_click(area.x + 1, footer_row),
+            "clicking the collapse hint must toggle the compaction block"
+        );
+        draw(&mut terminal, &mut session, &prompt);
+
+        assert!(
+            row_containing(&terminal, "Injected context:").is_empty(),
+            "collapsed block hides the injected context"
+        );
+        assert!(
+            row_containing(&terminal, "END_OF_SUMMARY_MARKER").is_empty(),
+            "collapsed block hides the full summary"
+        );
+        assert_eq!(
+            row_containing(&terminal, "[click to expand injected context]").len(),
+            1,
+            "collapsed block shows the expand hint"
         );
     }
 
@@ -4828,9 +5160,11 @@ mod tests {
                 collapsed_reasoning: &collapsed,
                 expanded_reasoning_code: &expanded_code,
                 expanded_tool_calls: &expanded,
+                expanded_compactions: &expanded,
                 keybind: &keybind,
                 include_background_subagents: false,
                 content_width: 80,
+                context_window: 0,
                 activity_frame: 0,
                 animations_enabled: true,
                 session_active: false,

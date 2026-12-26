@@ -181,6 +181,22 @@ fn message_part_bytes(part: &MessagePart) -> u64 {
     }
 }
 
+impl Message {
+    /// Approximate bytes this message contributes to the next model context.
+    ///
+    /// Compaction metadata and the context readout use the same chars/4
+    /// estimate as the session compactor, so the number shown after `/compact`
+    /// describes the retained transcript rather than the stale last assistant
+    /// usage.
+    pub(crate) fn estimated_context_bytes(&self) -> u64 {
+        if self.parts.is_empty() {
+            self.content.len() as u64
+        } else {
+            self.parts.iter().map(message_part_bytes).sum()
+        }
+    }
+}
+
 impl SessionContext {
     pub fn new() -> Self {
         Self::default()
