@@ -560,4 +560,37 @@ mod tests {
         drop(db);
         remove_db_files(&path);
     }
+
+    #[tokio::test]
+    async fn legacy_sessions_table_gains_title_auto_column_on_open() {
+        let path = temp_db_path("title_auto");
+        create_empty_db_file(&path);
+        let db = Database::open(&path)
+            .await
+            .expect("provisioned store opens");
+
+        // Simulate a store created before FEAT-107, where `title_auto` did not
+        // exist on the sessions table.
+        sqlx::query("ALTER TABLE sessions DROP COLUMN title_auto")
+            .execute(db.pool())
+            .await
+            .expect("drop title_auto to emulate a legacy store");
+        drop(db);
+
+        let db = Database::open(&path)
+            .await
+            .expect("legacy store migrates on open");
+        let columns: Vec<(String,)> =
+            sqlx::query_as("SELECT name FROM pragma_table_info('sessions')")
+                .fetch_all(db.pool())
+                .await
+                .expect("read sessions columns");
+        assert!(
+            columns.iter().any(|(name,)| name == "title_auto"),
+            "title_auto must be added when an existing store is opened"
+        );
+
+        drop(db);
+        remove_db_files(&path);
+    }
 }
