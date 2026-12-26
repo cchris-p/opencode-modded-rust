@@ -7,7 +7,7 @@ area: "FEAT"
 spec: "invariants/providers.md"
 status: "qa"
 created: "2026-11-13"
-updated: "2026-12-24"
+updated: "2026-12-25"
 ---
 
 # Support OpenCode Go DeepSeek And Make It The Product Default
@@ -132,3 +132,17 @@ test `product_default_model_matches_centralized_base_config` and the CLI test
 `ollama_config_model_is_not_a_bare_run_default` pass on `matrillobase1`.
 `opencode-go/deepseek-v4.1-flash` remains available as an explicit model; it is
 no longer the product default.
+
+## Release and fleet deploy (2026-12-25)
+
+- **v0.1.28** published at commit `0df6db0491cb6a952fe83fea741492ada397735` (release `v0.1.28`).
+  Hosted macOS capacity was starved and the OIZG self-hosted runner was offline, so the
+  macOS CLI asset was built via manual recovery on a Mac from the release commit with the
+  cached pinned native bundle; Linux asset came from CI. All release assets, checksums, and
+  `release-manifest.json` verified.
+- Fleet deploy `standards-deploy-ort-poll` (mb1): all active registered machines verified at
+  `0df6db0`; split machine name `dreamxs` was fixed in mb1 SSH mesh first; `xp-farmer` was
+  unreachable and skipped. OIZG (`oizg-rem-034`, unregistered) had v0.1.28 installed manually.
+- `opencode-modded-rust config` on deployed machines reports
+  `Default model: opencode-go/iceman-contributor-free`; `opencode-modded-rust --version`
+  reports 0.1.28.

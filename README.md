@@ -72,7 +72,7 @@ cargo run -p opencode-cli -- tui
 cargo run -p opencode-cli -- run "Check this repo for risks"
 ```
 
-- Start HTTP server:
+- Start HTTP server (hidden from `--help`, still supported):
 
 ```bash
 cargo run -p opencode-cli -- serve --port 3000 --hostname 127.0.0.1
@@ -80,16 +80,13 @@ cargo run -p opencode-cli -- serve --port 3000 --hostname 127.0.0.1
 
 ## CLI commands overview
 
-From the repo root use `./target/debug/opencode-modded-rust` or `cargo run -p opencode-cli --`. These commands match the current `./target/debug/opencode-modded-rust --help`:
+From the repo root use `./target/debug/opencode-modded-rust` or `cargo run -p opencode-cli --`. These are the visible top-level commands, matching the current `./target/debug/opencode-modded-rust --help`:
 
 - `tui` – Start interactive terminal UI
 - `attach` – Attach to a running server
 - `run` – Run a single message
 - `task new|send|view|status` – Start, continue, inspect, or list status for task sessions on an explicit server/session target
 - `task target` – Select, show, list, or clear the explicit default target for CLI task commands
-- `serve` – Start HTTP server
-- `web` – Start headless server and open web UI
-- `acp` – Start ACP server
 - `models` – List available models
 - `session` – Session management
 - `stats` – Token/cost statistics
@@ -100,11 +97,18 @@ From the repo root use `./target/debug/opencode-modded-rust` or `cargo run -p op
 - `debug` – Debugging and troubleshooting
 - `mcp` – MCP management
 - `export` / `import` – Export/import sessions
-- `github` / `pr` – GitHub-related features
+- `pr` – Fetch and check out a GitHub PR branch, then run opencode-modded-rust
 - `upgrade` / `uninstall` – Upgrade and uninstall (`upgrade --check` reports an available
   artifact revision without installing)
 - `generate` – Generate OpenAPI spec
 - `version` – Show version
+
+Hidden but supported (still invocable, omitted from `--help`):
+
+- `serve` – Start HTTP server
+- `web` – Start headless server and open web UI
+- `acp` – Start ACP server
+- `github` – Manage the GitHub agent
 
 Subcommand help:
 
@@ -113,8 +117,9 @@ Subcommand help:
 ./target/debug/opencode-modded-rust run --help
 ./target/debug/opencode-modded-rust task --help
 ./target/debug/opencode-modded-rust task target --help
-./target/debug/opencode-modded-rust serve --help
 ./target/debug/opencode-modded-rust session --help
+# Hidden commands still parse and run:
+./target/debug/opencode-modded-rust serve --help
 ```
 
 ## Configuration
