@@ -110,17 +110,17 @@ machine. This card only measures; it does not enforce.
 
 ## Acceptance criteria
 
-- [ ] A real `ort` launch emits one startup line with the phase timings above;
+- [x] A real `ort` launch emits one startup line with the phase timings above;
       `OPENCODE_STARTUP_TRACE=0` suppresses it.
-- [ ] `scripts/measure-startup-tti.sh` runs isolated, detects `input_ready`,
+- [x] `scripts/measure-startup-tti.sh` runs isolated, detects `input_ready`,
       supports runs/json/p50/p95, and exits nonzero when markers are missing.
-- [ ] Baseline TTI table recorded on this card for macOS and Linux (warm and
+- [x] Baseline TTI table recorded on this card for macOS and Linux (warm and
       cold where practical).
-- [ ] No measurable TTI regression from the instrumentation itself (compare
+- [x] No measurable TTI regression from the instrumentation itself (compare
       with tracing disabled).
-- [ ] Tests cover marker emission/suppression and harness parsing; existing TUI
+- [x] Tests cover marker emission/suppression and harness parsing; existing TUI
       trace tests stay green.
-- [ ] `cargo fmt --all --check`, `cargo clippy` on touched crates, and targeted
+- [x] `cargo fmt --all --check`, `cargo clippy` on touched crates, and targeted
       `cargo test` pass.
 
 ## Verification
@@ -141,6 +141,84 @@ machine. This card only measures; it does not enforce.
   substrate; keep TTI out of it unless a follow-up says otherwise.
 - `FEAT-069` Flameox CPU profiling (`todo`) — complementary CPU hotspot work.
 - `H-037` implementation handoff.
+
+## Baseline evidence (2026-12-26)
+
+Measured with the `PERF-001` instrumentation build (`0.1.29`, debug,
+`cargo build -p opencode-cli`, branch `perf/PERF-001-startup-tti-instrumentation`,
+PR #326, pre-fix `/health` + synchronous bootstrap path still active). The
+startup line reports `commit=unknown` because no build-time commit env is set;
+the measured source commit is `84a2855`.
+
+### Time-to-interactive-prompt (`scripts/measure-startup-tti.sh`, 5 runs)
+
+| Machine | OS | Mode | input_ready p50 | input_ready p95 | wall p50 | wall p95 | server total p50 | server total p95 |
+|---|---|---|---|---|---:|---:|---:|---:|
+| OIZG-REM-034 | macOS 26.7.3 arm64 | warm | 741.5 ms | 1077.2 ms | 768.9 ms | 1091.1 ms | 341.1 ms | 483.1 ms |
+| OIZG-REM-034 | macOS 26.7.3 arm64 | cold | 1115.7 ms | 1157.5 ms | 1135.3 ms | 1184.8 ms | 463.7 ms | 523.7 ms |
+| matrillobase1 | Linux 5.15 x86_64 | warm | 2715.9 ms | 3510.9 ms | 2738.1 ms | 3548.7 ms | 1117.0 ms | 1853.8 ms |
+| matrillobase1 | Linux 5.15 x86_64 | cold | 2867.3 ms | 2983.4 ms | 2904.5 ms | 3025.3 ms | 330.2 ms | 358.9 ms |
+
+Warm/cold = harness mode (warm reuses one isolated HOME/DB; cold provisions a
+fresh isolated HOME/DB per run). Every launch still spawns a fresh local
+server, so "cold/warm" reflects the isolated store and OS cache, not server
+reuse.
+
+`--submit` dry run (macOS OIZG-REM-034, cold, 1 run, mock provider):
+`input_ready=1259.4 ms`, `send_wall=1294.2 ms`, `send_accepted=1274.8 ms`.
+
+### Phase breakdown p50 (ms)
+
+| Machine | Mode | reap | port | spawn | health_ready | tui_terminal | app_new | first_draw/input_ready |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| OIZG-REM-034 | warm | 80.2 | 80.3 | 80.9 | 517.4 | 531.8 | 735.4 | 741.5 |
+| OIZG-REM-034 | cold | 80.2 | 80.4 | 80.9 | 638.2 | 652.6 | 1108.7 | 1115.7 |
+| matrillobase1 | warm | 173.1 | 173.3 | 175.2 | 1351.4 | 1374.6 | 2686.8 | 2715.8 |
+| matrillobase1 | cold | 164.7 | 165.0 | 166.7 | 567.4 | 596.6 | 2852.3 | 2867.3 |
+
+Server phases p50 (ms):
+
+| Machine | Mode | auth | plugins | registry | db | sessions | setup | listener |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| OIZG-REM-034 | warm | 0.1 | 65.6 | 254.6 | 4.7 | 0.3 | 5.0 | 0.1 |
+| OIZG-REM-034 | cold | 0.1 | 443.5 | 4.5 | 9.5 | 0.3 | 3.8 | 0.1 |
+| matrillobase1 | warm | 0.9 | 132.8 | 974.7 | 18.4 | 2.3 | 12.0 | 0.1 |
+| matrillobase1 | cold | 0.9 | 116.9 | 142.7 | 47.6 | 2.5 | 22.1 | 0.1 |
+
+Key reading for `BUG-143`: `/health` gating (`cli_spawn` -> `cli_health_ready`)
+and synchronous TUI `App::new` bootstrap (`tui_terminal` -> `tui_app_new`, up to
+~2.3 s on Linux) dominate TTI; the launcher is not measurable in this harness.
+`OPENCODE_STARTUP_TRACE=0` emitted no `STARTUP`/`STARTUP_SERVER` markers while
+`tui.log` and `server.log` were still written. Harness `--self-test` passed.
+
+## Dev Notes (2026-12-26)
+
+- Branch: `perf/PERF-001-startup-tti-instrumentation`; PR #326.
+- `opencode-tui/src/trace.rs`: monotonic shared startup clock, first-write
+  `startup_phase`, bounded `STARTUP event=input_ready|send_accepted` summary
+  with build/commit/host/workspace/server mode and phase list; kill switch
+  `OPENCODE_STARTUP_TRACE=0` (also false/off/empty); no prompt text/secrets.
+- CLI markers: `cli_entry`, `cli_config`, `cli_reap`, `cli_port`, `cli_spawn`,
+  `cli_health_ready`, `session_resolved`. TUI markers: `tui_start`,
+  `tui_config`, `tui_terminal`, `tui_app_new`, `first_draw`, `input_ready`,
+  `send_accepted`.
+- `opencode-server/src/server.rs`: best-effort `STARTUP_SERVER event=listener`
+  line to stderr (captured by `server.log`) with `auth`, `plugins`, `registry`,
+  `db`, `sessions`, `setup`, `listener` durations and `total_to_listener_ms`;
+  refused to subdivide phases it cannot separate.
+- `scripts/measure-startup-tti.sh`: isolated HOME/XDG, provisioned empty
+  canonical DB, scrubbed launch env, PTY 120x40, marker-file polling with wall
+  clock + parsed phases, `--runs` p50/p95, TSV/`--json`, `--workspace`,
+  `--continue`, `--submit` (mock provider), `--mode warm|cold`, `--timeout`,
+  `--keep`, `--self-test`; fails nonzero on missing `input_ready`,
+  `send_accepted` (with `--submit`) or `STARTUP_SERVER` markers.
+- Tests: trace unit tests cover kill-switch parsing, bounded line format and
+  suppression; harness `--self-test` covers marker/phase parsing and summary.
+  `cargo fmt --all --check`; `cargo clippy -p opencode-cli -p opencode-tui -p
+  opencode-server --all-targets`; `cargo test -p opencode-tui trace::` (8
+  passed); `cargo test -p opencode-cli wait_for_server_ready` (passed).
+- Awaiting QA on merged `development`.
+
 
 ## Disposition
 
