@@ -2157,6 +2157,38 @@ impl SessionPrompt {
                 })
                 .unwrap_or(false);
 
+            // BUG-118: a completed step that produced no parts at all (no text,
+            // reasoning, or tool call) is an empty provider response. Before the
+            // Anthropic SSE parser fix this surfaced as a silent stop (the model
+            // "does nothing"); make it a loud, durable error instead of a
+            // no-content turn that silently ends the session.
+            let is_empty_step = session
+                .messages
+                .get(assistant_index)
+                .map(|message| message.parts.is_empty())
+                .unwrap_or(false);
+            // A step that explicitly declares `tool-calls` may legitimately hand
+            // off at the step boundary (queued-prompt steering) before any tool
+            // call is materialized, so only treat a truly contentless step as an
+            // empty response when it did not declare a tool step.
+            let declares_tool_step = finish_reason.as_deref() == Some("tool-calls");
+            if is_empty_step && !declares_tool_step && !token.is_cancelled() {
+                let error = format!(
+                    "Provider returned an empty response (provider={}, model={}); the turn produced no content. Check the selected model and provider.",
+                    provider_id, model_id
+                );
+                tracing::error!(
+                    session = %session_id,
+                    provider = %provider_id,
+                    model = %model_id,
+                    "Provider returned an empty assistant turn"
+                );
+                turn_perf.mark_error(error.clone());
+                Self::finalize_incomplete_turn(session, "empty-response", &error);
+                Self::emit_session_update(update_hook.as_ref(), session);
+                return Err(anyhow::anyhow!(error));
+            }
+
             session.touch();
             Self::emit_session_update(update_hook.as_ref(), session);
 
@@ -6523,6 +6555,87 @@ mod tests {
         assert!(
             error.contains("stalled"),
             "the failure must name the stall: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_stop_step_surfaces_error_instead_of_silent_stop() {
+        let prompt = SessionPrompt::default();
+        let mut session = Session::new("proj", ".");
+        let provider = Arc::new(ScriptedStreamProvider {
+            chat_text: None,
+            model: ModelInfo {
+                id: "test-model".to_string(),
+                name: "Test Model".to_string(),
+                provider: "mock".to_string(),
+                context_window: 8192,
+                max_output_tokens: 1024,
+                supports_vision: false,
+                supports_tools: true,
+                cost_per_million_input: 0.0,
+                cost_per_million_output: 0.0,
+            },
+            // A clean step that carries no text, reasoning, or tool call — the
+            // BUG-118 shape where the model appeared to "do nothing" and the
+            // session stopped silently.
+            events: vec![
+                StreamEvent::Start,
+                StreamEvent::FinishStep {
+                    finish_reason: Some("stop".to_string()),
+                    usage: StreamUsage::default(),
+                    provider_metadata: None,
+                },
+                StreamEvent::Done,
+            ],
+        });
+
+        let input = PromptInput {
+            session_id: session.id.clone(),
+            message_id: None,
+            model: Some(ModelRef {
+                provider_id: "mock".to_string(),
+                model_id: "test-model".to_string(),
+            }),
+            agent: None,
+            no_reply: false,
+            system: None,
+            variant: None,
+            tools: None,
+            parts: vec![PartInput::Text {
+                text: "do the thing".to_string(),
+            }],
+        };
+
+        let result = prompt
+            .prompt_with_update_hook(
+                input,
+                &mut session,
+                provider,
+                None,
+                None,
+                Vec::new(),
+                AgentParams::default(),
+                None,
+            )
+            .await;
+
+        let error = result
+            .expect_err("an empty assistant turn must fail loudly, not stop silently")
+            .to_string();
+        assert!(
+            error.contains("empty response"),
+            "the failure must name the empty response: {error}"
+        );
+        let last = session
+            .messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m.role, MessageRole::Assistant))
+            .expect("an assistant message should be recorded");
+        assert!(
+            last.metadata.get("finish_reason").and_then(|v| v.as_str()) == Some("empty-response"),
+            "the durable turn should be marked empty-response, got {:?}",
+            last.metadata.get("finish_reason")
         );
     }
 

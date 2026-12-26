@@ -238,10 +238,13 @@ impl Provider for AnthropicProvider {
             return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
         }
 
-        let stream = crate::stream::sse_event_stream(
-            response.bytes_stream(),
-            crate::stream::anthropic_line_events,
-        );
+        // Use the stateful Anthropic SSE parser. The legacy stateless parser
+        // dropped `thinking_delta` content and treated every `content_block_stop`
+        // as end-of-stream, so a response whose first block was `thinking` ended
+        // the turn with zero parts (BUG-118: model "just stops", no reasoning,
+        // no text). The stateful parser keeps the block index table, surfaces
+        // reasoning, and only ends on `message_stop`.
+        let stream = crate::stream::anthropic_compat_sse_stream(response.bytes_stream());
 
         Ok(stream)
     }

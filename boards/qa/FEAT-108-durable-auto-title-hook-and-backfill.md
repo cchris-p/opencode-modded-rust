@@ -195,3 +195,7 @@ Verification: `cargo test -p opencode-storage --lib` (16 passed),
 `cargo test -p opencode-session --lib -- promotion ensure_title` (7 passed),
 `cargo fmt --all -- --check` clean.
 
+
+
+Released in `v0.1.30` (main merge `f2d45dc`) and deployed to the fleet on
+2026-12-26; all active machines verified. QA on the `0.1.30` build.

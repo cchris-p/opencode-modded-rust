@@ -225,3 +225,7 @@ Verify on merged `development`:
   passed). Two unrelated `instruction` tests fail in this environment
   (`test_find_up_*`, macOS temp-path prefix); `instruction.rs` is untouched.
 
+
+
+Released in `v0.1.30` (main merge `f2d45dc`) and deployed to the fleet on
+2026-12-26; deploy poller state `v0.1.30 f2d45dc…`, all active machines verified. QA on the `0.1.30` build.
