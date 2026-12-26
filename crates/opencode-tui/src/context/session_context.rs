@@ -96,6 +96,8 @@ pub enum MessagePart {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TranscriptLoadKind {
+    /// Initial session history load after startup (`BUG-143` A).
+    Initial,
     Older,
     Newer,
     Jump,
@@ -385,6 +387,15 @@ impl SessionContext {
         state.error = Some(error);
     }
 
+    pub fn finish_transcript_load(&mut self, session_id: &str) {
+        let state = self
+            .transcript_windows
+            .entry(session_id.to_string())
+            .or_default();
+        state.loading = None;
+        state.error = None;
+    }
+
     pub fn clear_transcript_window(&mut self, session_id: &str) {
         self.transcript_windows.remove(session_id);
     }
@@ -670,6 +681,25 @@ mod tests {
         assert_eq!(window.total_count, Some(42));
         assert_eq!(ctx.history_stats("s").message_count, 42);
 
+        ctx.begin_transcript_load("s", TranscriptLoadKind::Initial);
+        assert_eq!(
+            ctx.transcript_window("s").and_then(|w| w.loading),
+            Some(TranscriptLoadKind::Initial)
+        );
+        ctx.set_paged_messages(
+            "s",
+            vec![message("u5", MessageRole::User, "initial history", false)],
+            Some("300:u5".to_string()),
+            Some("300:u5".to_string()),
+            true,
+            false,
+            Some(1),
+        );
+        let window = ctx.transcript_window("s").expect("initial window");
+        assert!(window.loading.is_none());
+        assert!(window.error.is_none());
+        ctx.finish_transcript_load("s");
+        assert!(ctx.transcript_window("s").and_then(|w| w.loading).is_none());
         assert!(ctx.begin_transcript_load("s", TranscriptLoadKind::Older));
         assert!(
             !ctx.begin_transcript_load("s", TranscriptLoadKind::Newer),
@@ -679,6 +709,9 @@ mod tests {
             ctx.transcript_window("s").and_then(|w| w.loading),
             Some(TranscriptLoadKind::Older)
         );
+        ctx.finish_transcript_load("s");
+        assert!(ctx.transcript_window("s").and_then(|w| w.loading).is_none());
+        assert!(ctx.begin_transcript_load("s", TranscriptLoadKind::Older));
         ctx.fail_transcript_load("s", "boom".to_string());
         let window = ctx.transcript_window("s").expect("window state");
         assert!(window.loading.is_none());

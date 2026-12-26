@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 use chrono::{TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::api::{ApiClient, ForkBoundary, ProviderListResponse, SessionStatusInfo};
 use crate::api::{
-    ApiClient, ForkBoundary, McpStatusInfo, MessageInfo,
-    PermissionRequestInfo as ApiPermissionRequestInfo, ProviderAuthMethodInfo,
-    QuestionInfo as ApiQuestionInfo, QuestionPromptInfo as ApiQuestionPromptInfo, SessionInfo,
-    SkillSummary,
+    McpStatusInfo, MessageInfo, PermissionRequestInfo as ApiPermissionRequestInfo,
+    ProviderAuthMethodInfo, QuestionInfo as ApiQuestionInfo,
+    QuestionPromptInfo as ApiQuestionPromptInfo, SessionInfo, SkillSummary,
 };
 use crate::app::state::AppState;
 use crate::app::terminal;
@@ -37,7 +37,7 @@ use crate::context::{
     AppContext, McpConnectionStatus, McpServerStatus, Message, MessagePart as ContextMessagePart,
     MessageRole, Session, SessionStatus, TokenUsage, TranscriptLoadKind, UpdateNotice,
 };
-use crate::event::{CustomEvent, Event, StateChange};
+use crate::event::{BootstrapData, CustomEvent, Event, InitialSessionSnapshot, StateChange};
 use crate::memory::{MemoryLevel, MemoryMonitor};
 use crate::router::Route;
 use crate::trace;
@@ -243,6 +243,8 @@ pub struct App {
     pending_initial_submit: bool,
     pending_session_sync: Option<String>,
     pending_page_load: Option<PendingPageLoad>,
+    initial_session_id: Option<String>,
+    startup_work_started: bool,
     last_session_sync: Instant,
     last_aux_sync: Instant,
     event_caused_change: bool,
@@ -435,68 +437,22 @@ impl App {
             pending_initial_submit,
             pending_session_sync: None,
             pending_page_load: None,
+            initial_session_id: None,
+            startup_work_started: false,
             last_session_sync: Instant::now(),
             last_aux_sync: Instant::now(),
             event_caused_change: true,
         };
 
-        // BUG-092: these calls hit auxiliary server endpoints synchronously
-        // before the first draw. A slow endpoint (a starting MCP/LSP server, a
-        // contended DB) must never gate the first prompt, so the whole
-        // sequence shares a small budget. Anything skipped here is refreshed by
-        // the periodic tick handler within a few seconds.
-        let bootstrap_started = Instant::now();
-        let mut bootstrap_skipped = false;
-        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
-            app.refresh_model_dialog();
-        } else {
-            bootstrap_skipped = true;
-        }
-        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
-            app.refresh_agent_dialog();
-        } else {
-            bootstrap_skipped = true;
-        }
-        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
-            let _ = app.refresh_skill_list_dialog();
-        } else {
-            bootstrap_skipped = true;
-        }
-        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
-            app.refresh_session_list_dialog();
-        } else {
-            bootstrap_skipped = true;
-        }
-        app.refresh_theme_list_dialog();
-        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
-            let _ = app.refresh_lsp_status();
-        } else {
-            bootstrap_skipped = true;
-        }
-        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
-            let _ = app.refresh_mcp_dialog();
-        } else {
-            bootstrap_skipped = true;
-        }
-        if bootstrap_skipped {
-            trace::line(format_args!(
-                "BOOTSTRAP refresh budget exhausted after {:.0}ms; deferred to tick refresh",
-                bootstrap_started.elapsed().as_secs_f64() * 1000.0
-            ));
-        }
-
+        // BUG-143 stage A: show the existing session shell immediately and load
+        // its history in the background with a visible loading state. No
+        // session/bootstrap network calls may run before the first draw.
         if let Some(session_id) = initial_session_id {
-            let sync_result = app.sync_session_from_server(&session_id);
-            if let Err(err) = open_initial_session(sync_result, || {
-                app.ensure_session_view(&session_id);
-            }) {
-                let _ = terminal::restore();
-                return Err(err);
-            }
-            // The messages are already loaded, so restore the session's model
-            // before the first draw instead of waiting for the next sync tick.
-            app.apply_session_model(&session_id);
-            app.emit_perf_event("resume", Some(&session_id));
+            app.context
+                .session
+                .write()
+                .begin_transcript_load(&session_id, TranscriptLoadKind::Initial);
+            app.initial_session_id = Some(session_id);
         }
         app.sync_prompt_spinner_style();
         app.sync_prompt_spinner_state();
@@ -511,6 +467,7 @@ impl App {
         trace::startup_phase("first_draw");
         trace::startup_phase("input_ready");
         trace::startup_emit("input_ready");
+        self.start_deferred_startup_work();
         let mut last_iteration = Instant::now();
 
         while !matches!(self.state, AppState::Exiting | AppState::Detaching) {
@@ -1428,6 +1385,13 @@ impl App {
                 }
                 CustomEvent::UpdateInstallFinished { rev, report } => {
                     self.apply_update_install_report(rev.clone(), report.clone());
+                }
+                CustomEvent::BootstrapLoaded(data) => {
+                    self.apply_bootstrap_data((**data).clone());
+                    self.event_caused_change = true;
+                }
+                CustomEvent::InitialSessionLoaded { session_id, result } => {
+                    self.apply_initial_session_snapshot(session_id, result.clone());
                 }
                 _ => {}
             },
@@ -4065,6 +4029,10 @@ impl App {
             self.context.set_has_connected_provider(false);
             return;
         };
+        self.apply_provider_list(providers);
+    }
+
+    fn apply_provider_list(&mut self, providers: ProviderListResponse) {
         let setup = providers.setup.clone();
         let default_model = providers.default_model.clone();
         self.settings_view.set_provider_setup(setup.clone());
@@ -4432,7 +4400,10 @@ impl App {
         let Ok(agents) = client.list_agents() else {
             return;
         };
+        self.apply_agent_list(agents);
+    }
 
+    fn apply_agent_list(&mut self, agents: Vec<crate::api::AgentInfo>) {
         if agents.is_empty() {
             return;
         }
@@ -4505,6 +4476,14 @@ impl App {
             return;
         };
         let status_map = client.get_session_status().unwrap_or_default();
+        self.apply_session_list(sessions, status_map);
+    }
+
+    fn apply_session_list(
+        &mut self,
+        sessions: Vec<SessionInfo>,
+        status_map: HashMap<String, SessionStatusInfo>,
+    ) {
         {
             let mut session_ctx = self.context.session.write();
             for session in &sessions {
@@ -4546,10 +4525,14 @@ impl App {
             return Ok(());
         };
         let skills = client.list_skills()?;
+        self.apply_skill_list(skills);
+        Ok(())
+    }
+
+    fn apply_skill_list(&mut self, skills: Vec<SkillSummary>) {
         self.skill_list_dialog.set_skills(skills.clone());
         self.slash_popup.set_skills(skills.clone());
         self.prompt.set_skill_suggestions(skill_names(&skills));
-        Ok(())
     }
 
     fn sync_pending_interactions(&mut self, session_id: &str) -> anyhow::Result<()> {
@@ -4942,6 +4925,11 @@ impl App {
             return Ok(());
         };
         let servers = client.get_lsp_servers()?;
+        self.apply_lsp_servers(servers);
+        Ok(())
+    }
+
+    fn apply_lsp_servers(&mut self, servers: Vec<crate::api::LspServerStatusInfo>) {
         let statuses = servers
             .into_iter()
             .map(|server| crate::context::LspStatus {
@@ -4955,7 +4943,6 @@ impl App {
             })
             .collect::<Vec<_>>();
         *self.context.lsp_status.write() = statuses;
-        Ok(())
     }
 
     fn message_role_label(role: &MessageRole) -> &'static str {
@@ -5161,7 +5148,11 @@ impl App {
             return Ok(());
         };
         let servers = client.get_mcp_status()?;
+        self.apply_mcp_servers(servers);
+        Ok(())
+    }
 
+    fn apply_mcp_servers(&mut self, servers: Vec<McpStatusInfo>) {
         let mcp_items = servers
             .iter()
             .map(|server| McpItem {
@@ -5186,7 +5177,6 @@ impl App {
             })
             .collect::<Vec<_>>();
         *self.context.mcp_servers.write() = statuses;
-        Ok(())
     }
 
     /// Restore the provider/model a resumed session last ran on.
@@ -5577,6 +5567,251 @@ impl App {
         let mut session_ctx = self.context.session.write();
         if let Some(msgs) = session_ctx.messages.get_mut(session_id) {
             msgs.retain(|m| m.id != msg_id);
+        }
+    }
+
+    fn start_deferred_startup_work(&mut self) {
+        if self.startup_work_started {
+            return;
+        }
+        self.startup_work_started = true;
+        self.refresh_theme_list_dialog();
+        self.spawn_bootstrap_fetch();
+        if let Some(session_id) = self.initial_session_id.clone() {
+            self.spawn_initial_session_load(session_id);
+        }
+    }
+
+    fn spawn_bootstrap_fetch(&mut self) {
+        let Some(client) = self.context.get_api_client() else {
+            return;
+        };
+        let event_tx = self.event_tx.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let mut data = BootstrapData::default();
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.providers = Some(
+                    client
+                        .get_config_providers()
+                        .map_err(|error| error.to_string()),
+                );
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.agents = Some(client.list_agents().map_err(|error| error.to_string()));
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.skills = Some(client.list_skills().map_err(|error| error.to_string()));
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.sessions = Some(
+                    client
+                        .list_workspace_sessions_filtered(None, None)
+                        .map_err(|error| error.to_string()),
+                );
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.session_status = Some(
+                    client
+                        .get_session_status()
+                        .map_err(|error| error.to_string()),
+                );
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.lsp = Some(client.get_lsp_servers().map_err(|error| error.to_string()));
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.mcp = Some(client.get_mcp_status().map_err(|error| error.to_string()));
+            }
+            if started.elapsed() >= BOOTSTRAP_REFRESH_BUDGET {
+                trace::line(format_args!(
+                    "BOOTSTRAP deferred refresh budget reached after {:.0}ms; skipped remaining prefetch",
+                    started.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
+            let _ = event_tx.send(Event::Custom(CustomEvent::BootstrapLoaded(Box::new(data))));
+        });
+    }
+
+    fn spawn_initial_session_load(&mut self, session_id: String) {
+        let Some(client) = self.context.get_api_client() else {
+            self.context
+                .session
+                .write()
+                .fail_transcript_load(&session_id, "no server connection".to_string());
+            return;
+        };
+        let event_tx = self.event_tx.clone();
+        thread::spawn(move || {
+            let result = fetch_initial_session_snapshot(&client, &session_id).map(Box::new);
+            let _ = event_tx.send(Event::Custom(CustomEvent::InitialSessionLoaded {
+                session_id,
+                result,
+            }));
+        });
+    }
+
+    fn apply_bootstrap_data(&mut self, data: BootstrapData) {
+        let BootstrapData {
+            providers,
+            agents,
+            skills,
+            sessions,
+            session_status,
+            lsp,
+            mcp,
+        } = data;
+        let mut failed: Vec<String> = Vec::new();
+        let mut skipped = false;
+
+        match providers {
+            Some(Ok(providers)) => self.apply_provider_list(providers),
+            Some(Err(error)) => {
+                self.context.set_has_connected_provider(false);
+                failed.push(format!("providers: {error}"));
+            }
+            None => skipped = true,
+        }
+        match agents {
+            Some(Ok(agents)) => self.apply_agent_list(agents),
+            Some(Err(error)) => failed.push(format!("agents: {error}")),
+            None => skipped = true,
+        }
+        match skills {
+            Some(Ok(skills)) => self.apply_skill_list(skills),
+            Some(Err(error)) => failed.push(format!("skills: {error}")),
+            None => skipped = true,
+        }
+        if let Some(result) = sessions {
+            match result {
+                Ok(sessions) => {
+                    if self.session_list_dialog.query().trim().is_empty() {
+                        let status_map = match session_status {
+                            Some(Ok(map)) => map,
+                            Some(Err(error)) => {
+                                failed.push(format!("session status: {error}"));
+                                HashMap::new()
+                            }
+                            None => {
+                                skipped = true;
+                                HashMap::new()
+                            }
+                        };
+                        self.apply_session_list(sessions, status_map);
+                    }
+                }
+                Err(error) => failed.push(format!("sessions: {error}")),
+            }
+        } else {
+            skipped = true;
+        }
+        match lsp {
+            Some(Ok(servers)) => self.apply_lsp_servers(servers),
+            Some(Err(error)) => failed.push(format!("lsp: {error}")),
+            None => skipped = true,
+        }
+        match mcp {
+            Some(Ok(servers)) => self.apply_mcp_servers(servers),
+            Some(Err(error)) => failed.push(format!("mcp: {error}")),
+            None => skipped = true,
+        }
+
+        if !failed.is_empty() {
+            let summary = failed.join("; ");
+            trace::line(format_args!(
+                "BOOTSTRAP deferred refresh degraded: {}",
+                summary
+            ));
+            self.toast.show(
+                ToastVariant::Warning,
+                "Some background data is unavailable; retrying",
+                2400,
+            );
+        } else if skipped {
+            trace::line(format_args!(
+                "BOOTSTRAP deferred refresh stopped at budget; remaining data loads on tick"
+            ));
+        }
+    }
+
+    fn apply_initial_session_snapshot(
+        &mut self,
+        session_id: &str,
+        result: Result<Box<InitialSessionSnapshot>, String>,
+    ) {
+        match result {
+            Ok(snapshot) => {
+                let InitialSessionSnapshot {
+                    session,
+                    paged,
+                    full_messages,
+                    full_bytes,
+                    get_session,
+                    get_messages,
+                    permissions,
+                    question,
+                } = *snapshot;
+                let message_count;
+                {
+                    let mut session_ctx = self.context.session.write();
+                    session_ctx.upsert_session(map_api_session(&session));
+                    if let Some(page) = paged {
+                        message_count = page.messages.len();
+                        let mapped: Vec<Message> =
+                            page.messages.iter().map(map_api_message).collect();
+                        session_ctx.set_paged_messages(
+                            session_id,
+                            mapped,
+                            page.before,
+                            page.after,
+                            page.has_older,
+                            page.has_newer,
+                            page.total_count,
+                        );
+                    } else {
+                        let full = full_messages.unwrap_or_default();
+                        message_count = full.len();
+                        let mapped: Vec<Message> = full.iter().map(map_api_message).collect();
+                        session_ctx.set_messages(session_id, mapped);
+                        session_ctx.finish_transcript_load(session_id);
+                    }
+                }
+                trace::record_sync(get_session, get_messages, message_count, full_bytes);
+                trace::set_loaded_pages(if message_count == 0 { 0 } else { 1 });
+                trace::set_cache_entries(if message_count == 0 { 0 } else { 1 }, full_bytes as u64);
+                self.context.set_pending_permissions(permissions.len());
+                self.permission_prompt.set_requests(
+                    permissions
+                        .into_iter()
+                        .map(|request| map_api_permission_request(&request))
+                        .collect(),
+                );
+                self.sync_question_prompt(question, session_id);
+                self.last_session_sync = Instant::now();
+                if matches!(
+                    self.context.current_route(),
+                    Route::Session { session_id: active } if active == session_id
+                ) {
+                    self.apply_session_model(session_id);
+                    self.emit_perf_event("resume", Some(session_id));
+                }
+                self.event_caused_change = true;
+            }
+            Err(error) => {
+                self.context
+                    .session
+                    .write()
+                    .fail_transcript_load(session_id, error.clone());
+                self.event_caused_change = true;
+                self.toast.show(
+                    ToastVariant::Error,
+                    &format!("Failed to load session: {error}"),
+                    4000,
+                );
+                self.alert_dialog
+                    .set_message(&format!("Failed to load session:\n{error}"));
+                self.alert_dialog.open();
+            }
         }
     }
 
@@ -7456,11 +7691,66 @@ fn timeline_entries_from_messages(msgs: &[Message]) -> Vec<TimelineEntry> {
         .collect()
 }
 
+fn bootstrap_call_allowed(elapsed: Duration) -> bool {
+    elapsed < BOOTSTRAP_REFRESH_BUDGET
+}
+
+fn fetch_initial_session_snapshot(
+    client: &ApiClient,
+    session_id: &str,
+) -> Result<InitialSessionSnapshot, String> {
+    let started = Instant::now();
+    let session = client
+        .get_session(session_id)
+        .map_err(|error| error.to_string())?;
+    let get_session = started.elapsed();
+
+    let started = Instant::now();
+    let (paged, full_messages, full_bytes) = match client.get_message_page_with_size(
+        session_id,
+        TRANSCRIPT_PAGE_LIMIT,
+        None,
+        None,
+        None,
+    ) {
+        Ok((page, bytes)) => (Some(page), None, bytes),
+        Err(_) => {
+            // Compatibility fallback for an older server without the paged
+            // endpoint: this still works, but loads full history off the draw
+            // path instead of blocking startup.
+            let (messages, bytes) = client
+                .get_messages_with_size(session_id)
+                .map_err(|error| error.to_string())?;
+            (None, Some(messages), bytes)
+        }
+    };
+    let get_messages = started.elapsed();
+
+    let permissions = client
+        .list_session_permissions(session_id)
+        .unwrap_or_default();
+    let question = client
+        .list_questions(session_id)
+        .ok()
+        .and_then(|mut questions| questions.drain(..).next());
+    Ok(InitialSessionSnapshot {
+        session,
+        paged,
+        full_messages,
+        full_bytes,
+        get_session,
+        get_messages,
+        permissions,
+        question,
+    })
+}
+
 /// Create the initial `--session` view only when the server sync succeeds.
 ///
 /// A session id that no longer exists must surface the fetch error instead of
 /// silently opening an empty session, so the view is opened only after a
 /// successful sync.
+#[cfg(test)]
 fn open_initial_session(
     sync_result: anyhow::Result<()>,
     open_view: impl FnOnce(),
@@ -7686,6 +7976,18 @@ mod tests {
             ),
             "an update just inside the window must be deferred"
         );
+    }
+
+    #[test]
+    fn bootstrap_prefetch_stops_when_the_safety_budget_is_reached() {
+        assert!(bootstrap_call_allowed(Duration::ZERO));
+        assert!(bootstrap_call_allowed(
+            BOOTSTRAP_REFRESH_BUDGET - Duration::from_millis(1)
+        ));
+        assert!(!bootstrap_call_allowed(BOOTSTRAP_REFRESH_BUDGET));
+        assert!(!bootstrap_call_allowed(
+            BOOTSTRAP_REFRESH_BUDGET + Duration::from_secs(1)
+        ));
     }
 
     #[test]

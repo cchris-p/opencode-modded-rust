@@ -1016,6 +1016,7 @@ impl SessionView {
         if let Some(window) = session_ctx.transcript_window(&self.session_id) {
             if let Some(loading) = window.loading {
                 let (label, at_top) = match loading {
+                    TranscriptLoadKind::Initial => (" Loading conversation… ", true),
                     TranscriptLoadKind::Older => (" Loading older messages… ", true),
                     TranscriptLoadKind::Newer => (" Loading newer messages… ", false),
                     TranscriptLoadKind::Jump => (" Loading message… ", true),
@@ -1043,6 +1044,29 @@ impl SessionView {
                                 .fg(theme.primary)
                                 .bg(theme.background_element)
                                 .add_modifier(Modifier::BOLD),
+                        ),
+                        indicator,
+                    );
+                }
+            } else if let Some(error) = window.error.as_deref() {
+                let raw = format!(" Load failed: {}", error);
+                let max_chars = usize::from(messages_area.width.saturating_sub(2)).max(1);
+                let label: String = raw.chars().take(max_chars).collect();
+                let indicator = Rect {
+                    x: messages_area.x.saturating_add(1),
+                    y: messages_area.y,
+                    width: messages_area
+                        .width
+                        .saturating_sub(2)
+                        .min(label.chars().count() as u16 + 2),
+                    height: 1,
+                };
+                if indicator.width > 0 && indicator.height > 0 {
+                    frame.render_widget(
+                        Paragraph::new(label).style(
+                            Style::default()
+                                .fg(theme.error)
+                                .bg(theme.background_element),
                         ),
                         indicator,
                     );
