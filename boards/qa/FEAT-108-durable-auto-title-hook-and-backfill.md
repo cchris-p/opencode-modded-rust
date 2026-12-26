@@ -1,5 +1,5 @@
 ---
-id: "FEAT-107"
+id: "FEAT-108"
 title: "Durable auto-title hook: guarantee every root session gets a readable title"
 priority: "P1"
 type: "feature"
@@ -143,6 +143,10 @@ manual rename that always wins.
   replace for new/stuck sessions)
 
 ## Dev Notes
+
+ID note: this card was first filed as `FEAT-107`, then reassigned to `FEAT-108`
+because `FEAT-107` is the cancel-queued-prompts card that landed on
+`development` while this work was in flight.
 
 Implemented the durable floor rather than a full redesign:
 

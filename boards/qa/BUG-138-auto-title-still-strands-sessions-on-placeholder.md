@@ -140,7 +140,7 @@ when:
   prompt path (with a live provider, not only a scripted one), and recorded here.
 - Automated coverage exists for that state (prompt entrypoint -> generated title
   applied and persisted; failure leaves a retryable/durable state).
-- The fix either removes the stranding state or is superseded by `FEAT-107`
+- The fix either removes the stranding state or is superseded by `FEAT-108`
   (durable hook/backfill) with the reproduction still recorded.
 - The two stuck sessions above are recoverable through the shipped mechanism.
 
@@ -171,7 +171,7 @@ Verify on merged `development`:
   synchronous fallback; made backfill a non-goal)
 - `BUG-026` Save session title after new session creation (original durability
   intent)
-- `FEAT-107` Durable auto-title hook and backfill (linked durability fix)
+- `FEAT-108` Durable auto-title hook and backfill (linked durability fix)
 - `FEAT-029` Learn how manual session rename works end to end
 
 ## Dev Notes
@@ -183,7 +183,7 @@ Verify on merged `development`:
   inherits a free/rate-limited session model when no small model resolves, but it
   is not yet proven; the provider/model + reason is now logged on every title
   failure so the next occurrence is diagnosable.
-- Shipped the durability half in `FEAT-107`: a readable title already persisted
+- Shipped the durability half in `FEAT-108`: a readable title already persisted
   on the first user message (`summary_title`) is promoted to a durable,
   still-upgradeable session title after the first step (and lazily on hydrate /
   startup backfill), and the pending marker now persists via a `title_auto`
