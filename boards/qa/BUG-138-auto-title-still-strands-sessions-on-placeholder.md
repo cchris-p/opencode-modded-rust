@@ -147,6 +147,30 @@ when:
 Do not close this as "by design" without an explicit owner decision, because the
 owner's stated expectation is that a session titles itself without manual rename.
 
+## Next Agent Instructions
+
+**Current state:** Durability floor landed on `development` (`bdc526a`, PRs
+#322/#323); both cards are in `qa`. The original in-turn title failure was NOT
+root-caused.
+**Start here:** this card's "Root-cause candidates" section, then
+`crates/opencode-session/src/prompt.rs` (`ensure_title`,
+`generate_session_title_llm`) and `crates/opencode-server/src/routes.rs`
+(`resolve_title_model`).
+**Verify:** `cargo test -p opencode-storage --lib`; `cargo test -p
+opencode-server --lib`; `cargo test -p opencode-session --lib -- promotion
+summary_title ensure_title`. Live check: start ORT, create a session, send a
+prompt on a model whose title call fails, and confirm the title becomes readable
+after the first step and upgrades on a later prompt.
+**Known issues:** two unrelated `instruction::test_find_up_*` failures in this
+macOS env; no provider/model was captured for the original two stuck sessions
+before they were healed.
+**Gates:** owner QA on merged `development`; a decision on whether the durable
+fallback satisfies the owner or the title-model policy must also change.
+**Do not:** merge to `main` or promote either card to `done` without QA
+evidence/owner direction.
+**References:** `FEAT-108`, `FEAT-076`, `BUG-086`,
+`crates/opencode-session/src/summary.rs`.
+
 ## QA handoff
 
 Landed on `development` via PR #322; the legacy-store migration test landed in PR #323.
