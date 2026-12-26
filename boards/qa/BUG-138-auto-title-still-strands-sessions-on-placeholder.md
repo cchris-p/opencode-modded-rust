@@ -149,6 +149,8 @@ owner's stated expectation is that a session titles itself without manual rename
 
 ## QA handoff
 
+Landed on `development` via PR #322; the legacy-store migration test landed in PR #323.
+
 Verify on merged `development`:
 
 - `cargo test -p opencode-storage --lib`, `cargo test -p opencode-server --lib`,

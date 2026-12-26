@@ -127,6 +127,8 @@ required because (3) changes storage.
 
 ## QA handoff
 
+Landed on `development` via PR #322; the legacy-store migration test landed in PR #323.
+
 Same verification as `BUG-138`: affected crate tests, a failing-title prompt
 that still ends with a readable title after the first step, restart persistence
 of the pending marker, startup/hydrate repair of the stuck sessions, and a
