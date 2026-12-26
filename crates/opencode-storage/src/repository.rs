@@ -38,6 +38,7 @@ struct SessionRow {
     usage_cache_read_tokens: Option<i64>,
     usage_total_cost: Option<f64>,
     status: String,
+    title_auto: Option<i64>,
     created_at: i64,
     updated_at: i64,
     time_compacting: Option<i64>,
@@ -64,6 +65,12 @@ impl SessionRow {
 
         let created_dt = DateTime::from_timestamp_millis(self.created_at).unwrap_or_else(Utc::now);
         let updated_dt = DateTime::from_timestamp_millis(self.updated_at).unwrap_or_else(Utc::now);
+
+        let mut metadata = HashMap::new();
+        if self.title_auto.unwrap_or(0) != 0 {
+            // FEAT-107: keep the "still upgradeable" marker across restarts.
+            metadata.insert("title_auto".to_string(), serde_json::json!(true));
+        }
 
         Session {
             id: self.id,
@@ -98,7 +105,7 @@ impl SessionRow {
             },
             status: string_to_status(&self.status),
             task: None,
-            metadata: HashMap::new(),
+            metadata,
             created_at: created_dt,
             updated_at: updated_dt,
         }
@@ -182,8 +189,8 @@ impl SessionRepository {
                 permission,
                 usage_input_tokens, usage_output_tokens, usage_reasoning_tokens,
                 usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
-                status, created_at, updated_at, time_compacting, time_archived
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                status, title_auto, created_at, updated_at, time_compacting, time_archived
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(&session.id)
@@ -225,6 +232,7 @@ impl SessionRepository {
         .bind(usage.map(|u| u.cache_read_tokens as i64).unwrap_or(0))
         .bind(usage.map(|u| u.total_cost).unwrap_or(0.0))
         .bind(status_to_string(&session.status))
+        .bind(title_auto_from_metadata(session))
         .bind(session.time.created)
         .bind(session.time.updated)
         .bind(session.time.compacting)
@@ -246,7 +254,7 @@ impl SessionRepository {
                 permission,
                 usage_input_tokens, usage_output_tokens, usage_reasoning_tokens,
                 usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
-                status, created_at, updated_at, time_compacting, time_archived
+                status, title_auto, created_at, updated_at, time_compacting, time_archived
             FROM sessions WHERE id = ?"#,
         )
         .bind(id)
@@ -276,7 +284,7 @@ impl SessionRepository {
                         permission,
                         usage_input_tokens, usage_output_tokens, usage_reasoning_tokens,
                         usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
-                        status, created_at, updated_at, time_compacting, time_archived
+                        status, title_auto, created_at, updated_at, time_compacting, time_archived
                     FROM sessions WHERE project_id = ? 
                     ORDER BY updated_at DESC LIMIT ?"#,
             )
@@ -292,7 +300,7 @@ impl SessionRepository {
                         permission,
                         usage_input_tokens, usage_output_tokens, usage_reasoning_tokens,
                         usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
-                        status, created_at, updated_at, time_compacting, time_archived
+                        status, title_auto, created_at, updated_at, time_compacting, time_archived
                     FROM sessions 
                     ORDER BY updated_at DESC LIMIT ?"#,
             )
@@ -335,7 +343,7 @@ impl SessionRepository {
                 permission = ?,
                 usage_input_tokens = ?, usage_output_tokens = ?, usage_reasoning_tokens = ?,
                 usage_cache_write_tokens = ?, usage_cache_read_tokens = ?, usage_total_cost = ?,
-                status = ?, updated_at = ?, time_compacting = ?, time_archived = ?
+                status = ?, title_auto = ?, updated_at = ?, time_compacting = ?, time_archived = ?
             WHERE id = ?
             "#,
         )
@@ -373,6 +381,7 @@ impl SessionRepository {
         .bind(usage.map(|u| u.cache_read_tokens as i64).unwrap_or(0))
         .bind(usage.map(|u| u.total_cost).unwrap_or(0.0))
         .bind(status_to_string(&session.status))
+        .bind(title_auto_from_metadata(session))
         .bind(session.time.updated)
         .bind(session.time.compacting)
         .bind(session.time.archived)
@@ -410,7 +419,7 @@ impl SessionRepository {
                 permission,
                 usage_input_tokens, usage_output_tokens, usage_reasoning_tokens,
                 usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
-                status, created_at, updated_at, time_compacting, time_archived
+                status, title_auto, created_at, updated_at, time_compacting, time_archived
             FROM sessions WHERE parent_id = ? 
             ORDER BY created_at DESC"#,
         )
@@ -492,6 +501,16 @@ impl SessionRepository {
 
         Ok(())
     }
+}
+
+fn title_auto_from_metadata(session: &Session) -> i64 {
+    // FEAT-107: persist the auto-title "still upgradeable" marker so a
+    // generated fallback survives a restart without becoming a frozen title.
+    session
+        .metadata
+        .get("title_auto")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false) as i64
 }
 
 fn status_to_string(status: &SessionStatus) -> &'static str {
@@ -1928,6 +1947,43 @@ mod tests {
             created_at: now,
             updated_at: now,
         }
+    }
+
+    #[tokio::test]
+    async fn session_title_auto_marker_round_trips() {
+        let db = Database::in_memory().await.expect("in-memory db");
+        let repo = SessionRepository::new(db.pool().clone());
+
+        let mut pending = session("ses_title_auto");
+        pending
+            .metadata
+            .insert("title_auto".to_string(), serde_json::json!(true));
+        repo.create(&pending).await.expect("create");
+
+        let loaded = repo
+            .get("ses_title_auto")
+            .await
+            .expect("get")
+            .expect("session exists");
+        assert_eq!(
+            loaded.metadata.get("title_auto"),
+            Some(&serde_json::json!(true)),
+            "an upgradeable auto title must survive persistence"
+        );
+
+        let mut finalized = loaded;
+        finalized.metadata.remove("title_auto");
+        repo.update(&finalized).await.expect("update");
+
+        let loaded = repo
+            .get("ses_title_auto")
+            .await
+            .expect("get")
+            .expect("session exists");
+        assert!(
+            !loaded.metadata.contains_key("title_auto"),
+            "finalizing/renaming must clear the durable pending marker"
+        );
     }
 
     #[tokio::test]

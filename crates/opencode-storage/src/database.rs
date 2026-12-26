@@ -254,6 +254,29 @@ impl Database {
         }
 
         self.ensure_sessions_workspace_identity_column().await?;
+        self.ensure_sessions_title_auto_column().await?;
+
+        Ok(())
+    }
+
+    /// Durable auto-title lifecycle marker (FEAT-107).
+    ///
+    /// `title_auto` stays set while a generated title is still upgradeable by a
+    /// later LLM pass. It must survive a restart, otherwise a fallback title
+    /// written by the durable auto-title hook would be mistaken for a user
+    /// rename and could never be upgraded.
+    async fn ensure_sessions_title_auto_column(&self) -> Result<(), DatabaseError> {
+        let rows = sqlx::query_as::<_, (String,)>("SELECT name FROM pragma_table_info('sessions')")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| DatabaseError::MigrationError(e.to_string()))?;
+
+        if !rows.iter().any(|(name,)| name == "title_auto") {
+            sqlx::query("ALTER TABLE sessions ADD COLUMN title_auto INTEGER NOT NULL DEFAULT 0")
+                .execute(&self.pool)
+                .await
+                .map_err(|e| DatabaseError::MigrationError(e.to_string()))?;
+        }
 
         Ok(())
     }
