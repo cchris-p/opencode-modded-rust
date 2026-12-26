@@ -795,6 +795,8 @@ enum GithubCommands {
 }
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    opencode_tui::trace::mark_process_start();
+    opencode_tui::trace::startup_phase("cli_entry");
     tracing_subscriber::fmt::init();
 
     let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
@@ -822,6 +824,7 @@ async fn main() -> anyhow::Result<()> {
         _ => None,
     };
     let ollama = resolve_ollama_startup(cli_model.as_deref());
+    opencode_tui::trace::startup_phase("cli_config");
     // Resolve the endpoint (above) so provider bootstrap and the spawned server
     // share one answer, but never block launch on the diagnostic reachability
     // probe. When a configured endpoint is unreachable the probe waits out its
@@ -1134,6 +1137,7 @@ async fn run_tui(
     };
 
     let selected_session = resolve_requested_session(continue_last, session, fork).await?;
+    opencode_tui::trace::startup_phase("session_resolved");
     let launch = opencode_tui::TuiLaunch {
         base_url: base_url.clone(),
         model,
@@ -1330,6 +1334,7 @@ async fn prepare_local_tui_server(
     for pid in server_lifecycle::reap_orphaned_plugin_hosts() {
         eprintln!("Reaped orphaned plugin host pid {}", pid);
     }
+    opencode_tui::trace::startup_phase("cli_reap");
     let bind_host = if mdns && hostname == "127.0.0.1" {
         "0.0.0.0".to_string()
     } else {
@@ -1345,6 +1350,7 @@ async fn prepare_local_tui_server(
     // Pick the first free port at or above the requested base port. Port choice
     // is derived only from current bindability, never from prior launch state.
     let bind_port = find_available_port(&bind_host, base_port)?;
+    opencode_tui::trace::startup_phase("cli_port");
     let base_url = format!("http://{}:{}", client_host, bind_port);
 
     eprintln!(
@@ -1361,6 +1367,7 @@ async fn prepare_local_tui_server(
         &cors,
         model,
     )?;
+    opencode_tui::trace::startup_phase("cli_spawn");
     let mut server = LocalTuiServer {
         base_url: base_url.clone(),
         child: spawned.child,
@@ -1376,6 +1383,7 @@ async fn prepare_local_tui_server(
         log_path.as_deref(),
     )
     .await?;
+    opencode_tui::trace::startup_phase("cli_health_ready");
     Ok(server)
 }
 

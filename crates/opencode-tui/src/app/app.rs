@@ -260,6 +260,7 @@ impl App {
         // capability, resolved the same way the server does (env or project config).
         let config =
             opencode_config::load_config(std::path::Path::new(&workspace_dir)).unwrap_or_default();
+        trace::startup_phase("tui_config");
         opencode_util::perf::configure(
             config.perf_telemetry.as_ref().and_then(|perf| perf.enabled),
         );
@@ -269,6 +270,7 @@ impl App {
         context.set_experimental_background_subagents(config.experimental_background_subagents());
         context.set_paste_summary_enabled(config.paste_summary_enabled());
         let terminal = terminal::init()?;
+        trace::startup_phase("tui_terminal");
         let mut prompt = Prompt::new(context.clone())
             .with_placeholder("Ask anything... \"Fix a TODO in the codebase\"");
         let mut pending_initial_submit = false;
@@ -499,12 +501,16 @@ impl App {
         app.sync_prompt_spinner_style();
         app.sync_prompt_spinner_state();
         let _ = app.start_update_check(false);
+        trace::startup_phase("tui_app_new");
 
         Ok(app)
     }
 
     pub fn run(&mut self) -> anyhow::Result<TuiExit> {
         self.draw()?;
+        trace::startup_phase("first_draw");
+        trace::startup_phase("input_ready");
+        trace::startup_emit("input_ready");
         let mut last_iteration = Instant::now();
 
         while !matches!(self.state, AppState::Exiting | AppState::Detaching) {
@@ -3827,6 +3833,7 @@ impl App {
         if input.trim().is_empty() {
             return Ok(());
         }
+        trace::startup_send_accepted();
 
         self.context.hide_prompt();
 

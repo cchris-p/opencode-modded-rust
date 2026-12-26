@@ -31,6 +31,85 @@ use crate::routes;
 
 const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:4096";
 
+/// Best-effort PERF-001 startup timing for the server process. Phases are wall
+/// durations in milliseconds; optional phases are only recorded when the work
+/// actually runs on this path. `OPENCODE_STARTUP_TRACE=0` suppresses emission.
+struct StartupTimer {
+    origin: std::time::Instant,
+    phases: Vec<(&'static str, f64)>,
+}
+
+impl StartupTimer {
+    fn new() -> Self {
+        Self {
+            origin: std::time::Instant::now(),
+            phases: Vec::new(),
+        }
+    }
+
+    fn record(&mut self, name: &'static str, started: std::time::Instant) {
+        let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
+        self.phases.push((name, duration_ms));
+    }
+
+    fn total_ms(&self) -> f64 {
+        self.origin.elapsed().as_secs_f64() * 1000.0
+    }
+
+    fn enabled() -> bool {
+        match std::env::var("OPENCODE_STARTUP_TRACE") {
+            Ok(raw) => {
+                let trimmed = raw.trim();
+                !(trimmed.is_empty()
+                    || trimmed.eq_ignore_ascii_case("0")
+                    || trimmed.eq_ignore_ascii_case("false")
+                    || trimmed.eq_ignore_ascii_case("off"))
+            }
+            Err(_) => true,
+        }
+    }
+
+    fn value(raw: &str) -> String {
+        if raw
+            .chars()
+            .any(|c| c.is_whitespace() || c == '"' || c == '=')
+        {
+            serde_json::to_string(raw).unwrap_or_else(|_| "\"\"".to_string())
+        } else {
+            raw.to_string()
+        }
+    }
+
+    fn emit(&self, addr: SocketAddr) {
+        if !Self::enabled() {
+            return;
+        }
+        let phases = self
+            .phases
+            .iter()
+            .map(|(name, ms)| format!("{}={:.3}", name, ms))
+            .collect::<Vec<_>>()
+            .join(",");
+        let host = opencode_util::perf::hostname();
+        let build = opencode_util::perf::build_version();
+        let commit = opencode_util::perf::build_commit().unwrap_or_else(|| "unknown".to_string());
+        let workspace = std::env::current_dir()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        eprintln!(
+            "STARTUP_SERVER event=listener bind={} pid={} build={} commit={} host={} workspace={} total_to_listener_ms={:.3} phases={}",
+            addr,
+            std::process::id(),
+            Self::value(&build),
+            Self::value(&commit),
+            Self::value(&host),
+            Self::value(&workspace),
+            self.total_ms(),
+            phases,
+        );
+    }
+}
+
 /// Cadence for the background models.dev catalog refresh. Mirrors vanilla
 /// OpenCode's `Schedule.spaced("60 minutes")` in `packages/core/src/models-dev.ts`.
 pub const MODELS_DEV_REFRESH_INTERVAL: std::time::Duration =
@@ -199,12 +278,26 @@ impl ServerState {
     }
 
     pub async fn new_with_storage_for_url(server_url: String) -> anyhow::Result<Self> {
+        let mut timer = StartupTimer::new();
+        Self::new_with_storage_for_url_timed(server_url, &mut timer).await
+    }
+
+    async fn new_with_storage_for_url_timed(
+        server_url: String,
+        timer: &mut StartupTimer,
+    ) -> anyhow::Result<Self> {
         let mut state = Self::new();
+        let started = std::time::Instant::now();
         let auth_manager = Arc::new(AuthManager::load_from_file(&auth_data_dir()?).await);
         state.auth_manager = auth_manager.clone();
-        load_plugin_auth_store(&server_url, auth_manager.clone()).await;
-        let auth_store = auth_manager.list().await;
+        timer.record("auth", started);
 
+        let started = std::time::Instant::now();
+        load_plugin_auth_store(&server_url, auth_manager.clone()).await;
+        timer.record("plugins", started);
+
+        let started = std::time::Instant::now();
+        let auth_store = auth_manager.list().await;
         let bootstrap_config = load_provider_bootstrap_config();
         // Do not block startup on a network fetch of the models.dev catalog
         // (BUG-090). Build the registry from the existing on-disk cache (or the
@@ -212,7 +305,13 @@ impl ServerState {
         // task performs an immediate background refresh right after startup.
         *state.providers.write().unwrap() =
             create_registry_from_bootstrap_config(&bootstrap_config, &auth_store);
+        timer.record("registry", started);
+
+        let started = std::time::Instant::now();
         let db = Database::new().await?;
+        timer.record("db", started);
+
+        let started = std::time::Instant::now();
         let pool = db.pool().clone();
         state.session_repo = Some(SessionRepository::new(pool.clone()));
         state.message_repo = Some(MessageRepository::new(pool.clone()));
@@ -225,6 +324,7 @@ impl ServerState {
         if let Err(err) = state.backfill_auto_titles().await {
             tracing::warn!(%err, "failed to backfill durable auto titles");
         }
+        timer.record("sessions", started);
         Ok(state)
     }
 
@@ -817,13 +917,17 @@ pub async fn run_server_with_model(
     addr: SocketAddr,
     launch_model: Option<String>,
 ) -> anyhow::Result<()> {
-    let mut state = ServerState::new_with_storage_for_url(format!("http://{}", addr)).await?;
+    let mut startup = StartupTimer::new();
+    let mut state =
+        ServerState::new_with_storage_for_url_timed(format!("http://{}", addr), &mut startup)
+            .await?;
     state.launch_model = launch_model;
     let state = Arc::new(state);
     state
         .set_tui_close_shutdown_hook(Arc::new(terminate_server_process))
         .await;
     let _tui_close_fallback_guard = TuiCloseFallbackGuard(state.clone());
+    let started = std::time::Instant::now();
     crate::runtime_perf::configure_from_current_dir();
     crate::runtime_perf::spawn_runtime_sampler(state.clone());
     spawn_models_dev_refresh(state.clone());
@@ -837,8 +941,12 @@ pub async fn run_server_with_model(
         .layer(cors_layer())
         .layer(TraceLayer::new_for_http())
         .with_state(state);
+    startup.record("setup", started);
 
+    let started = std::time::Instant::now();
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    startup.record("listener", started);
+    startup.emit(addr);
 
     tracing::info!("Server listening on {}", addr);
 
@@ -851,7 +959,9 @@ pub async fn run_server_with_state(
     addr: SocketAddr,
     state: Arc<ServerState>,
 ) -> anyhow::Result<()> {
+    let mut startup = StartupTimer::new();
     let _tui_close_fallback_guard = TuiCloseFallbackGuard(state.clone());
+    let started = std::time::Instant::now();
     crate::runtime_perf::configure_from_current_dir();
     crate::runtime_perf::spawn_runtime_sampler(state.clone());
     spawn_models_dev_refresh(state.clone());
@@ -865,8 +975,12 @@ pub async fn run_server_with_state(
         .layer(cors_layer())
         .layer(TraceLayer::new_for_http())
         .with_state(state);
+    startup.record("setup", started);
 
+    let started = std::time::Instant::now();
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    startup.record("listener", started);
+    startup.emit(addr);
 
     tracing::info!("Server listening on {}", addr);
 
