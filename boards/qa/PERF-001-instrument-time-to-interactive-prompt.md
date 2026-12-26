@@ -5,7 +5,7 @@ priority: "P0"
 type: "feature"
 area: "PERF"
 spec: "invariants/runtime-lifecycle.md"
-status: "todo"
+status: "qa"
 created: "2026-12-26"
 updated: "2026-12-26"
 ---
@@ -193,7 +193,8 @@ and synchronous TUI `App::new` bootstrap (`tui_terminal` -> `tui_app_new`, up to
 
 ## Dev Notes (2026-12-26)
 
-- Branch: `perf/PERF-001-startup-tti-instrumentation`; PR #326.
+- Branch: `perf/PERF-001-startup-tti-instrumentation`; PR #326; merged to
+  `development` in `d624969` (2026-12-26).
 - `opencode-tui/src/trace.rs`: monotonic shared startup clock, first-write
   `startup_phase`, bounded `STARTUP event=input_ready|send_accepted` summary
   with build/commit/host/workspace/server mode and phase list; kill switch
@@ -217,7 +218,7 @@ and synchronous TUI `App::new` bootstrap (`tui_terminal` -> `tui_app_new`, up to
   `cargo fmt --all --check`; `cargo clippy -p opencode-cli -p opencode-tui -p
   opencode-server --all-targets`; `cargo test -p opencode-tui trace::` (8
   passed); `cargo test -p opencode-cli wait_for_server_ready` (passed).
-- Awaiting QA on merged `development`.
+- Awaiting QA on merged `development` (PR #326, merge `d624969`).
 
 
 ## Disposition
