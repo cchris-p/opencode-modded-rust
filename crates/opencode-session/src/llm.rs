@@ -1328,12 +1328,26 @@ fn message_to_model(info: &MessageInfo, parts: &[Part]) -> Option<Message> {
 
     let content = if parts.len() == 1 {
         match &parts[0] {
-            Part::Text { text, .. } => Content::Text(text.clone()),
+            Part::Text { text, .. } => {
+                if text.trim().is_empty() {
+                    Content::Parts(Vec::new())
+                } else {
+                    Content::Text(text.clone())
+                }
+            }
             _ => Content::Parts(parts.iter().filter_map(part_to_content_part).collect()),
         }
     } else {
         Content::Parts(parts.iter().filter_map(part_to_content_part).collect())
     };
+
+    let is_empty = match &content {
+        Content::Text(text) => text.trim().is_empty(),
+        Content::Parts(parts) => parts.is_empty(),
+    };
+    if is_empty {
+        return None;
+    }
 
     Some(Message {
         role,
