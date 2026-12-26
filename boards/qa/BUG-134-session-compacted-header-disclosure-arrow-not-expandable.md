@@ -5,7 +5,7 @@ priority: "P3"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "todo"
+status: "qa"
 created: "2026-12-25"
 updated: "2026-12-25"
 ---
@@ -96,3 +96,5 @@ Confirmed against source on 2026-12-25. Resolved by the BUG-135
 implementation: `Session compacted` now renders a real `▸`/`▾` disclosure
 with header/footer click targets, and empty summaries render a non-disclosure
 bullet instead of a misleading arrow.
+Resolved by BUG-135, merged to `development` in PR #320 (`42a42ae`) on
+2026-12-25. Awaiting QA on the merged `development` build.

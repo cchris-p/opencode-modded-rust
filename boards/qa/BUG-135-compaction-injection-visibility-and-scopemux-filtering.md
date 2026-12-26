@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "doing"
+status: "qa"
 created: "2026-12-25"
 updated: "2026-12-25"
 ---
@@ -152,3 +152,5 @@ Verification: `cargo fmt -p opencode-session -p opencode-tui -- --check`,
 
 Requirements locked by owner on 2026-12-25. Related: `BUG-134` (inert
 `▸ Session compacted` disclosure; collapsible shell should be shared).
+Merged to `development` in PR #320 (`42a42ae`) on 2026-12-25. Awaiting QA
+on the merged `development` build.
