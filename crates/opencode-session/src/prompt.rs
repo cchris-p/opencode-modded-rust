@@ -2169,6 +2169,12 @@ impl SessionPrompt {
                     provider.as_ref(),
                 )
                 .await;
+                // FEAT-107: the first-step summary already produced a readable
+                // per-message title. If the dedicated title model failed (or was
+                // never resolved), promote that title as a durable, still-
+                // upgradeable auto title instead of leaving the creation
+                // placeholder stranded forever.
+                Self::promote_auto_title_from_summary(session, update_hook.as_ref());
                 post_first_step_ran = true;
             }
 
@@ -2405,6 +2411,29 @@ impl SessionPrompt {
         has_tool_calls: bool,
     ) -> bool {
         !post_first_step_ran && !has_tool_calls
+    }
+
+    /// FEAT-107: promote an already-computed summary title to the durable
+    /// session title while it is still eligible for upgrade.
+    ///
+    /// The first-step summarizer always stores a best-effort `summary_title` on
+    /// the user message (LLM output, or a cleaned local fallback). Using it as a
+    /// machine-owned, still-pending title guarantees a readable session name
+    /// even when the dedicated title request fails on every prompt.
+    fn promote_auto_title_from_summary(
+        session: &mut Session,
+        update_hook: Option<&SessionUpdateHook>,
+    ) {
+        if !session.should_generate_title() {
+            return;
+        }
+
+        let Some(title) = first_user_summary_title(session) else {
+            return;
+        };
+
+        session.set_auto_title(title);
+        Self::emit_session_update(update_hook, session);
     }
 
     fn emit_session_update(update_hook: Option<&SessionUpdateHook>, session: &Session) {
@@ -4646,6 +4675,30 @@ pub async fn resolve_tools(tool_registry: &opencode_tool::ToolRegistry) -> Vec<T
     resolve_tools_with_mcp_registry(tool_registry, None).await
 }
 
+/// Best readable title already persisted on the first user message.
+///
+/// `summarize_message_for_session` writes this during first-step postprocessing
+/// (LLM output, or a cleaned local fallback), so it is the natural durable
+/// backstop for the session title when dedicated generation fails.
+pub fn summary_title_hint(messages: &[SessionMessage]) -> Option<String> {
+    messages
+        .iter()
+        .filter(|message| matches!(message.role, MessageRole::User))
+        .filter_map(|message| {
+            message
+                .metadata
+                .get("summary_title")
+                .and_then(|value| value.as_str())
+        })
+        .map(str::trim)
+        .find(|title| !title.is_empty())
+        .map(str::to_string)
+}
+
+fn first_user_summary_title(session: &Session) -> Option<String> {
+    summary_title_hint(&session.messages)
+}
+
 /// Returns the user text a session should be titled from, or `None` when the
 /// session is not eligible.
 ///
@@ -4803,6 +4856,9 @@ pub async fn generate_session_title_llm(
         Ok(result) => result,
         Err(_) => {
             tracing::warn!(
+                session_id = %session_id,
+                provider_id = %provider.id(),
+                model_id = %model_id,
                 "Title request timed out; keeping default title and retrying on a later prompt"
             );
             return None;
@@ -4812,7 +4868,13 @@ pub async fn generate_session_title_llm(
     let mut stream = match stream_result {
         Ok(stream) => stream,
         Err(error) => {
-            tracing::warn!(error = %error, "Failed to generate title via LLM; keeping default title");
+            tracing::warn!(
+                error = %error,
+                session_id = %session_id,
+                provider_id = %provider.id(),
+                model_id = %model_id,
+                "Failed to generate title via LLM; keeping default title"
+            );
             return None;
         }
     };
@@ -4828,7 +4890,13 @@ pub async fn generate_session_title_llm(
                 Ok(StreamEvent::TextDelta(delta)) => text.push_str(&delta),
                 Ok(_) => {}
                 Err(error) => {
-                    tracing::warn!(error = %error, "Failed to generate title via LLM; keeping default title");
+                    tracing::warn!(
+                        error = %error,
+                        session_id = %session_id,
+                        provider_id = %provider.id(),
+                        model_id = %model_id,
+                        "Failed to generate title via LLM; keeping default title"
+                    );
                     return None;
                 }
             }
@@ -4841,6 +4909,9 @@ pub async fn generate_session_title_llm(
         Ok(None) => return None,
         Err(_) => {
             tracing::warn!(
+                session_id = %session_id,
+                provider_id = %provider.id(),
+                model_id = %model_id,
                 "Title stream timed out; keeping default title and retrying on a later prompt"
             );
             return None;
@@ -5570,6 +5641,71 @@ mod tests {
 
         assert!(session.is_default_title());
         assert!(!session.title.contains("Investigate the flaky test"));
+    }
+
+    #[test]
+    fn promotes_summary_title_to_durable_auto_title_when_placeholder() {
+        let mut session = Session::new("proj", ".");
+        {
+            let message = session.add_user_message("why do jasper and lapis not appear");
+            message.metadata.insert(
+                "summary_title".to_string(),
+                serde_json::json!("Jasper and Lapis Run Actions"),
+            );
+        }
+
+        SessionPrompt::promote_auto_title_from_summary(&mut session, None);
+
+        assert_eq!(session.title, "Jasper and Lapis Run Actions");
+        assert!(session.is_auto_title_pending());
+        assert!(
+            session.should_generate_title(),
+            "a promoted summary title must remain upgradeable by a later LLM pass"
+        );
+    }
+
+    #[test]
+    fn promotion_never_overwrites_user_rename() {
+        let mut session = Session::new("proj", ".");
+        session.set_title("My own title");
+        session.mark_title_user_owned();
+        {
+            let message = session.add_user_message("why do jasper and lapis not appear");
+            message.metadata.insert(
+                "summary_title".to_string(),
+                serde_json::json!("Jasper and Lapis Run Actions"),
+            );
+        }
+
+        SessionPrompt::promote_auto_title_from_summary(&mut session, None);
+
+        assert_eq!(session.title, "My own title");
+        assert!(!session.is_auto_title_pending());
+    }
+
+    #[test]
+    fn summary_title_hint_uses_first_non_empty_user_summary() {
+        let mut session = Session::new("proj", ".");
+        session.add_user_message("first");
+        {
+            let assistant = session.add_assistant_message();
+            assistant.metadata.insert(
+                "summary_title".to_string(),
+                serde_json::json!("Assistant title is ignored"),
+            );
+        }
+        {
+            let second = session.add_user_message("second");
+            second.metadata.insert(
+                "summary_title".to_string(),
+                serde_json::json!("Second title"),
+            );
+        }
+
+        assert_eq!(
+            summary_title_hint(&session.messages).as_deref(),
+            Some("Second title")
+        );
     }
 
     #[tokio::test]

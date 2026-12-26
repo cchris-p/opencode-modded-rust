@@ -35,6 +35,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     
     -- Status
     status TEXT NOT NULL DEFAULT 'active',
+
+    -- Auto-title lifecycle: 1 while an auto-generated title is still
+    -- upgradeable by a later LLM pass, 0 once finalized or user-owned.
+    title_auto INTEGER NOT NULL DEFAULT 0,
     
     -- Timestamps (milliseconds since epoch)
     created_at INTEGER NOT NULL,

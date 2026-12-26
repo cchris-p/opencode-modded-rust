@@ -222,6 +222,9 @@ impl ServerState {
         }
         state.session_run_repo = Some(session_run_repo);
         state.load_sessions_from_storage().await?;
+        if let Err(err) = state.backfill_auto_titles().await {
+            tracing::warn!(%err, "failed to backfill durable auto titles");
+        }
         Ok(state)
     }
 
@@ -320,9 +323,80 @@ impl ServerState {
                     session.messages = messages;
                 }
                 reconcile_queued_markers(session);
+                // FEAT-107: a session hydrated from storage may predate the
+                // durable auto-title hook. If a readable summary title is
+                // already persisted on its first user message, promote it now so
+                // the placeholder disappears on first load instead of waiting
+                // for a restart-time backfill or another successful LLM call.
+                if session.parent_id.is_none() && session.is_default_title() {
+                    if let Some(title) = opencode_session::summary_title_hint(&session.messages) {
+                        session.set_auto_title(title);
+                    }
+                }
             }
         }
         self.unhydrated_sessions.lock().await.remove(session_id);
+        Ok(())
+    }
+
+    /// Bounded, provider-free backfill of stranded placeholder titles.
+    ///
+    /// FEAT-107: sessions created before the durable auto-title hook (or whose
+    /// dedicated title request always failed) can still be sitting on the
+    /// creation placeholder even though first-step postprocessing already stored
+    /// a readable `summary_title` on the first user message. Promote those
+    /// summaries to durable, still-upgradeable auto titles at startup. This never
+    /// calls a provider, never touches child sessions, and never overwrites a
+    /// user-renamed title.
+    async fn backfill_auto_titles(&self) -> anyhow::Result<()> {
+        const TITLE_BACKFILL_LIMIT: usize = 200;
+
+        let Some(message_repo) = &self.message_repo else {
+            return Ok(());
+        };
+
+        let candidates: Vec<String> = {
+            let manager = self.sessions.lock().await;
+            let sessions: Vec<opencode_session::Session> =
+                manager.list().into_iter().cloned().collect();
+            sessions
+                .into_iter()
+                .filter(|session| session.parent_id.is_none() && session.is_default_title())
+                .map(|session| session.id)
+                .take(TITLE_BACKFILL_LIMIT)
+                .collect()
+        };
+
+        if candidates.is_empty() {
+            return Ok(());
+        }
+
+        let mut repaired = 0usize;
+        for session_id in candidates {
+            let stored = message_repo.list_for_session(&session_id).await?;
+            let messages: Vec<opencode_session::SessionMessage> =
+                serde_json::from_value(serde_json::to_value(stored)?)?;
+            let Some(title) = opencode_session::summary_title_hint(&messages) else {
+                continue;
+            };
+
+            let mut manager = self.sessions.lock().await;
+            if let Some(session) = manager.get_mut(&session_id) {
+                if session.parent_id.is_none() && session.is_default_title() {
+                    session.set_auto_title(title);
+                    repaired += 1;
+                }
+            }
+        }
+
+        if repaired > 0 {
+            self.sync_sessions_to_storage().await?;
+            tracing::info!(
+                repaired,
+                "backfilled durable auto titles from first-message summaries"
+            );
+        }
+
         Ok(())
     }
 
@@ -812,6 +886,113 @@ mod tests {
         message_repo: MessageRepository,
     ) -> ServerState {
         test_state_with_repos(session_repo, message_repo)
+    }
+
+    #[tokio::test]
+    async fn backfill_promotes_persisted_summary_title_to_durable_auto_title() {
+        let db = Database::in_memory()
+            .await
+            .expect("in-memory db should initialize");
+        let pool = db.pool().clone();
+        let state = Arc::new(state_with_repos(
+            SessionRepository::new(pool.clone()),
+            MessageRepository::new(pool.clone()),
+        ));
+
+        let session_id = {
+            let mut manager = state.sessions.lock().await;
+            manager.create("default", ".").id.clone()
+        };
+        state
+            .sync_sessions_to_storage()
+            .await
+            .expect("persist session row");
+
+        let mut message = opencode_types::SessionMessage::user(
+            &session_id,
+            "why do jasper and lapis not appear in the run actions form?",
+        );
+        message.metadata.insert(
+            "summary_title".to_string(),
+            serde_json::json!("Jasper and Lapis Run Actions"),
+        );
+        state
+            .message_repo
+            .as_ref()
+            .expect("message repo")
+            .create(&message)
+            .await
+            .expect("persist message");
+
+        state.backfill_auto_titles().await.expect("backfill");
+
+        {
+            let manager = state.sessions.lock().await;
+            let session = manager.get(&session_id).expect("session exists");
+            assert_eq!(session.title, "Jasper and Lapis Run Actions");
+            assert!(session.is_auto_title_pending());
+        }
+
+        let stored = state
+            .session_repo
+            .as_ref()
+            .expect("session repo")
+            .get(&session_id)
+            .await
+            .expect("get stored")
+            .expect("stored session");
+        assert_eq!(stored.title, "Jasper and Lapis Run Actions");
+        assert_eq!(
+            stored.metadata.get("title_auto"),
+            Some(&serde_json::json!(true)),
+            "backfilled title must stay upgradeable across restarts"
+        );
+    }
+
+    #[tokio::test]
+    async fn backfill_never_overwrites_user_rename() {
+        let db = Database::in_memory()
+            .await
+            .expect("in-memory db should initialize");
+        let pool = db.pool().clone();
+        let state = Arc::new(state_with_repos(
+            SessionRepository::new(pool.clone()),
+            MessageRepository::new(pool.clone()),
+        ));
+
+        let session_id = {
+            let mut manager = state.sessions.lock().await;
+            let session = manager.create("default", ".");
+            let id = session.id.clone();
+            let owned = manager.get_mut(&id).expect("session exists");
+            owned.set_title("My own title");
+            owned.mark_title_user_owned();
+            id
+        };
+        state
+            .sync_sessions_to_storage()
+            .await
+            .expect("persist session row");
+
+        let mut message =
+            opencode_types::SessionMessage::user(&session_id, "why do jasper and lapis not appear");
+        message.metadata.insert(
+            "summary_title".to_string(),
+            serde_json::json!("Jasper and Lapis Run Actions"),
+        );
+        state
+            .message_repo
+            .as_ref()
+            .expect("message repo")
+            .create(&message)
+            .await
+            .expect("persist message");
+
+        state.backfill_auto_titles().await.expect("backfill");
+
+        let manager = state.sessions.lock().await;
+        let session = manager.get(&session_id).expect("session exists");
+        assert_eq!(session.title, "My own title");
     }
 
     #[tokio::test]
