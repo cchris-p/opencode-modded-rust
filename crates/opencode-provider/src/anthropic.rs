@@ -348,7 +348,6 @@ fn convert_response(response: AnthropicResponse) -> ChatResponse {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,10 +359,30 @@ mod tests {
         let req = ChatRequest {
             model: "claude-sonnet-4-20250514".to_string(),
             messages: vec![
-                Message { role: Role::User, content: Content::Text("hi".to_string()), cache_control: None, provider_options: None },
-                Message { role: Role::Assistant, content: Content::Text("".to_string()), cache_control: None, provider_options: None },
-                Message { role: Role::Assistant, content: Content::Text("   ".to_string()), cache_control: None, provider_options: None },
-                Message { role: Role::User, content: Content::Text("continue".to_string()), cache_control: None, provider_options: None },
+                Message {
+                    role: Role::User,
+                    content: Content::Text("hi".to_string()),
+                    cache_control: None,
+                    provider_options: None,
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: Content::Text("".to_string()),
+                    cache_control: None,
+                    provider_options: None,
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: Content::Text("   ".to_string()),
+                    cache_control: None,
+                    provider_options: None,
+                },
+                Message {
+                    role: Role::User,
+                    content: Content::Text("continue".to_string()),
+                    cache_control: None,
+                    provider_options: None,
+                },
             ],
             temperature: None,
             max_tokens: None,
@@ -376,7 +395,11 @@ mod tests {
         };
         let out = provider.convert_request(req);
         assert_eq!(out.messages.len(), 2);
-        assert!(matches!(&out.messages[0].content[0], AnthropicContent::Text { text } if text == "hi"));
-        assert!(matches!(&out.messages[1].content[0], AnthropicContent::Text { text } if text == "continue"));
+        assert!(
+            matches!(&out.messages[0].content[0], AnthropicContent::Text { text } if text == "hi")
+        );
+        assert!(
+            matches!(&out.messages[1].content[0], AnthropicContent::Text { text } if text == "continue")
+        );
     }
 }
