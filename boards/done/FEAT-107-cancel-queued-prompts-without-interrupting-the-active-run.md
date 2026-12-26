@@ -112,3 +112,6 @@ Owner clarified: prefer click popup (message action) as primary; also add a back
 ## Closeout
 
 Implemented and moved to done after passing targeted tests. Manual QA still recommended in a live TUI: queue 2 prompts during a long run, click queued prompt -> Cancel queued prompt, confirm active run continues and only that prompt is removed; also try `/cancel-queued`.
+
+Released in `v0.1.30` (main merge `f2d45dc`) and deployed to the fleet on
+2026-12-26; all active machines verified.

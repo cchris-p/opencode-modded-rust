@@ -183,3 +183,5 @@ prompt re-sends it and fails forever.
 - Observed on the deployed ORT binary (`88e050209e5ba587c15e761d8b7183f066acd2d7`)
   reading the `opencode-ort` store; the Anthropic converter on `development` still
   lacks the empty-content guard.
+Released in `v0.1.30` (main merge `f2d45dc`) and deployed to the fleet on
+2026-12-26; all active machines verified, including `j8rsxy` (lapis).
