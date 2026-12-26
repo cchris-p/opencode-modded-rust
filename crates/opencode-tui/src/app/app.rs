@@ -1,5 +1,5 @@
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -42,6 +42,7 @@ use crate::memory::{MemoryLevel, MemoryMonitor};
 use crate::router::Route;
 use crate::trace;
 use crate::ui::{next_scroll_offset, AutoScroll, Clipboard, ContentSelection, CopyRow, Selection};
+use crate::SessionResolution;
 use crate::TuiExit;
 use opencode_util::update::{
     self, short_rev, AvailableUpdate, CheckOutcome, InstallReport, UpdateConfig,
@@ -118,6 +119,15 @@ enum PageLoadKind {
     Older,
     Newer,
     Jump(String),
+}
+
+#[derive(Clone, Debug)]
+struct PendingSubmit {
+    input: String,
+    shell_mode: bool,
+    agent: Option<String>,
+    model: Option<String>,
+    variant: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -241,6 +251,9 @@ pub struct App {
     base_model: Option<String>,
     pending_question_flow: Option<PendingQuestionFlow>,
     pending_initial_submit: bool,
+    pending_submits: VecDeque<PendingSubmit>,
+    continue_resolution: Option<Arc<std::sync::Mutex<SessionResolution>>>,
+    continue_settled: bool,
     pending_session_sync: Option<String>,
     pending_page_load: Option<PendingPageLoad>,
     initial_session_id: Option<String>,
@@ -290,6 +303,10 @@ impl App {
         let api_client = Arc::new(ApiClient::new(base_url.clone(), workspace_identity));
         context.set_api_client(api_client);
         spawn_server_event_listener(event_tx.clone(), base_url);
+        let continue_resolution = launch.continue_resolution.clone();
+        if continue_resolution.is_some() {
+            context.set_session_resolving(true);
+        }
 
         if let Some(agent) = launch
             .agent
@@ -435,6 +452,9 @@ impl App {
             base_model: None,
             pending_question_flow: None,
             pending_initial_submit,
+            pending_submits: VecDeque::new(),
+            continue_settled: continue_resolution.is_none(),
+            continue_resolution,
             pending_session_sync: None,
             pending_page_load: None,
             initial_session_id: None,
@@ -453,6 +473,10 @@ impl App {
                 .write()
                 .begin_transcript_load(&session_id, TranscriptLoadKind::Initial);
             app.initial_session_id = Some(session_id);
+        }
+        if app.context.session_resolving() {
+            app.toast
+                .show(ToastVariant::Info, "Resolving previous session…", 3000);
         }
         app.sync_prompt_spinner_style();
         app.sync_prompt_spinner_state();
@@ -479,7 +503,7 @@ impl App {
                 trace::record_starvation(loop_gap);
             }
 
-            let mut should_draw = false;
+            let mut should_draw = self.sync_startup_state()?;
             let mut frame_scrolled = false;
 
             let first_event = match self
@@ -3799,6 +3823,32 @@ impl App {
         }
         trace::startup_send_accepted();
 
+        let agent = selected_agent(&self.context);
+        let model = self.selected_model_for_prompt();
+        let variant = self.context.current_model_variant();
+        if self.submit_gated() {
+            self.queue_pending_submit(PendingSubmit {
+                input,
+                shell_mode,
+                agent,
+                model,
+                variant,
+            });
+            return Ok(());
+        }
+        self.deliver_prompt(input, shell_mode, agent, model, variant, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_prompt(
+        &mut self,
+        input: String,
+        shell_mode: bool,
+        agent: Option<String>,
+        model: Option<String>,
+        variant: Option<String>,
+        restore_on_failure: bool,
+    ) -> anyhow::Result<()> {
         self.context.hide_prompt();
 
         if shell_mode {
@@ -3806,13 +3856,12 @@ impl App {
         }
 
         let Some(client) = self.context.get_api_client() else {
+            if restore_on_failure {
+                self.restore_prompt_input(&input);
+            }
             eprintln!("API client not initialized");
             return Ok(());
         };
-
-        let agent = selected_agent(&self.context);
-        let model = self.selected_model_for_prompt();
-        let variant = self.context.current_model_variant();
 
         match self.context.current_route() {
             Route::Home => {
@@ -3843,6 +3892,9 @@ impl App {
                         self.active_session_id = None;
                         self.session_view = None;
                         self.prompt.set_spinner_active(false);
+                        if restore_on_failure {
+                            self.restore_prompt_input(&input);
+                        }
                         self.alert_dialog
                             .set_message(&format!("Failed to create session:\n{}", err));
                         self.alert_dialog.open();
@@ -3867,6 +3919,9 @@ impl App {
                     self.active_session_id = None;
                     self.session_view = None;
                     self.sync_prompt_spinner_state();
+                    if restore_on_failure {
+                        self.restore_prompt_input(&input);
+                    }
                     self.alert_dialog
                         .set_message(&format!("Failed to send prompt:\n{}", err));
                     self.alert_dialog.open();
@@ -3908,6 +3963,9 @@ impl App {
                     self.remove_optimistic_message(&session_id, &opt_id);
                     self.set_session_status(&session_id, SessionStatus::Idle);
                     self.sync_prompt_spinner_state();
+                    if restore_on_failure {
+                        self.restore_prompt_input(&input);
+                    }
                     self.alert_dialog
                         .set_message(&format!("Failed to send prompt:\n{}", err));
                     self.alert_dialog.open();
@@ -5580,6 +5638,135 @@ impl App {
         if let Some(session_id) = self.initial_session_id.clone() {
             self.spawn_initial_session_load(session_id);
         }
+    }
+
+    fn submit_gated(&self) -> bool {
+        !self.continue_settled
+    }
+
+    fn queue_pending_submit(&mut self, pending: PendingSubmit) {
+        self.pending_submits.push_back(pending);
+        self.context.set_prompt_queued(true);
+        self.event_caused_change = true;
+    }
+
+    fn restore_prompt_input(&mut self, input: &str) {
+        let existing = self.prompt.get_input().to_string();
+        let restored = if existing.trim().is_empty() || existing == input {
+            input.to_string()
+        } else {
+            format!("{input}\n{existing}")
+        };
+        self.prompt.set_input(restored);
+        self.context.show_prompt();
+        self.event_caused_change = true;
+    }
+
+    fn restore_pending_submits_to_prompt(&mut self) {
+        let mut restored = String::new();
+        for pending in self.pending_submits.drain(..) {
+            if !restored.is_empty() {
+                restored.push('\n');
+            }
+            restored.push_str(&pending.input);
+        }
+        self.context.set_prompt_queued(false);
+        if !restored.is_empty() {
+            self.restore_prompt_input(&restored);
+        }
+    }
+
+    fn drain_pending_submits(&mut self) -> anyhow::Result<()> {
+        if self.submit_gated() {
+            return Ok(());
+        }
+        while let Some(pending) = self.pending_submits.pop_front() {
+            if self.submit_gated() {
+                self.pending_submits.push_front(pending);
+                self.context.set_prompt_queued(true);
+                break;
+            }
+            self.context
+                .set_prompt_queued(!self.pending_submits.is_empty());
+            self.deliver_prompt(
+                pending.input,
+                pending.shell_mode,
+                pending.agent,
+                pending.model,
+                pending.variant,
+                true,
+            )?;
+        }
+        self.context.set_prompt_queued(false);
+        Ok(())
+    }
+
+    fn sync_startup_state(&mut self) -> anyhow::Result<bool> {
+        let mut changed = false;
+        if !self.continue_settled {
+            if let Some(shared) = self.continue_resolution.clone() {
+                let state = shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                match state {
+                    SessionResolution::Pending => {}
+                    SessionResolution::Resolved(session) => {
+                        self.continue_settled = true;
+                        self.continue_resolution = None;
+                        self.context.set_session_resolving(false);
+                        trace::startup_phase("session_resolved");
+                        changed = true;
+                        match session {
+                            Some(session_id) => {
+                                self.initial_session_id = Some(session_id.clone());
+                                self.context.navigate(Route::Session {
+                                    session_id: session_id.clone(),
+                                });
+                                self.context.session.write().begin_transcript_load(
+                                    &session_id,
+                                    TranscriptLoadKind::Initial,
+                                );
+                                self.ensure_session_view(&session_id);
+                                if self.startup_work_started {
+                                    self.spawn_initial_session_load(session_id);
+                                }
+                            }
+                            None => {
+                                self.toast.show(
+                                    ToastVariant::Info,
+                                    "No previous session to continue; starting a new session",
+                                    2400,
+                                );
+                            }
+                        }
+                    }
+                    SessionResolution::Failed(error) => {
+                        self.continue_settled = true;
+                        self.continue_resolution = None;
+                        self.context.set_session_resolving(false);
+                        trace::startup_phase("session_resolved");
+                        changed = true;
+                        self.restore_pending_submits_to_prompt();
+                        self.toast.show(
+                            ToastVariant::Error,
+                            &format!("Failed to resolve previous session: {error}"),
+                            4000,
+                        );
+                        self.alert_dialog
+                            .set_message(&format!("Failed to resolve previous session:\n{error}"));
+                        self.alert_dialog.open();
+                    }
+                }
+            } else {
+                self.continue_settled = true;
+            }
+        }
+        if !self.submit_gated() && !self.pending_submits.is_empty() {
+            self.drain_pending_submits()?;
+            changed = true;
+        }
+        Ok(changed)
     }
 
     fn spawn_bootstrap_fetch(&mut self) {

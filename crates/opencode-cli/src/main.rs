@@ -1136,14 +1136,51 @@ async fn run_tui(
             .clone()
     };
 
-    let selected_session = resolve_requested_session(continue_last, session, fork).await?;
-    opencode_tui::trace::startup_phase("session_resolved");
+    // BUG-143 stage C: explicit `--session` is immediate and never opens the
+    // DB; `--continue` resolves in the background while the TUI prompt is
+    // already interactive. No DB handle is opened on the pre-draw path.
+    let mut selected_session = None;
+    let mut continue_resolution = None;
+    if let Some(session_id) = session {
+        selected_session = Some(session_id);
+        if fork {
+            eprintln!(
+                "Note: --fork for TUI session attach is not fully wired yet; using base session."
+            );
+        }
+        opencode_tui::trace::startup_phase("session_resolved");
+    } else if continue_last {
+        if fork {
+            eprintln!(
+                "Note: --fork for TUI session attach is not fully wired yet; using base session."
+            );
+        }
+        let resolution = Arc::new(Mutex::new(opencode_tui::SessionResolution::Pending));
+        let resolution_task = resolution.clone();
+        tokio::spawn(async move {
+            let result = resolve_continue_session_off_path().await;
+            if result.is_ok() {
+                opencode_tui::trace::startup_phase("session_resolved");
+            }
+            let mut guard = resolution_task
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = match result {
+                Ok(session_id) => opencode_tui::SessionResolution::Resolved(session_id),
+                Err(error) => opencode_tui::SessionResolution::Failed(error.to_string()),
+            };
+        });
+        continue_resolution = Some(resolution);
+    } else {
+        opencode_tui::trace::startup_phase("session_resolved");
+    }
     let launch = opencode_tui::TuiLaunch {
         base_url: base_url.clone(),
         model,
         prompt: initial_prompt,
         agent: Some(agent_name),
         session: selected_session,
+        continue_resolution,
     };
 
     let run_result = tokio::task::spawn_blocking(move || opencode_tui::run_tui(launch)).await;
@@ -1787,29 +1824,12 @@ fn reattach_hint_lines(base_url: &str, session_id: Option<&str>, launcher: &str)
     vec![label.to_string(), format!("  {command}")]
 }
 
-async fn resolve_requested_session(
-    continue_last: bool,
-    session: Option<String>,
-    fork: bool,
-) -> anyhow::Result<Option<String>> {
-    let selected = if let Some(session_id) = session {
-        Some(session_id)
-    } else if continue_last {
-        let db = Database::new().await?;
-        let session_repo = SessionRepository::new(db.pool().clone());
-        let run_repo = SessionRunRepository::new(db.pool().clone());
-        resolve_continue_session(&session_repo, &run_repo).await?
-    } else {
-        None
-    };
-
-    if fork && selected.is_some() {
-        eprintln!(
-            "Note: --fork for TUI session attach is not fully wired yet; using base session."
-        );
-    }
-
-    Ok(selected)
+/// Resolve the `--continue` target off the TUI draw path (BUG-143 stage C).
+async fn resolve_continue_session_off_path() -> anyhow::Result<Option<String>> {
+    let db = Database::new().await?;
+    let session_repo = SessionRepository::new(db.pool().clone());
+    let run_repo = SessionRunRepository::new(db.pool().clone());
+    resolve_continue_session(&session_repo, &run_repo).await
 }
 
 /// Pick the newest root session that is not currently running for `--continue`.

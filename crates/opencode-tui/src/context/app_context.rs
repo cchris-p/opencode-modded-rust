@@ -141,6 +141,11 @@ pub struct AppContext {
     /// True while a question or permission prompt is open and the active run is
     /// parked waiting for the user's answer (BUG-056 display parity).
     pub awaiting_input: RwLock<bool>,
+    /// True while the CLI resolves `--continue` in the background (BUG-143 C).
+    pub session_resolving: RwLock<bool>,
+    /// True while the first submitted prompt is queued locally until the
+    /// session/server is ready (BUG-143 B/C).
+    pub prompt_queued: RwLock<bool>,
     pub update_notice: RwLock<Option<UpdateNotice>>,
     pub show_timestamps: RwLock<bool>,
     pub show_thinking: RwLock<bool>,
@@ -229,6 +234,8 @@ impl AppContext {
             animations_enabled: RwLock::new(true),
             pending_permissions: RwLock::new(0),
             awaiting_input: RwLock::new(false),
+            session_resolving: RwLock::new(false),
+            prompt_queued: RwLock::new(false),
             update_notice: RwLock::new(None),
             show_timestamps: RwLock::new(seed_timestamps(&ui_kv, tui.and_then(|t| t.timestamps))),
             show_thinking: RwLock::new(seed_bool(
@@ -311,6 +318,28 @@ impl AppContext {
         let mut hidden = self.prompt_hidden.write();
         *hidden = true;
         self.ui_kv.write().set_bool("prompt_hidden", true);
+    }
+
+    pub fn show_prompt(&self) {
+        let mut hidden = self.prompt_hidden.write();
+        *hidden = false;
+        self.ui_kv.write().set_bool("prompt_hidden", false);
+    }
+
+    pub fn set_session_resolving(&self, resolving: bool) {
+        *self.session_resolving.write() = resolving;
+    }
+
+    pub fn session_resolving(&self) -> bool {
+        *self.session_resolving.read()
+    }
+
+    pub fn set_prompt_queued(&self, queued: bool) {
+        *self.prompt_queued.write() = queued;
+    }
+
+    pub fn prompt_queued(&self) -> bool {
+        *self.prompt_queued.read()
     }
 
     pub fn set_model(&self, model: String, provider: String) {

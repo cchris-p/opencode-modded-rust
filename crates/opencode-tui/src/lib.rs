@@ -49,6 +49,15 @@ fn setup_panic_hook() {
     }));
 }
 
+/// Background `--continue` resolution state shared between the CLI and TUI
+/// (`BUG-143` stage C).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionResolution {
+    Pending,
+    Resolved(Option<String>),
+    Failed(String),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TuiLaunch {
     pub base_url: String,
@@ -56,6 +65,9 @@ pub struct TuiLaunch {
     pub prompt: Option<String>,
     pub agent: Option<String>,
     pub session: Option<String>,
+    /// When set, the CLI is resolving `--continue` in the background while the
+    /// prompt is already interactive.
+    pub continue_resolution: Option<std::sync::Arc<std::sync::Mutex<SessionResolution>>>,
 }
 
 pub fn run_tui(launch: TuiLaunch) -> anyhow::Result<TuiExit> {

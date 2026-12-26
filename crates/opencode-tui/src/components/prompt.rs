@@ -1666,6 +1666,27 @@ impl Prompt {
     }
 
     fn render_status_line(&self, theme: &Theme, width: u16) -> Line<'static> {
+        let resolving = self.context.session_resolving();
+        let queued = self.context.prompt_queued();
+        if resolving || queued {
+            let mut spans = Vec::new();
+            if resolving {
+                spans.push(Span::styled(
+                    "resolving previous session",
+                    Style::default().fg(theme.text_muted),
+                ));
+            }
+            if queued {
+                if !spans.is_empty() {
+                    spans.push(Span::raw("  "));
+                }
+                spans.push(Span::styled(
+                    "prompt queued",
+                    Style::default().fg(theme.warning),
+                ));
+            }
+            return self.with_footer_id(Line::from(spans), theme, width);
+        }
         if let Some(status) = self.current_session_status() {
             return self.status_line_for_session(status, theme, width);
         }
