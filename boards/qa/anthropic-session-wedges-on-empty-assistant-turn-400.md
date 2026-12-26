@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "done"
+status: "qa"
 created: "2026-12-04"
 updated: "2026-12-26"
 ---
@@ -35,9 +35,23 @@ history is still fatal on the native Anthropic path.
 
 ## Disposition
 
-**Fixed (2026-12-26).** Re-opened by new report: session `ses_e6b12f227d524e6586a7a6a1e57f912a` on `lapis` (anthropic provider) wedged with the same 400 `messages: text content blocks must be non-empty` (request_id `req_011CiQ6ScTMKYzh6PN19o59X`). Regardless of model-selection provenance, the provider boundary must not replay provider-invalid empty assistant text blocks/messages.
+**Root cause fixed (2026-12-26, second pass).** Two reports now:
 
-Fix: `crates/opencode-provider/src/anthropic.rs` drops empty/whitespace text blocks and drops messages that become empty during Anthropic request conversion; `crates/opencode-session/src/llm.rs` drops empty assistant messages in v1 `to_model_messages` (v2 already had the guard). Regression test added for Anthropic request conversion.
+1. `ses_e6b12f227d524e6586a7a6a1e57f912a` (`lapis`, anthropic) 400 `messages: text content blocks must be non-empty` (request_id `req_011CiQ6ScTMKYzh6PN19o59X`).
+2. `ses_a36c27f0fb744ecaa4c723b0eed661bf` (`lapis`, anthropic, model `claude-opus-5-6`): after the first-pass fix it no longer 400s, but the assistant turn is persisted with `parts: []`, `completion_tokens: 10`, **no `finish_reason`** — the model "does nothing and stops completely".
+
+**True root cause (report 2).** The native `AnthropicProvider::chat_stream` used the legacy stateless `anthropic_line_events` parser, which:
+- has no `thinking` field on its delta, so `thinking_delta` reasoning is dropped, and
+- returns `StreamEvent::Done` on **every** `content_block_stop` (Anthropic emits one after each block), so a response whose first block is `thinking` ends the turn before any text/tool block is read.
+
+Result: a thinking-first (or multi-block) Anthropic response is truncated at the first block boundary and the turn finalizes with zero parts — the observed "it doesn't think, it just stops".
+
+**Fix (report 2).**
+- `crates/opencode-provider/src/anthropic.rs`: `chat_stream` now uses the stateful `anthropic_compat_sse_stream` / `parse_anthropic_sse_stateful` parser (keeps the block-index table, emits `ReasoningStart/Delta/End`, real `ToolCallStart` ids, ends only on `message_stop`).
+- `crates/opencode-session/src/prompt.rs`: a truly contentless step (`parts.is_empty()`, not a declared `tool-calls` step, not cancelled) now fails loudly as `finish_reason=empty-response` instead of silently ending the session.
+- Regression tests: `stateful_anthropic_parser_does_not_end_on_thinking_block_stop`, `empty_stop_step_surfaces_error_instead_of_silent_stop`.
+
+**First pass (insufficient, kept as defense in depth).** `crates/opencode-provider/src/anthropic.rs` drops empty/whitespace text blocks and empty messages at request conversion; `crates/opencode-session/src/llm.rs` drops empty assistant messages in v1 `to_model_messages`. That prevented the replayed 400 but did not stop the empty turn from being produced (see report 2), which is why v0.1.30 appeared to "not fix" it.
 
 ## Reported behavior / Evidence
 

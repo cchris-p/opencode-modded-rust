@@ -2756,4 +2756,37 @@ mod tests {
         )));
         assert!(matches!(events.last(), Some(StreamEvent::Done)));
     }
+
+    /// BUG-118: a response whose first block is `thinking` must not end the
+    /// turn at that block's `content_block_stop`. Anthropic emits
+    /// `content_block_stop` after every block; only `message_stop` ends the
+    /// stream. Reasoning deltas must survive so the turn is not persisted with
+    /// zero parts (the model otherwise looks like it "just stopped").
+    #[test]
+    fn stateful_anthropic_parser_does_not_end_on_thinking_block_stop() {
+        let mut state = AnthropicCompatParserState::default();
+        let frames = [
+            r#"data: {"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}"#,
+            r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}"#,
+            r#"data: {"type":"content_block_stop","index":0}"#,
+        ];
+        let mut events = Vec::new();
+        for frame in frames {
+            events.extend(parse_anthropic_sse_stateful(frame, &mut state));
+        }
+
+        assert!(
+            !events.iter().any(|e| matches!(e, StreamEvent::Done)),
+            "a thinking content_block_stop must not terminate the turn"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            StreamEvent::ReasoningDelta { id, text } if id == "reasoning-0" && text == "hmm"
+        )));
+        assert!(matches!(
+            events.last(),
+            Some(StreamEvent::ReasoningEnd { id }) if id == "reasoning-0"
+        ));
+    }
 }
