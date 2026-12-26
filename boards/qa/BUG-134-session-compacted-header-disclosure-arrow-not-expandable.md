@@ -98,3 +98,6 @@ with header/footer click targets, and empty summaries render a non-disclosure
 bullet instead of a misleading arrow.
 Resolved by BUG-135, merged to `development` in PR #320 (`42a42ae`) on
 2026-12-25. Awaiting QA on the merged `development` build.
+
+Released in `v0.1.29` (main merge `0abe10a`) and deployed to the fleet on
+2026-12-26. QA on the `0.1.29` build.

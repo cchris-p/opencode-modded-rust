@@ -2649,6 +2649,9 @@ impl App {
             CommandAction::MessageActions => {
                 self.handle_message_actions_command();
             }
+            CommandAction::CancelQueuedPrompt => {
+                self.cancel_latest_queued_prompt();
+            }
             CommandAction::CompactSession => {
                 self.handle_compact_session();
             }
@@ -3448,8 +3451,11 @@ impl App {
         }
     }
 
-    /// Open Message Actions for `message_id` if it is actionable (not a queued
-    /// or streaming message).
+    /// Open Message Actions for `message_id` if it is actionable.
+    ///
+    /// Queued user prompts are actionable so the user can cancel them without
+    /// interrupting the active run. Streaming/active assistant messages remain
+    /// blocked.
     fn open_message_actions(&mut self, message_id: &str) {
         let Some(session_id) = self.current_session_id() else {
             return;
@@ -3458,12 +3464,18 @@ impl App {
         let Some(message) = message else {
             return;
         };
-        if message.queued || self.session_message_is_active(&session_id, &message) {
+        let is_user = message.role == MessageRole::User;
+        if self.session_message_is_active(&session_id, &message) {
+            return;
+        }
+        if message.queued && !is_user {
             return;
         }
         let text = message_text(&message);
-        let is_user = message.role == MessageRole::User;
-        let items = message_action_items(is_user, !text.trim().is_empty());
+        let items = message_action_items(is_user, !text.trim().is_empty(), message.queued);
+        if items.is_empty() {
+            return;
+        }
         self.message_actions_dialog
             .open(session_id, message_id.to_string(), items);
     }
@@ -3516,6 +3528,9 @@ impl App {
             MessageAction::JumpTo => self.jump_to_message(&message_id),
             MessageAction::Copy => self.handle_copy_message(&session_id, &message_id),
             MessageAction::Fork => self.open_fork_dialog(Some(&message_id)),
+            MessageAction::CancelQueuedPrompt => {
+                self.handle_cancel_queued_prompt(&session_id, &message_id)
+            }
         }
     }
 
@@ -3570,6 +3585,84 @@ impl App {
                     .show(ToastVariant::Error, &format!("Copy failed: {}", err), 3000)
             }
         }
+    }
+
+    fn handle_cancel_queued_prompt(&mut self, session_id: &str, message_id: &str) {
+        let Some(message) = self.message_by_id(session_id, message_id) else {
+            self.toast.show(
+                ToastVariant::Warning,
+                "Queued prompt is no longer available",
+                2400,
+            );
+            return;
+        };
+        if !message.queued || message.role != MessageRole::User {
+            self.toast.show(
+                ToastVariant::Warning,
+                "Only waiting queued prompts can be cancelled",
+                2400,
+            );
+            return;
+        }
+        let Some(client) = self.context.get_api_client() else {
+            self.toast.show(ToastVariant::Error, "No API client", 2400);
+            return;
+        };
+        let sid = session_id.to_string();
+        let mid = message_id.to_string();
+        match client.cancel_queued_prompt(&sid, &mid) {
+            Ok(value) => {
+                let cancelled = value
+                    .get("cancelled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if cancelled {
+                    self.toast
+                        .show(ToastVariant::Success, "Cancelled queued prompt", 2000);
+                    let _ = self.sync_session_from_server(&sid);
+                } else {
+                    self.toast.show(
+                        ToastVariant::Warning,
+                        "Queued prompt was already sent or no longer queued",
+                        3000,
+                    );
+                }
+            }
+            Err(err) => {
+                self.toast.show(
+                    ToastVariant::Error,
+                    &format!("Failed to cancel queued prompt: {}", err),
+                    3000,
+                );
+            }
+        }
+    }
+
+    fn cancel_latest_queued_prompt(&mut self) {
+        let Some(session_id) = self.current_session_id() else {
+            self.toast
+                .show(ToastVariant::Warning, "No active session", 2000);
+            return;
+        };
+        let message_id = self
+            .context
+            .session
+            .read()
+            .messages
+            .get(&session_id)
+            .and_then(|messages| {
+                messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == MessageRole::User && m.queued)
+                    .map(|m| m.id.clone())
+            });
+        let Some(message_id) = message_id else {
+            self.toast
+                .show(ToastVariant::Warning, "No queued prompt to cancel", 2000);
+            return;
+        };
+        self.handle_cancel_queued_prompt(&session_id, &message_id);
     }
 
     fn message_by_id(&self, session_id: &str, message_id: &str) -> Option<Message> {
@@ -7308,8 +7401,17 @@ fn message_text(message: &Message) -> String {
 /// "Jump to" and "Revert" (the owner uses Fork/Copy, not jump or revert);
 /// timeline/keyboard jump still exist. Copy is available on every selectable
 /// message; Fork is offered only for user prompts, never for assistant
-/// responses, thinking blocks, or tool calls.
-fn message_action_items(is_user: bool, has_text: bool) -> Vec<MessageActionItem> {
+/// responses, thinking blocks, or tool calls. Queued user prompts expose only
+/// cancel so the prompt can be removed without interrupting the active run.
+fn message_action_items(is_user: bool, has_text: bool, queued: bool) -> Vec<MessageActionItem> {
+    if queued && is_user {
+        return vec![MessageActionItem {
+            action: MessageAction::CancelQueuedPrompt,
+            label: "Cancel queued prompt",
+            description: "remove this waiting prompt; active run continues",
+            enabled: true,
+        }];
+    }
     let mut items = vec![MessageActionItem {
         action: MessageAction::Copy,
         label: "Copy",
@@ -7432,7 +7534,7 @@ mod tests {
 
     #[test]
     fn message_actions_offer_copy_everywhere_and_fork_only_for_user_prompts() {
-        let user = message_action_items(true, true);
+        let user = message_action_items(true, true, false);
         let actions: Vec<MessageAction> = user.iter().map(|item| item.action).collect();
         assert_eq!(actions, vec![MessageAction::Copy, MessageAction::Fork]);
         assert!(
@@ -7441,14 +7543,14 @@ mod tests {
         );
         assert!(user[1].enabled, "Fork is enabled for a user message");
 
-        let user_without_text = message_action_items(true, false);
+        let user_without_text = message_action_items(true, false, false);
         assert!(!user_without_text[0].enabled, "Copy disabled without text");
         assert!(
             user_without_text[1].enabled,
             "Fork remains enabled for a user message"
         );
 
-        let assistant = message_action_items(false, true);
+        let assistant = message_action_items(false, true, false);
         let assistant_actions: Vec<MessageAction> =
             assistant.iter().map(|item| item.action).collect();
         assert_eq!(
@@ -7460,6 +7562,14 @@ mod tests {
             assistant[0].enabled,
             "Copy remains available on an assistant message"
         );
+    }
+
+    #[test]
+    fn queued_user_message_offers_cancel_without_interrupting_actions() {
+        let queued = message_action_items(true, true, true);
+        let actions: Vec<MessageAction> = queued.iter().map(|item| item.action).collect();
+        assert_eq!(actions, vec![MessageAction::CancelQueuedPrompt]);
+        assert!(queued[0].enabled);
     }
 
     #[test]

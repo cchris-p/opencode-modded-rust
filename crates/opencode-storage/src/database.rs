@@ -254,6 +254,29 @@ impl Database {
         }
 
         self.ensure_sessions_workspace_identity_column().await?;
+        self.ensure_sessions_title_auto_column().await?;
+
+        Ok(())
+    }
+
+    /// Durable auto-title lifecycle marker (FEAT-107).
+    ///
+    /// `title_auto` stays set while a generated title is still upgradeable by a
+    /// later LLM pass. It must survive a restart, otherwise a fallback title
+    /// written by the durable auto-title hook would be mistaken for a user
+    /// rename and could never be upgraded.
+    async fn ensure_sessions_title_auto_column(&self) -> Result<(), DatabaseError> {
+        let rows = sqlx::query_as::<_, (String,)>("SELECT name FROM pragma_table_info('sessions')")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| DatabaseError::MigrationError(e.to_string()))?;
+
+        if !rows.iter().any(|(name,)| name == "title_auto") {
+            sqlx::query("ALTER TABLE sessions ADD COLUMN title_auto INTEGER NOT NULL DEFAULT 0")
+                .execute(&self.pool)
+                .await
+                .map_err(|e| DatabaseError::MigrationError(e.to_string()))?;
+        }
 
         Ok(())
     }
@@ -533,6 +556,39 @@ mod tests {
             .await
             .expect("cleared store migrated");
         assert_eq!(count, 0);
+
+        drop(db);
+        remove_db_files(&path);
+    }
+
+    #[tokio::test]
+    async fn legacy_sessions_table_gains_title_auto_column_on_open() {
+        let path = temp_db_path("title_auto");
+        create_empty_db_file(&path);
+        let db = Database::open(&path)
+            .await
+            .expect("provisioned store opens");
+
+        // Simulate a store created before FEAT-107, where `title_auto` did not
+        // exist on the sessions table.
+        sqlx::query("ALTER TABLE sessions DROP COLUMN title_auto")
+            .execute(db.pool())
+            .await
+            .expect("drop title_auto to emulate a legacy store");
+        drop(db);
+
+        let db = Database::open(&path)
+            .await
+            .expect("legacy store migrates on open");
+        let columns: Vec<(String,)> =
+            sqlx::query_as("SELECT name FROM pragma_table_info('sessions')")
+                .fetch_all(db.pool())
+                .await
+                .expect("read sessions columns");
+        assert!(
+            columns.iter().any(|(name,)| name == "title_auto"),
+            "title_auto must be added when an existing store is opened"
+        );
 
         drop(db);
         remove_db_files(&path);

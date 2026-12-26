@@ -5,17 +5,16 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "hold"
+status: "done"
 created: "2026-12-04"
-updated: "2026-12-16"
+updated: "2026-12-26"
 ---
 
 # Anthropic session wedges on empty assistant turn: 400 text content blocks must be non-empty
 
 > **ID correction (2026-12-16):** originally filed as `BUG-067`; renumbered
 > `BUG-118` because `BUG-067` belongs to the edit-replacer panic card
-> (`boards/done/BUG-067-edit-replacer-panic-on-truncating-edit.md`). This card
-> remains held/not pursued.
+> (`boards/done/BUG-067-edit-replacer-panic-on-truncating-edit.md`).
 
 ## Summary
 
@@ -34,15 +33,11 @@ tool-call wedge); `BUG-028` fixed the OpenAI-compatible converters and explicitl
 scoped out `anthropic` / `google` / `bedrock`, so the same class of provider-invalid
 history is still fatal on the native Anthropic path.
 
-## Disposition (2026-12-04)
+## Disposition
 
-**Not pursued — caused by incorrect model selection.** The session was running on
-`anthropic` / `claude-fable-5`, which is **not a provider the owner uses** and is not
-the intended default (`opencode-go/deepseek-v4.1-flash`). The empty-turn `400` is an
-artifact of an unintended provider being selected, not a defect in the intended path.
-The owner directed that this not be pursued. The Anthropic empty-content hardening
-noted below is retained only as background in case Anthropic is ever intentionally
-enabled; it is not queued work. Held rather than fixed or investigated further.
+**Fixed (2026-12-26).** Re-opened by new report: session `ses_e6b12f227d524e6586a7a6a1e57f912a` on `lapis` (anthropic provider) wedged with the same 400 `messages: text content blocks must be non-empty` (request_id `req_011CiQ6ScTMKYzh6PN19o59X`). Regardless of model-selection provenance, the provider boundary must not replay provider-invalid empty assistant text blocks/messages.
+
+Fix: `crates/opencode-provider/src/anthropic.rs` drops empty/whitespace text blocks and drops messages that become empty during Anthropic request conversion; `crates/opencode-session/src/llm.rs` drops empty assistant messages in v1 `to_model_messages` (v2 already had the guard). Regression test added for Anthropic request conversion.
 
 ## Reported behavior / Evidence
 

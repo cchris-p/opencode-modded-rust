@@ -105,36 +105,50 @@ impl AnthropicProvider {
             match msg.role {
                 crate::Role::System => {
                     if let crate::Content::Text(text) = msg.content {
-                        system = Some(text);
+                        if !text.trim().is_empty() {
+                            system = Some(text);
+                        }
                     }
                 }
                 _ => {
-                    messages.push(AnthropicMessage {
-                        role: match msg.role {
-                            crate::Role::User => "user".to_string(),
-                            crate::Role::Assistant => "assistant".to_string(),
-                            _ => "user".to_string(),
-                        },
-                        content: match msg.content {
-                            crate::Content::Text(text) => vec![AnthropicContent::Text { text }],
-                            crate::Content::Parts(parts) => parts
-                                .into_iter()
-                                .filter_map(|p| {
-                                    // Reasoning is carried through Anthropic's
-                                    // `thinking` blocks, never echoed as plain
-                                    // text content (BUG-006 reasoning hygiene).
-                                    if p.content_type == "reasoning" {
-                                        return None;
-                                    }
-                                    if let Some(text) = p.text {
-                                        Some(AnthropicContent::Text { text })
-                                    } else {
+                    let role = match msg.role {
+                        crate::Role::User => "user".to_string(),
+                        crate::Role::Assistant => "assistant".to_string(),
+                        _ => "user".to_string(),
+                    };
+                    let content = match msg.content {
+                        crate::Content::Text(text) => {
+                            if text.trim().is_empty() {
+                                Vec::new()
+                            } else {
+                                vec![AnthropicContent::Text { text }]
+                            }
+                        }
+                        crate::Content::Parts(parts) => parts
+                            .into_iter()
+                            .filter_map(|p| {
+                                // Reasoning is carried through Anthropic's
+                                // `thinking` blocks, never echoed as plain
+                                // text content (BUG-006 reasoning hygiene).
+                                if p.content_type == "reasoning" {
+                                    return None;
+                                }
+                                if let Some(text) = p.text {
+                                    if text.trim().is_empty() {
                                         None
+                                    } else {
+                                        Some(AnthropicContent::Text { text })
                                     }
-                                })
-                                .collect(),
-                        },
-                    });
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect(),
+                    };
+                    if content.is_empty() {
+                        continue;
+                    }
+                    messages.push(AnthropicMessage { role, content });
                 }
             }
         }
@@ -331,5 +345,61 @@ fn convert_response(response: AnthropicResponse) -> ChatResponse {
             cache_read_input_tokens: None,
             cache_creation_input_tokens: None,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ChatRequest, Content, Message, Role};
+
+    #[test]
+    fn convert_request_drops_empty_text_messages() {
+        let provider = AnthropicProvider::new("test");
+        let req = ChatRequest {
+            model: "claude-sonnet-4-20250514".to_string(),
+            messages: vec![
+                Message {
+                    role: Role::User,
+                    content: Content::Text("hi".to_string()),
+                    cache_control: None,
+                    provider_options: None,
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: Content::Text("".to_string()),
+                    cache_control: None,
+                    provider_options: None,
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: Content::Text("   ".to_string()),
+                    cache_control: None,
+                    provider_options: None,
+                },
+                Message {
+                    role: Role::User,
+                    content: Content::Text("continue".to_string()),
+                    cache_control: None,
+                    provider_options: None,
+                },
+            ],
+            temperature: None,
+            max_tokens: None,
+            top_p: None,
+            system: None,
+            tools: None,
+            stream: None,
+            provider_options: None,
+            variant: None,
+        };
+        let out = provider.convert_request(req);
+        assert_eq!(out.messages.len(), 2);
+        assert!(
+            matches!(&out.messages[0].content[0], AnthropicContent::Text { text } if text == "hi")
+        );
+        assert!(
+            matches!(&out.messages[1].content[0], AnthropicContent::Text { text } if text == "continue")
+        );
     }
 }

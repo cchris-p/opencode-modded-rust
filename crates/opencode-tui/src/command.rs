@@ -50,6 +50,7 @@ pub enum CommandAction {
     RenameSession,
     ForkSession,
     MessageActions,
+    CancelQueuedPrompt,
     CompactSession,
     Timeline,
     CopySession,
@@ -219,6 +220,18 @@ impl CommandRegistry {
             keybind: None,
             suggested: false,
             action: CommandAction::MessageActions,
+        });
+
+        self.register(SlashCommand {
+            name: "/cancel-queued".to_string(),
+            aliases: vec!["/cancel-queue".to_string(), "/dequeue".to_string()],
+            title: "Cancel Queued Prompt".to_string(),
+            description: "Cancel the latest waiting queued prompt (active run continues)"
+                .to_string(),
+            category: CommandCategory::Session,
+            keybind: None,
+            suggested: false,
+            action: CommandAction::CancelQueuedPrompt,
         });
 
         self.register(SlashCommand {
