@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "CLI"
 spec: ""
-status: "todo"
+status: "qa"
 created: "2026-12-26"
 updated: "2026-12-26"
 ---
@@ -136,3 +136,38 @@ the file badge (`session_message.rs:66-75,505-516`). The CLI lags.
   (synthetic filtering + file badge); this is the CLI counterpart.
 - `START-036` Image/file attachments dropped in the prompt loop - attachment
   delivery to the provider.
+
+## Dev Notes
+
+Implemented on `bug/CLI-022-cli-attachment-display` off `development`.
+
+- `crates/opencode-cli/src/main.rs`:
+  - `RemoteMessagePart` now deserializes `synthetic`, `ignored`, and `file`
+    (`RemoteFileInfo { filename, mime }`).
+  - `task_message_text` skips `synthetic == Some(true)` and
+    `ignored == Some(true)` text parts, keeps ordinary typed text, and renders
+    each file part as a compact `[MIME] filename` indicator via
+    `attachment_badge`. The read-tool header, file body, and instruction
+    `<system-reminder>` are no longer printed.
+  - `print_remote_replies` also skips synthetic/ignored assistant text.
+  - `task view --json` is unchanged (raw API payload).
+- Added tests `task_message_text_hides_synthetic_attachment_context` and
+  `task_message_text_renders_attachment_only_message`.
+
+## Verification
+
+- `env -u OPENSSL_DIR SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-cli`
+  - 62 passed, 0 failed (includes the two new tests).
+- `cargo clippy -p opencode-cli --all-targets` - no new warnings from this
+  change; remaining warnings are pre-existing.
+- `cargo fmt --all` applied.
+- PR #330 CI: fmt, check, clippy, test, and native (ubuntu-22.04) all pass.
+
+## PR / Merge Closeout
+
+- PR #330 (https://github.com/cchris-p/opencode-modded-rust/pull/330) ->
+  `development`, merge commit `c187d0e`.
+- Card moved to `qa` after merge; not promoted to `done`.
+- Remaining gate: owner QA on merged `development`:
+  `opencode task new -f ./README.md ...` then `opencode task view` shows the
+  prompt + indicator only; `task view --json` still contains the raw parts.

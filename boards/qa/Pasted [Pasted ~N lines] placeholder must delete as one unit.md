@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "TUI"
 spec: "wiki/harness-substrate.md"
-status: "todo"
+status: "qa"
 predecessors: "TUI-002, BUG-059"
 created: "2026-12-26"
 updated: "2026-12-26"
@@ -129,3 +129,39 @@ All paths in `crates/opencode-tui/src/components/prompt.rs`.
   placeholder, `PastedSegment`, and expansion-on-submit.
 - `BUG-059` Pasted text bounded within the prompt input - paste normalization.
 - `TUI-004` Attachment/mention autocomplete parity - same prompt editor.
+
+## Dev Notes
+
+Implemented on `bug/TUI-005-paste-placeholder-atomic-delete` off `development`.
+
+- Added `Prompt::expand_pasted_delete_span` (`crates/opencode-tui/src/components/prompt.rs`),
+  which expands a deletion range to the full byte range of every
+  `PastedSegment` it touches (adjacent at the end for Backspace, at the start
+  for Delete, or containing the cursor).
+- Routed `Backspace`, `Delete`, and `delete_to_line_start` through it, so any
+  overlapping delete removes the whole placeholder and the hidden snippet in one
+  edit; later placeholders shift by the actual removed length.
+- Replaced `deleting_into_paste_placeholder_drops_its_content` (which asserted
+  the broken `[Pasted ~3 lines` output) with:
+  `backspace_removes_entire_paste_placeholder_as_one_unit`,
+  `delete_removes_entire_paste_placeholder_as_one_unit`,
+  `deleting_inside_paste_placeholder_removes_entire_placeholder`, and
+  `deleting_paste_placeholder_preserves_typed_neighbors`.
+
+## Verification
+
+- `env -u OPENSSL_DIR SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test -p opencode-tui --lib`
+  - 368 passed, 0 failed.
+- `cargo clippy -p opencode-tui --lib --tests` - no new warnings from this
+  change; remaining warnings are pre-existing in other files.
+- `cargo fmt --all` applied.
+- PR #331 CI: fmt, check, clippy, test, and native (ubuntu-22.04) all pass.
+
+## PR / Merge Closeout
+
+- PR #331 (https://github.com/cchris-p/opencode-modded-rust/pull/331) ->
+  `development`, merge commit `dbe4638`.
+- Card moved to `qa` after merge; not promoted to `done`.
+- Remaining gate: owner visual QA on merged `development` (`ort-build` + `ort`:
+  paste >= 3 lines, Backspace at end, Delete at start, cursor-inside delete,
+  typed neighbors survive).
