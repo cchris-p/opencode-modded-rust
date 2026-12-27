@@ -5,7 +5,7 @@ priority: "P2"
 type: "bug"
 area: "PERF"
 spec: "invariants/runtime-lifecycle.md"
-status: "todo"
+status: "qa"
 created: "2026-12-26"
 updated: "2026-12-26"
 ---
@@ -58,7 +58,8 @@ auxiliary refresh every 5 seconds and detects the git branch with a synchronous
 
 ## Dev Notes (2026-12-26)
 
-- Branch: `perf/PERF-002-background-aux-refresh`; commit `4241308`; PR #328.
+- Branch: `perf/PERF-002-background-aux-refresh`; commit `4241308`; PR #328;
+  merged to `development` in `cfeb4c6` (2026-12-26).
 - `crates/opencode-tui/src/app/app.rs`: removed pre-draw
   `detect_git_branch` from `App::new`; moved branch detection into the initial
   background bootstrap thread; replaced the synchronous 5 s tick calls
@@ -78,7 +79,7 @@ auxiliary refresh every 5 seconds and detects the git branch with a synchronous
   debug build; TTI harness warm p50 151.0 ms / p95 177.6 ms, cold p50 175.3 ms /
   p95 190.5 ms on `OIZG-REM-034` (within budget); 7.5 s idle run kept loop
   samples at 59-71 iterations/second past the 5 s refresh with no crash.
-- Awaiting QA on merged `development`.
+- Awaiting QA on merged `development` (PR #328, merge `cfeb4c6`).
 
 
 ## Related items

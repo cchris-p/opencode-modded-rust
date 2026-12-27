@@ -237,10 +237,14 @@ and attach reached `input_ready`; `--continue` on a 3,002-message session had
   budgets are met. The same-machine vanilla comparison is covered by existing
   `FUTURE-PROOFING-007` (`Build the harness efficiency scoreboard against
   vanilla`) and `BENCH-005`.
-- The periodic 5 s auxiliary refresh in the TUI tick still makes synchronous
-  auxiliary calls after TTI (pre-existing BUG-092 behavior, outside the
-  first-prompt path); revisit only if it shows up in use.
-- `BUG-143` moved to `qa` for owner testing on merged `development`.
+- Follow-up `PERF-002` landed (PR #328, merge `cfeb4c6`): the periodic 5 s
+  auxiliary refresh and git branch detection now run in a background worker with
+  an in-flight guard/bounded budget and apply via `AuxRefreshLoaded`; pre-draw
+  `git branch --show-current` was removed. `PERF-002` is in `qa`.
+- `BUG-143` and `PERF-002` are in `qa` for owner testing on merged `development`.
+- Linux same-machine vanilla comparison still needs a full terminal emulator for
+  vanilla OpenTUI capability queries; covered by `FUTURE-PROOFING-007` /
+  `BENCH-005`.
 
 
 ### Vanilla comparison (macOS, 2026-12-26)
