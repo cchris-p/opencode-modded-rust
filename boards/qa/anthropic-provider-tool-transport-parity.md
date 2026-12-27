@@ -88,3 +88,13 @@ Tests: `convert_request_carries_tools_and_tool_roundtrip`,
 Live validation on `jasper` with a local dev build, real server/session path, `anthropic/claude-haiku-4-5`
 and `anthropic/claude-opus-5-6`: prompt to read `/tmp/orttooltest/target.txt` produced
 `text → toolCall(read) → toolResult → final text` and the exact file contents. `[tool] read` observed.
+
+## Released and re-validated (2026-12-27)
+
+Released in `v0.1.32` (main merge `f025f02`); deploy poll state `v0.1.32 f025f02…`, `jasper` and
+`j8rsxy` (lapis) `ok / verified`.
+
+Post-deploy re-test on `jasper` with the stable `v0.1.32` binary (real server/session path,
+`run --attach`), prompt to read `/tmp/orttooltest/target.txt`:
+- `anthropic/claude-haiku-4-5`: `[tool] read`, report matches file contents.
+- `anthropic/claude-opus-5-6`: `[tool] read`, report matches file contents.
