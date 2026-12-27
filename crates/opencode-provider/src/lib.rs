@@ -8,6 +8,7 @@ pub mod cohere;
 pub mod custom_fetch;
 pub mod deepinfra;
 pub mod deepseek;
+pub mod fallback;
 pub mod github_copilot;
 pub mod gitlab;
 pub mod google;
@@ -42,6 +43,9 @@ pub use bootstrap::{
     filter_models_by_status, BootstrapConfig, ConfigModel, ConfigProvider, CustomLoaderResult,
 };
 pub use custom_fetch::*;
+pub use fallback::{
+    should_fallback, FallbackCandidate, FallbackProvider, FallbackSwitch, MAX_FALLBACKS,
+};
 pub use headers::{inject_session_headers, is_opencode_provider, session_headers};
 pub use message::*;
 pub use provider::*;

@@ -1389,6 +1389,13 @@ impl App {
                     );
                     self.sync_prompt_spinner_state();
                 }
+                CustomEvent::StateChanged(StateChange::FallbackUsed {
+                    session_id,
+                    message,
+                }) => {
+                    let _ = session_id;
+                    self.toast.show(ToastVariant::Warning, &message, 8_000);
+                }
                 CustomEvent::UpdateChecked(outcome) => {
                     self.update_check_in_flight = false;
                     match outcome {
@@ -7832,6 +7839,30 @@ fn forward_server_event(data_lines: &[String], event_tx: &Sender<Event>) {
                 }
                 _ => {}
             }
+        }
+        Some("session.fallback") => {
+            let Some(session_id) = session_id else {
+                return;
+            };
+            let from = value
+                .get("fromProvider")
+                .and_then(|item| item.as_str())
+                .unwrap_or("provider");
+            let to = value
+                .get("toProvider")
+                .and_then(|item| item.as_str())
+                .unwrap_or("fallback");
+            let reason = value
+                .get("reason")
+                .and_then(|item| item.as_str())
+                .unwrap_or("provider failure");
+            let message = format!("Provider {from} failed ({reason}); continued on {to}");
+            let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+                StateChange::FallbackUsed {
+                    session_id: session_id.to_string(),
+                    message,
+                },
+            )));
         }
         _ => {}
     }
