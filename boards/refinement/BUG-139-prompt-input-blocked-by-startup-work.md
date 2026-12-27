@@ -182,6 +182,67 @@ invariant).
   possible.
 - Any fix must carry before/after TTI evidence on the same machine/build.
 
+## Results (2026-12-26)
+
+The measurement gate (`PERF-001`, PR #326, merge `d624969`) and prompt-first fix
+(`BUG-143` stages A/C/B, PR #327, merge `2675a62`) landed on `development`.
+
+### Time-to-interactive-prompt before/after
+
+`scripts/measure-startup-tti.sh --runs 5 --json` on debug `0.1.31` builds.
+`input_ready` p50/p95; see `BUG-143` for per-stage and phase breakdowns.
+
+| Machine / OS | Mode | Before (PERF-001) | After (BUG-143) | Budget |
+|---|---|---|---|---|
+| OIZG-REM-034 / macOS 26.7.3 arm64 | warm | 741.5 / 1077.2 ms | 122.9 / 180.9 ms | <= 2000 ms |
+| OIZG-REM-034 / macOS 26.7.3 arm64 | cold | 1115.7 / 1157.5 ms | 102.4 / 102.9 ms | <= 5000 ms |
+| matrillobase1 / Linux 5.15 x86_64 | warm | 2715.9 / 3510.9 ms | 497.4 / 540.7 ms | <= 2000 ms |
+| matrillobase1 / Linux 5.15 x86_64 | cold | 2867.3 / 2983.4 ms | 507.5 / 545.9 ms | <= 5000 ms |
+
+Absolute warm/cold budgets are met on both OSes. Same-machine vanilla comparison
+was not measured in this pass; that remains with `FUTURE-PROOFING-007` /
+`BENCH-005`.
+
+### What removed the blocking work
+
+- `PERF-001`: monotonic phase markers in CLI/TUI/server (`OPENCODE_STARTUP_TRACE=0`
+  kill switch) and isolated PTY harness with p50/p95, JSON/TSV, `--continue`,
+  `--submit`, warm/cold modes, missing-marker failure.
+- `BUG-143` A: prompt first paint before bootstrap refresh and initial session
+  history; bootstrap prefetch moved to a bounded background thread (4 s safety
+  net only, never before draw); initial history loads with a visible
+  `Loading conversation…` state; configured model default seeded early.
+- `BUG-143` C: explicit `--session` immediate; `--continue` DB lookup runs in a
+  background task while the prompt is interactive; queued first prompt binds to
+  the resolved session or falls back to a new session without losing input.
+- `BUG-143` B: TUI starts right after port selection and server spawn; the
+  existing single 90 s `/health` wait (with BUG-130 dead-child fast-fail) and
+  readiness state run asynchronously; the prompt shows `connecting to server…`,
+  queues the first submit, delivers exactly once on ready, and surfaces
+  BUG-130-style failure in the UI while restoring typed input. Detach/attach,
+  `server_lost`, `-p` auto-submit, and model/agent overrides were verified.
+
+### Verification evidence
+
+`BUG-143` records manual QA: type-before-ready accepted at 162 ms with server
+listener at 576 ms and exactly one delivery; killed server child before ready
+showed error/exit status/log tail with input retained; detach kept server healthy
+and attach reached `input_ready`; `--continue` on a 3,002-message session had
+`input_ready` 118 ms with visible async loading and an 80-message paged sync in
+23.5 ms; pending `--prompt` plus `--model` override delivered once.
+
+### Remaining gaps / follow-ups
+
+- No new follow-up cards filed: stage B landed in the same pass and absolute TTI
+  budgets are met. The same-machine vanilla comparison is covered by existing
+  `FUTURE-PROOFING-007` (`Build the harness efficiency scoreboard against
+  vanilla`) and `BENCH-005`.
+- The periodic 5 s auxiliary refresh in the TUI tick still makes synchronous
+  auxiliary calls after TTI (pre-existing BUG-092 behavior, outside the
+  first-prompt path); revisit only if it shows up in use.
+- `BUG-143` moved to `qa` for owner testing on merged `development`.
+
+
 ## Disposition
 
 Open — filed from owner report 2026-12-26.

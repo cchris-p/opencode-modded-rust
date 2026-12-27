@@ -5,7 +5,7 @@ priority: "P0"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "todo"
+status: "qa"
 created: "2026-12-26"
 updated: "2026-12-26"
 ---
@@ -246,7 +246,8 @@ existing `FUTURE-PROOFING-007` scoreboard owns that comparison).
 ## Dev Notes (2026-12-26)
 
 - Branch: `bug/BUG-143-prompt-first-startup`; commits `d966a91` (A), `62273b1`
-  (C), `419f387` (B + model default); PR #327.
+  (C), `419f387` (B + model default); PR #327; merged to `development` in
+  `2675a62` (2026-12-26).
 - Tests: `cargo test -p opencode-tui` 364 passed (including queue/gate,
   restored-input, bootstrap-budget, transcript Initial loading/snapshot tests);
   `cargo test -p opencode-cli wait_for_server_ready_fails_fast_when_child_exits`
@@ -256,7 +257,7 @@ existing `FUTURE-PROOFING-007` scoreboard owns that comparison).
   (tracked by `FUTURE-PROOFING-007` / `BENCH-005`); periodic 5 s aux tick
   refresh still performs synchronous auxiliary calls after TTI (existing
   BUG-092 behavior, outside the first-prompt path).
-- Awaiting QA on merged `development`.
+- Awaiting QA on merged `development` (PR #327, merge `2675a62`).
 
 
 ## Disposition
