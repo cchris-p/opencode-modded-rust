@@ -2208,6 +2208,18 @@ struct RemoteMessagePart {
     text: Option<String>,
     #[serde(default)]
     tool_call: Option<RemoteToolCall>,
+    #[serde(default)]
+    file: Option<RemoteFileInfo>,
+    #[serde(default)]
+    synthetic: Option<bool>,
+    #[serde(default)]
+    ignored: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct RemoteFileInfo {
+    filename: String,
+    mime: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -2361,7 +2373,10 @@ fn print_remote_replies(replies: &[&RemoteMessageInfo], format: RunOutputFormat,
             if let Some(tool_call) = part.tool_call.as_ref() {
                 eprintln!("[tool] {}", tool_call.name);
             }
-            if part.part_type == "text" {
+            if part.part_type == "text"
+                && part.synthetic != Some(true)
+                && part.ignored != Some(true)
+            {
                 if let Some(text) = part.text.as_deref() {
                     output.push_str(text);
                 }
@@ -3918,12 +3933,32 @@ fn print_task_prompt_response(session_id: &str, response: &TaskPromptResponse) {
 }
 
 fn task_message_text(message: &RemoteMessageInfo) -> String {
-    message
-        .parts
-        .iter()
-        .filter_map(|part| part.text.as_deref())
-        .collect::<Vec<_>>()
-        .join("")
+    let mut text = String::new();
+    for part in &message.parts {
+        if part.synthetic == Some(true) || part.ignored == Some(true) {
+            continue;
+        }
+        if let Some(body) = part.text.as_deref() {
+            text.push_str(body);
+            continue;
+        }
+        if let Some(file) = part.file.as_ref() {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&attachment_badge(&file.mime));
+            text.push(' ');
+            text.push_str(&file.filename);
+        }
+    }
+    text
+}
+
+/// Compact file indicator for the human-readable CLI transcript, matching the
+/// TUI's `[MIME] filename` badge. The attachment body is never printed.
+fn attachment_badge(mime: &str) -> String {
+    let label = mime.split_once('/').map(|(_, sub)| sub).unwrap_or(mime);
+    format!("[{}]", label.to_uppercase())
 }
 
 fn print_task_messages(session_id: &str, messages: &[RemoteMessageInfo]) {
@@ -9358,6 +9393,78 @@ mod tests {
         let _ = std::fs::remove_dir(&dir);
 
         assert!(result.is_err(), "remote directory attach must fail");
+    }
+
+    fn remote_part(part_type: &str) -> RemoteMessagePart {
+        RemoteMessagePart {
+            part_type: part_type.to_string(),
+            text: None,
+            tool_call: None,
+            file: None,
+            synthetic: None,
+            ignored: None,
+        }
+    }
+
+    #[test]
+    fn task_message_text_hides_synthetic_attachment_context() {
+        let mut user = remote_part("text");
+        user.text = Some("Summarize this file".to_string());
+        let mut header = remote_part("text");
+        header.text = Some(
+            "Called the Read tool with the following input: {\"filePath\":\"README.md\"}"
+                .to_string(),
+        );
+        header.synthetic = Some(true);
+        let mut body = remote_part("text");
+        body.text = Some("# full file body".to_string());
+        body.synthetic = Some(true);
+        let mut reminder = remote_part("text");
+        reminder.text = Some("Instructions from: AGENTS.md".to_string());
+        reminder.synthetic = Some(true);
+        let mut ignored = remote_part("text");
+        ignored.text = Some("hidden".to_string());
+        ignored.ignored = Some(true);
+        let mut file = remote_part("file");
+        file.file = Some(RemoteFileInfo {
+            filename: "README.md".to_string(),
+            mime: "text/plain".to_string(),
+        });
+
+        let message = RemoteMessageInfo {
+            id: "msg_1".to_string(),
+            role: "user".to_string(),
+            parts: vec![user, header, body, reminder, ignored, file],
+            created_at: 0,
+            completed_at: None,
+            error: None,
+        };
+
+        let text = task_message_text(&message);
+        assert_eq!(text, "Summarize this file\n[PLAIN] README.md");
+        assert!(!text.contains("Called the Read tool"));
+        assert!(!text.contains("full file body"));
+        assert!(!text.contains("Instructions from"));
+        assert!(!text.contains("hidden"));
+    }
+
+    #[test]
+    fn task_message_text_renders_attachment_only_message() {
+        let mut file = remote_part("file");
+        file.file = Some(RemoteFileInfo {
+            filename: "diagram.png".to_string(),
+            mime: "image/png".to_string(),
+        });
+        let message = RemoteMessageInfo {
+            id: "msg_2".to_string(),
+            role: "user".to_string(),
+            parts: vec![file],
+            created_at: 0,
+            completed_at: None,
+            error: None,
+        };
+
+        assert_eq!(task_message_text(&message), "[PNG] diagram.png");
     }
 
     #[test]
