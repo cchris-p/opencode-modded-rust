@@ -1,5 +1,5 @@
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 use chrono::{TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::api::{ApiClient, ForkBoundary, ProviderListResponse, SessionStatusInfo};
 use crate::api::{
-    ApiClient, ForkBoundary, McpStatusInfo, MessageInfo,
-    PermissionRequestInfo as ApiPermissionRequestInfo, ProviderAuthMethodInfo,
-    QuestionInfo as ApiQuestionInfo, QuestionPromptInfo as ApiQuestionPromptInfo, SessionInfo,
-    SkillSummary,
+    McpStatusInfo, MessageInfo, PermissionRequestInfo as ApiPermissionRequestInfo,
+    ProviderAuthMethodInfo, QuestionInfo as ApiQuestionInfo,
+    QuestionPromptInfo as ApiQuestionPromptInfo, SessionInfo, SkillSummary,
 };
 use crate::app::state::AppState;
 use crate::app::terminal;
@@ -37,12 +37,13 @@ use crate::context::{
     AppContext, McpConnectionStatus, McpServerStatus, Message, MessagePart as ContextMessagePart,
     MessageRole, Session, SessionStatus, TokenUsage, TranscriptLoadKind, UpdateNotice,
 };
-use crate::event::{CustomEvent, Event, StateChange};
+use crate::event::{BootstrapData, CustomEvent, Event, InitialSessionSnapshot, StateChange};
 use crate::memory::{MemoryLevel, MemoryMonitor};
 use crate::router::Route;
 use crate::trace;
 use crate::ui::{next_scroll_offset, AutoScroll, Clipboard, ContentSelection, CopyRow, Selection};
 use crate::TuiExit;
+use crate::{ServerReadiness, SessionResolution, SharedServerReadiness};
 use opencode_util::update::{
     self, short_rev, AvailableUpdate, CheckOutcome, InstallReport, UpdateConfig,
 };
@@ -118,6 +119,39 @@ enum PageLoadKind {
     Older,
     Newer,
     Jump(String),
+}
+
+#[derive(Clone, Debug)]
+struct PendingSubmit {
+    input: String,
+    shell_mode: bool,
+    agent: Option<String>,
+    model: Option<String>,
+    variant: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubmitGate {
+    ServerConnecting,
+    SessionResolving,
+    ServerFailed,
+}
+
+fn submit_gate(server_state: &ServerReadiness, continue_settled: bool) -> Option<SubmitGate> {
+    match server_state {
+        ServerReadiness::Failed(_) => Some(SubmitGate::ServerFailed),
+        ServerReadiness::Connecting => Some(SubmitGate::ServerConnecting),
+        ServerReadiness::Ready if !continue_settled => Some(SubmitGate::SessionResolving),
+        ServerReadiness::Ready => None,
+    }
+}
+
+fn merge_restored_input(existing: &str, restored: &str) -> String {
+    if existing.trim().is_empty() || existing == restored {
+        restored.to_string()
+    } else {
+        format!("{restored}\n{existing}")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -241,8 +275,16 @@ pub struct App {
     base_model: Option<String>,
     pending_question_flow: Option<PendingQuestionFlow>,
     pending_initial_submit: bool,
+    pending_submits: VecDeque<PendingSubmit>,
+    continue_resolution: Option<Arc<std::sync::Mutex<SessionResolution>>>,
+    continue_settled: bool,
+    server_readiness: Option<SharedServerReadiness>,
+    server_failure_surfaced: bool,
     pending_session_sync: Option<String>,
     pending_page_load: Option<PendingPageLoad>,
+    initial_session_id: Option<String>,
+    initial_history_requested: Option<String>,
+    startup_work_started: bool,
     last_session_sync: Instant,
     last_aux_sync: Instant,
     event_caused_change: bool,
@@ -261,12 +303,21 @@ impl App {
         let config =
             opencode_config::load_config(std::path::Path::new(&workspace_dir)).unwrap_or_default();
         trace::startup_phase("tui_config");
+        let configured_model = config
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(str::to_string);
         opencode_util::perf::configure(
             config.perf_telemetry.as_ref().and_then(|perf| perf.enabled),
         );
         let context = Arc::new(AppContext::new_with_config(&config));
         *context.directory.write() = workspace_dir.clone();
         *context.git_branch.write() = detect_git_branch(&workspace_dir);
+        if let Some(model) = configured_model.as_deref() {
+            context.set_model_selection(model.to_string(), provider_from_model(model));
+        }
         context.set_experimental_background_subagents(config.experimental_background_subagents());
         context.set_paste_summary_enabled(config.paste_summary_enabled());
         let terminal = terminal::init()?;
@@ -288,6 +339,19 @@ impl App {
         let api_client = Arc::new(ApiClient::new(base_url.clone(), workspace_identity));
         context.set_api_client(api_client);
         spawn_server_event_listener(event_tx.clone(), base_url);
+        let continue_resolution = launch.continue_resolution.clone();
+        if continue_resolution.is_some() {
+            context.set_session_resolving(true);
+        }
+        let server_readiness = launch.server_readiness.clone();
+        let initial_server_state = match &server_readiness {
+            Some(shared) => shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone(),
+            None => ServerReadiness::Ready,
+        };
+        context.set_server_state(initial_server_state);
 
         if let Some(agent) = launch
             .agent
@@ -430,73 +494,37 @@ impl App {
             model_variants: HashMap::new(),
             model_variant_selection: HashMap::new(),
             explicit_model_override,
-            base_model: None,
+            base_model: configured_model,
             pending_question_flow: None,
             pending_initial_submit,
+            pending_submits: VecDeque::new(),
+            continue_settled: continue_resolution.is_none(),
+            continue_resolution,
+            server_readiness,
+            server_failure_surfaced: false,
             pending_session_sync: None,
             pending_page_load: None,
+            initial_session_id: None,
+            initial_history_requested: None,
+            startup_work_started: false,
             last_session_sync: Instant::now(),
             last_aux_sync: Instant::now(),
             event_caused_change: true,
         };
 
-        // BUG-092: these calls hit auxiliary server endpoints synchronously
-        // before the first draw. A slow endpoint (a starting MCP/LSP server, a
-        // contended DB) must never gate the first prompt, so the whole
-        // sequence shares a small budget. Anything skipped here is refreshed by
-        // the periodic tick handler within a few seconds.
-        let bootstrap_started = Instant::now();
-        let mut bootstrap_skipped = false;
-        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
-            app.refresh_model_dialog();
-        } else {
-            bootstrap_skipped = true;
-        }
-        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
-            app.refresh_agent_dialog();
-        } else {
-            bootstrap_skipped = true;
-        }
-        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
-            let _ = app.refresh_skill_list_dialog();
-        } else {
-            bootstrap_skipped = true;
-        }
-        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
-            app.refresh_session_list_dialog();
-        } else {
-            bootstrap_skipped = true;
-        }
-        app.refresh_theme_list_dialog();
-        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
-            let _ = app.refresh_lsp_status();
-        } else {
-            bootstrap_skipped = true;
-        }
-        if bootstrap_started.elapsed() < BOOTSTRAP_REFRESH_BUDGET {
-            let _ = app.refresh_mcp_dialog();
-        } else {
-            bootstrap_skipped = true;
-        }
-        if bootstrap_skipped {
-            trace::line(format_args!(
-                "BOOTSTRAP refresh budget exhausted after {:.0}ms; deferred to tick refresh",
-                bootstrap_started.elapsed().as_secs_f64() * 1000.0
-            ));
-        }
-
+        // BUG-143 stage A: show the existing session shell immediately and load
+        // its history in the background with a visible loading state. No
+        // session/bootstrap network calls may run before the first draw.
         if let Some(session_id) = initial_session_id {
-            let sync_result = app.sync_session_from_server(&session_id);
-            if let Err(err) = open_initial_session(sync_result, || {
-                app.ensure_session_view(&session_id);
-            }) {
-                let _ = terminal::restore();
-                return Err(err);
-            }
-            // The messages are already loaded, so restore the session's model
-            // before the first draw instead of waiting for the next sync tick.
-            app.apply_session_model(&session_id);
-            app.emit_perf_event("resume", Some(&session_id));
+            app.context
+                .session
+                .write()
+                .begin_transcript_load(&session_id, TranscriptLoadKind::Initial);
+            app.initial_session_id = Some(session_id);
+        }
+        if app.context.session_resolving() {
+            app.toast
+                .show(ToastVariant::Info, "Resolving previous session…", 3000);
         }
         app.sync_prompt_spinner_style();
         app.sync_prompt_spinner_state();
@@ -522,7 +550,7 @@ impl App {
                 trace::record_starvation(loop_gap);
             }
 
-            let mut should_draw = false;
+            let mut should_draw = self.sync_startup_state()?;
             let mut frame_scrolled = false;
 
             let first_event = match self
@@ -1428,6 +1456,13 @@ impl App {
                 }
                 CustomEvent::UpdateInstallFinished { rev, report } => {
                     self.apply_update_install_report(rev.clone(), report.clone());
+                }
+                CustomEvent::BootstrapLoaded(data) => {
+                    self.apply_bootstrap_data((**data).clone());
+                    self.event_caused_change = true;
+                }
+                CustomEvent::InitialSessionLoaded { session_id, result } => {
+                    self.apply_initial_session_snapshot(session_id, result.clone());
                 }
                 _ => {}
             },
@@ -3835,6 +3870,46 @@ impl App {
         }
         trace::startup_send_accepted();
 
+        let agent = selected_agent(&self.context);
+        let model = self.selected_model_for_prompt();
+        let variant = self.context.current_model_variant();
+        if let Some(gate) = submit_gate(&self.context.server_state(), self.continue_settled) {
+            match gate {
+                SubmitGate::ServerFailed => {
+                    let error = match self.context.server_state() {
+                        ServerReadiness::Failed(error) => error,
+                        _ => String::new(),
+                    };
+                    self.restore_prompt_input(&input);
+                    self.alert_dialog
+                        .set_message(&format!("Local server failed to start:\n{error}"));
+                    self.alert_dialog.open();
+                }
+                SubmitGate::ServerConnecting | SubmitGate::SessionResolving => {
+                    self.queue_pending_submit(PendingSubmit {
+                        input,
+                        shell_mode,
+                        agent,
+                        model,
+                        variant,
+                    });
+                }
+            }
+            return Ok(());
+        }
+        self.deliver_prompt(input, shell_mode, agent, model, variant, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_prompt(
+        &mut self,
+        input: String,
+        shell_mode: bool,
+        agent: Option<String>,
+        model: Option<String>,
+        variant: Option<String>,
+        restore_on_failure: bool,
+    ) -> anyhow::Result<()> {
         self.context.hide_prompt();
 
         if shell_mode {
@@ -3842,13 +3917,12 @@ impl App {
         }
 
         let Some(client) = self.context.get_api_client() else {
+            if restore_on_failure {
+                self.restore_prompt_input(&input);
+            }
             eprintln!("API client not initialized");
             return Ok(());
         };
-
-        let agent = selected_agent(&self.context);
-        let model = self.selected_model_for_prompt();
-        let variant = self.context.current_model_variant();
 
         match self.context.current_route() {
             Route::Home => {
@@ -3879,6 +3953,9 @@ impl App {
                         self.active_session_id = None;
                         self.session_view = None;
                         self.prompt.set_spinner_active(false);
+                        if restore_on_failure {
+                            self.restore_prompt_input(&input);
+                        }
                         self.alert_dialog
                             .set_message(&format!("Failed to create session:\n{}", err));
                         self.alert_dialog.open();
@@ -3903,6 +3980,9 @@ impl App {
                     self.active_session_id = None;
                     self.session_view = None;
                     self.sync_prompt_spinner_state();
+                    if restore_on_failure {
+                        self.restore_prompt_input(&input);
+                    }
                     self.alert_dialog
                         .set_message(&format!("Failed to send prompt:\n{}", err));
                     self.alert_dialog.open();
@@ -3944,6 +4024,9 @@ impl App {
                     self.remove_optimistic_message(&session_id, &opt_id);
                     self.set_session_status(&session_id, SessionStatus::Idle);
                     self.sync_prompt_spinner_state();
+                    if restore_on_failure {
+                        self.restore_prompt_input(&input);
+                    }
                     self.alert_dialog
                         .set_message(&format!("Failed to send prompt:\n{}", err));
                     self.alert_dialog.open();
@@ -4065,6 +4148,10 @@ impl App {
             self.context.set_has_connected_provider(false);
             return;
         };
+        self.apply_provider_list(providers);
+    }
+
+    fn apply_provider_list(&mut self, providers: ProviderListResponse) {
         let setup = providers.setup.clone();
         let default_model = providers.default_model.clone();
         self.settings_view.set_provider_setup(setup.clone());
@@ -4432,7 +4519,10 @@ impl App {
         let Ok(agents) = client.list_agents() else {
             return;
         };
+        self.apply_agent_list(agents);
+    }
 
+    fn apply_agent_list(&mut self, agents: Vec<crate::api::AgentInfo>) {
         if agents.is_empty() {
             return;
         }
@@ -4505,6 +4595,14 @@ impl App {
             return;
         };
         let status_map = client.get_session_status().unwrap_or_default();
+        self.apply_session_list(sessions, status_map);
+    }
+
+    fn apply_session_list(
+        &mut self,
+        sessions: Vec<SessionInfo>,
+        status_map: HashMap<String, SessionStatusInfo>,
+    ) {
         {
             let mut session_ctx = self.context.session.write();
             for session in &sessions {
@@ -4546,10 +4644,14 @@ impl App {
             return Ok(());
         };
         let skills = client.list_skills()?;
+        self.apply_skill_list(skills);
+        Ok(())
+    }
+
+    fn apply_skill_list(&mut self, skills: Vec<SkillSummary>) {
         self.skill_list_dialog.set_skills(skills.clone());
         self.slash_popup.set_skills(skills.clone());
         self.prompt.set_skill_suggestions(skill_names(&skills));
-        Ok(())
     }
 
     fn sync_pending_interactions(&mut self, session_id: &str) -> anyhow::Result<()> {
@@ -4942,6 +5044,11 @@ impl App {
             return Ok(());
         };
         let servers = client.get_lsp_servers()?;
+        self.apply_lsp_servers(servers);
+        Ok(())
+    }
+
+    fn apply_lsp_servers(&mut self, servers: Vec<crate::api::LspServerStatusInfo>) {
         let statuses = servers
             .into_iter()
             .map(|server| crate::context::LspStatus {
@@ -4955,7 +5062,6 @@ impl App {
             })
             .collect::<Vec<_>>();
         *self.context.lsp_status.write() = statuses;
-        Ok(())
     }
 
     fn message_role_label(role: &MessageRole) -> &'static str {
@@ -5161,7 +5267,11 @@ impl App {
             return Ok(());
         };
         let servers = client.get_mcp_status()?;
+        self.apply_mcp_servers(servers);
+        Ok(())
+    }
 
+    fn apply_mcp_servers(&mut self, servers: Vec<McpStatusInfo>) {
         let mcp_items = servers
             .iter()
             .map(|server| McpItem {
@@ -5186,7 +5296,6 @@ impl App {
             })
             .collect::<Vec<_>>();
         *self.context.mcp_servers.write() = statuses;
-        Ok(())
     }
 
     /// Restore the provider/model a resumed session last ran on.
@@ -5577,6 +5686,460 @@ impl App {
         let mut session_ctx = self.context.session.write();
         if let Some(msgs) = session_ctx.messages.get_mut(session_id) {
             msgs.retain(|m| m.id != msg_id);
+        }
+    }
+
+    fn start_deferred_startup_work(&mut self) {
+        if self.startup_work_started {
+            return;
+        }
+        self.startup_work_started = true;
+        self.refresh_theme_list_dialog();
+        self.spawn_bootstrap_fetch();
+        self.maybe_start_initial_history();
+    }
+
+    fn server_ready(&self) -> bool {
+        matches!(self.context.server_state(), ServerReadiness::Ready)
+    }
+
+    fn maybe_start_initial_history(&mut self) {
+        if !self.server_ready() {
+            return;
+        }
+        let Some(session_id) = self.initial_session_id.clone() else {
+            return;
+        };
+        if self.initial_history_requested.as_deref() == Some(session_id.as_str()) {
+            return;
+        }
+        self.initial_history_requested = Some(session_id.clone());
+        self.spawn_initial_session_load(session_id);
+    }
+
+    fn handle_server_startup_failure(&mut self, error: &str) {
+        self.server_failure_surfaced = true;
+        self.restore_pending_submits_to_prompt();
+        if let Some(session_id) = self.initial_session_id.clone() {
+            let running = self
+                .context
+                .session
+                .read()
+                .transcript_window(&session_id)
+                .is_some_and(|window| window.loading.is_some());
+            if running {
+                self.context
+                    .session
+                    .write()
+                    .fail_transcript_load(&session_id, "local server failed to start".to_string());
+            }
+        }
+        trace::line(format_args!(
+            "STARTUP server_failed={}",
+            error.lines().next().unwrap_or("unknown")
+        ));
+        self.toast
+            .show(ToastVariant::Error, "Local server failed to start", 4000);
+        self.alert_dialog
+            .set_message(&format!("Local server failed to start:\n{error}"));
+        self.alert_dialog.open();
+    }
+
+    fn submit_gated(&self) -> bool {
+        submit_gate(&self.context.server_state(), self.continue_settled).is_some()
+    }
+
+    fn queue_pending_submit(&mut self, pending: PendingSubmit) {
+        self.pending_submits.push_back(pending);
+        self.context.set_prompt_queued(true);
+        self.event_caused_change = true;
+    }
+
+    fn restore_prompt_input(&mut self, input: &str) {
+        let existing = self.prompt.get_input().to_string();
+        let restored = merge_restored_input(&existing, input);
+        self.prompt.set_input(restored);
+        self.context.show_prompt();
+        self.event_caused_change = true;
+    }
+
+    fn restore_pending_submits_to_prompt(&mut self) {
+        let mut restored = String::new();
+        for pending in self.pending_submits.drain(..) {
+            if !restored.is_empty() {
+                restored.push('\n');
+            }
+            restored.push_str(&pending.input);
+        }
+        self.context.set_prompt_queued(false);
+        if !restored.is_empty() {
+            self.restore_prompt_input(&restored);
+        }
+    }
+
+    fn drain_pending_submits(&mut self) -> anyhow::Result<()> {
+        if self.submit_gated() {
+            return Ok(());
+        }
+        while let Some(pending) = self.pending_submits.pop_front() {
+            if self.submit_gated() {
+                self.pending_submits.push_front(pending);
+                self.context.set_prompt_queued(true);
+                break;
+            }
+            self.context
+                .set_prompt_queued(!self.pending_submits.is_empty());
+            self.deliver_prompt(
+                pending.input,
+                pending.shell_mode,
+                pending.agent,
+                pending.model,
+                pending.variant,
+                true,
+            )?;
+        }
+        self.context.set_prompt_queued(false);
+        Ok(())
+    }
+
+    fn sync_startup_state(&mut self) -> anyhow::Result<bool> {
+        let mut changed = false;
+        if !self.continue_settled {
+            if let Some(shared) = self.continue_resolution.clone() {
+                let state = shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                match state {
+                    SessionResolution::Pending => {}
+                    SessionResolution::Resolved(session) => {
+                        self.continue_settled = true;
+                        self.continue_resolution = None;
+                        self.context.set_session_resolving(false);
+                        trace::startup_phase("session_resolved");
+                        changed = true;
+                        match session {
+                            Some(session_id) => {
+                                self.initial_session_id = Some(session_id.clone());
+                                self.context.navigate(Route::Session {
+                                    session_id: session_id.clone(),
+                                });
+                                self.context.session.write().begin_transcript_load(
+                                    &session_id,
+                                    TranscriptLoadKind::Initial,
+                                );
+                                self.ensure_session_view(&session_id);
+                                self.maybe_start_initial_history();
+                            }
+                            None => {
+                                self.toast.show(
+                                    ToastVariant::Info,
+                                    "No previous session to continue; starting a new session",
+                                    2400,
+                                );
+                            }
+                        }
+                    }
+                    SessionResolution::Failed(error) => {
+                        self.continue_settled = true;
+                        self.continue_resolution = None;
+                        self.context.set_session_resolving(false);
+                        trace::startup_phase("session_resolved");
+                        changed = true;
+                        self.restore_pending_submits_to_prompt();
+                        self.toast.show(
+                            ToastVariant::Error,
+                            &format!("Failed to resolve previous session: {error}"),
+                            4000,
+                        );
+                        self.alert_dialog
+                            .set_message(&format!("Failed to resolve previous session:\n{error}"));
+                        self.alert_dialog.open();
+                    }
+                }
+            } else {
+                self.continue_settled = true;
+            }
+        }
+        if let Some(shared) = self.server_readiness.clone() {
+            let state = shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            match state {
+                ServerReadiness::Connecting => {
+                    if self.context.server_state() != ServerReadiness::Connecting {
+                        self.context.set_server_state(ServerReadiness::Connecting);
+                        changed = true;
+                    }
+                }
+                ServerReadiness::Ready => {
+                    if self.context.server_state() != ServerReadiness::Ready {
+                        self.context.set_server_state(ServerReadiness::Ready);
+                        changed = true;
+                    }
+                    if !self.startup_work_started {
+                        self.start_deferred_startup_work();
+                        changed = true;
+                    }
+                    self.maybe_start_initial_history();
+                }
+                ServerReadiness::Failed(error) => {
+                    if self.context.server_state() != ServerReadiness::Failed(error.clone()) {
+                        self.context
+                            .set_server_state(ServerReadiness::Failed(error.clone()));
+                        changed = true;
+                    }
+                    if !self.server_failure_surfaced {
+                        self.handle_server_startup_failure(&error);
+                        changed = true;
+                    }
+                }
+            }
+        } else {
+            if !self.startup_work_started {
+                self.start_deferred_startup_work();
+                changed = true;
+            }
+            self.maybe_start_initial_history();
+        }
+        if !self.submit_gated() && !self.pending_submits.is_empty() {
+            self.drain_pending_submits()?;
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    fn spawn_bootstrap_fetch(&mut self) {
+        let Some(client) = self.context.get_api_client() else {
+            return;
+        };
+        let event_tx = self.event_tx.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let mut data = BootstrapData::default();
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.providers = Some(
+                    client
+                        .get_config_providers()
+                        .map_err(|error| error.to_string()),
+                );
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.agents = Some(client.list_agents().map_err(|error| error.to_string()));
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.skills = Some(client.list_skills().map_err(|error| error.to_string()));
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.sessions = Some(
+                    client
+                        .list_workspace_sessions_filtered(None, None)
+                        .map_err(|error| error.to_string()),
+                );
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.session_status = Some(
+                    client
+                        .get_session_status()
+                        .map_err(|error| error.to_string()),
+                );
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.lsp = Some(client.get_lsp_servers().map_err(|error| error.to_string()));
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.mcp = Some(client.get_mcp_status().map_err(|error| error.to_string()));
+            }
+            if started.elapsed() >= BOOTSTRAP_REFRESH_BUDGET {
+                trace::line(format_args!(
+                    "BOOTSTRAP deferred refresh budget reached after {:.0}ms; skipped remaining prefetch",
+                    started.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
+            let _ = event_tx.send(Event::Custom(CustomEvent::BootstrapLoaded(Box::new(data))));
+        });
+    }
+
+    fn spawn_initial_session_load(&mut self, session_id: String) {
+        let Some(client) = self.context.get_api_client() else {
+            self.context
+                .session
+                .write()
+                .fail_transcript_load(&session_id, "no server connection".to_string());
+            return;
+        };
+        let event_tx = self.event_tx.clone();
+        thread::spawn(move || {
+            let result = fetch_initial_session_snapshot(&client, &session_id).map(Box::new);
+            let _ = event_tx.send(Event::Custom(CustomEvent::InitialSessionLoaded {
+                session_id,
+                result,
+            }));
+        });
+    }
+
+    fn apply_bootstrap_data(&mut self, data: BootstrapData) {
+        let BootstrapData {
+            providers,
+            agents,
+            skills,
+            sessions,
+            session_status,
+            lsp,
+            mcp,
+        } = data;
+        let mut failed: Vec<String> = Vec::new();
+        let mut skipped = false;
+
+        match providers {
+            Some(Ok(providers)) => self.apply_provider_list(providers),
+            Some(Err(error)) => {
+                self.context.set_has_connected_provider(false);
+                failed.push(format!("providers: {error}"));
+            }
+            None => skipped = true,
+        }
+        match agents {
+            Some(Ok(agents)) => self.apply_agent_list(agents),
+            Some(Err(error)) => failed.push(format!("agents: {error}")),
+            None => skipped = true,
+        }
+        match skills {
+            Some(Ok(skills)) => self.apply_skill_list(skills),
+            Some(Err(error)) => failed.push(format!("skills: {error}")),
+            None => skipped = true,
+        }
+        if let Some(result) = sessions {
+            match result {
+                Ok(sessions) => {
+                    if self.session_list_dialog.query().trim().is_empty() {
+                        let status_map = match session_status {
+                            Some(Ok(map)) => map,
+                            Some(Err(error)) => {
+                                failed.push(format!("session status: {error}"));
+                                HashMap::new()
+                            }
+                            None => {
+                                skipped = true;
+                                HashMap::new()
+                            }
+                        };
+                        self.apply_session_list(sessions, status_map);
+                    }
+                }
+                Err(error) => failed.push(format!("sessions: {error}")),
+            }
+        } else {
+            skipped = true;
+        }
+        match lsp {
+            Some(Ok(servers)) => self.apply_lsp_servers(servers),
+            Some(Err(error)) => failed.push(format!("lsp: {error}")),
+            None => skipped = true,
+        }
+        match mcp {
+            Some(Ok(servers)) => self.apply_mcp_servers(servers),
+            Some(Err(error)) => failed.push(format!("mcp: {error}")),
+            None => skipped = true,
+        }
+
+        if !failed.is_empty() {
+            let summary = failed.join("; ");
+            trace::line(format_args!(
+                "BOOTSTRAP deferred refresh degraded: {}",
+                summary
+            ));
+            self.toast.show(
+                ToastVariant::Warning,
+                "Some background data is unavailable; retrying",
+                2400,
+            );
+        } else if skipped {
+            trace::line(format_args!(
+                "BOOTSTRAP deferred refresh stopped at budget; remaining data loads on tick"
+            ));
+        }
+    }
+
+    fn apply_initial_session_snapshot(
+        &mut self,
+        session_id: &str,
+        result: Result<Box<InitialSessionSnapshot>, String>,
+    ) {
+        match result {
+            Ok(snapshot) => {
+                let InitialSessionSnapshot {
+                    session,
+                    paged,
+                    full_messages,
+                    full_bytes,
+                    get_session,
+                    get_messages,
+                    permissions,
+                    question,
+                } = *snapshot;
+                let message_count;
+                {
+                    let mut session_ctx = self.context.session.write();
+                    session_ctx.upsert_session(map_api_session(&session));
+                    if let Some(page) = paged {
+                        message_count = page.messages.len();
+                        let mapped: Vec<Message> =
+                            page.messages.iter().map(map_api_message).collect();
+                        session_ctx.set_paged_messages(
+                            session_id,
+                            mapped,
+                            page.before,
+                            page.after,
+                            page.has_older,
+                            page.has_newer,
+                            page.total_count,
+                        );
+                    } else {
+                        let full = full_messages.unwrap_or_default();
+                        message_count = full.len();
+                        let mapped: Vec<Message> = full.iter().map(map_api_message).collect();
+                        session_ctx.set_messages(session_id, mapped);
+                        session_ctx.finish_transcript_load(session_id);
+                    }
+                }
+                trace::record_sync(get_session, get_messages, message_count, full_bytes);
+                trace::set_loaded_pages(if message_count == 0 { 0 } else { 1 });
+                trace::set_cache_entries(if message_count == 0 { 0 } else { 1 }, full_bytes as u64);
+                self.context.set_pending_permissions(permissions.len());
+                self.permission_prompt.set_requests(
+                    permissions
+                        .into_iter()
+                        .map(|request| map_api_permission_request(&request))
+                        .collect(),
+                );
+                self.sync_question_prompt(question, session_id);
+                self.last_session_sync = Instant::now();
+                if matches!(
+                    self.context.current_route(),
+                    Route::Session { session_id: active } if active == session_id
+                ) {
+                    self.apply_session_model(session_id);
+                    self.emit_perf_event("resume", Some(session_id));
+                }
+                self.event_caused_change = true;
+            }
+            Err(error) => {
+                self.context
+                    .session
+                    .write()
+                    .fail_transcript_load(session_id, error.clone());
+                self.event_caused_change = true;
+                self.toast.show(
+                    ToastVariant::Error,
+                    &format!("Failed to load session: {error}"),
+                    4000,
+                );
+                self.alert_dialog
+                    .set_message(&format!("Failed to load session:\n{error}"));
+                self.alert_dialog.open();
+            }
         }
     }
 
@@ -7456,11 +8019,66 @@ fn timeline_entries_from_messages(msgs: &[Message]) -> Vec<TimelineEntry> {
         .collect()
 }
 
+fn bootstrap_call_allowed(elapsed: Duration) -> bool {
+    elapsed < BOOTSTRAP_REFRESH_BUDGET
+}
+
+fn fetch_initial_session_snapshot(
+    client: &ApiClient,
+    session_id: &str,
+) -> Result<InitialSessionSnapshot, String> {
+    let started = Instant::now();
+    let session = client
+        .get_session(session_id)
+        .map_err(|error| error.to_string())?;
+    let get_session = started.elapsed();
+
+    let started = Instant::now();
+    let (paged, full_messages, full_bytes) = match client.get_message_page_with_size(
+        session_id,
+        TRANSCRIPT_PAGE_LIMIT,
+        None,
+        None,
+        None,
+    ) {
+        Ok((page, bytes)) => (Some(page), None, bytes),
+        Err(_) => {
+            // Compatibility fallback for an older server without the paged
+            // endpoint: this still works, but loads full history off the draw
+            // path instead of blocking startup.
+            let (messages, bytes) = client
+                .get_messages_with_size(session_id)
+                .map_err(|error| error.to_string())?;
+            (None, Some(messages), bytes)
+        }
+    };
+    let get_messages = started.elapsed();
+
+    let permissions = client
+        .list_session_permissions(session_id)
+        .unwrap_or_default();
+    let question = client
+        .list_questions(session_id)
+        .ok()
+        .and_then(|mut questions| questions.drain(..).next());
+    Ok(InitialSessionSnapshot {
+        session,
+        paged,
+        full_messages,
+        full_bytes,
+        get_session,
+        get_messages,
+        permissions,
+        question,
+    })
+}
+
 /// Create the initial `--session` view only when the server sync succeeds.
 ///
 /// A session id that no longer exists must surface the fetch error instead of
 /// silently opening an empty session, so the view is opened only after a
 /// successful sync.
+#[cfg(test)]
 fn open_initial_session(
     sync_result: anyhow::Result<()>,
     open_view: impl FnOnce(),
@@ -7686,6 +8304,52 @@ mod tests {
             ),
             "an update just inside the window must be deferred"
         );
+    }
+
+    #[test]
+    fn submit_gate_blocks_until_server_ready_and_continue_resolved() {
+        assert_eq!(
+            submit_gate(&ServerReadiness::Connecting, true),
+            Some(SubmitGate::ServerConnecting)
+        );
+        assert_eq!(
+            submit_gate(&ServerReadiness::Ready, false),
+            Some(SubmitGate::SessionResolving)
+        );
+        assert_eq!(submit_gate(&ServerReadiness::Ready, true), None);
+        assert_eq!(
+            submit_gate(&ServerReadiness::Failed("exit 7".to_string()), true),
+            Some(SubmitGate::ServerFailed)
+        );
+    }
+
+    #[test]
+    fn restoring_pending_input_never_drops_typed_text() {
+        assert_eq!(merge_restored_input("", "first prompt"), "first prompt");
+        assert_eq!(
+            merge_restored_input("  \n ", "first prompt"),
+            "first prompt"
+        );
+        assert_eq!(
+            merge_restored_input("first prompt", "first prompt"),
+            "first prompt"
+        );
+        assert_eq!(
+            merge_restored_input("new typing", "first prompt"),
+            "first prompt\nnew typing"
+        );
+    }
+
+    #[test]
+    fn bootstrap_prefetch_stops_when_the_safety_budget_is_reached() {
+        assert!(bootstrap_call_allowed(Duration::ZERO));
+        assert!(bootstrap_call_allowed(
+            BOOTSTRAP_REFRESH_BUDGET - Duration::from_millis(1)
+        ));
+        assert!(!bootstrap_call_allowed(BOOTSTRAP_REFRESH_BUDGET));
+        assert!(!bootstrap_call_allowed(
+            BOOTSTRAP_REFRESH_BUDGET + Duration::from_secs(1)
+        ));
     }
 
     #[test]

@@ -456,11 +456,12 @@ def run_once(binary, opts, isolated, run_index):
         while True:
             now = time.monotonic()
             if now > deadline:
-                failure = (
-                    "timed out waiting for send_accepted marker"
-                    if submitted
-                    else "timed out waiting for input_ready marker"
-                )
+                if input_ready is None:
+                    failure = "timed out waiting for input_ready marker"
+                elif submitted and send_accepted is None:
+                    failure = "timed out waiting for send_accepted marker"
+                else:
+                    failure = "timed out waiting for STARTUP_SERVER marker"
                 break
             ready, _, _ = select.select([fd], [], [], 0.01)
             if ready:
@@ -497,8 +498,12 @@ def run_once(binary, opts, isolated, run_index):
                         "wall_ms": (time.monotonic() - started) * 1000.0,
                         "marker": marker,
                     }
-                    break
-            elif input_ready is not None and not opts["submit"]:
+
+            primary_ready = input_ready is not None and (
+                not opts["submit"] or send_accepted is not None
+            )
+            server_seen = find_server_marker(isolated["server_log"]) is not None
+            if primary_ready and server_seen:
                 break
 
             try:
@@ -510,6 +515,8 @@ def run_once(binary, opts, isolated, run_index):
                     failure = "process exited before input_ready marker"
                 elif submitted and send_accepted is None:
                     failure = "process exited before send_accepted marker"
+                elif not server_seen:
+                    failure = "process exited before STARTUP_SERVER marker"
                 else:
                     break
                 break
