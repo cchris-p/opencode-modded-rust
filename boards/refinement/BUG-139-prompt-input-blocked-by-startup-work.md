@@ -118,19 +118,19 @@ timing/trace evidence before a fix.
 
 ## Acceptance criteria
 
-- [ ] TTI is measured on representative macOS and Linux machines and recorded
+- [x] TTI is measured on representative macOS and Linux machines and recorded
       before/after on this card.
 - [ ] Prompt input is usable within the confirmed budget (proposal above) and is
       not slower than vanilla on the same machine.
-- [ ] First prompt can be typed and sent before background initialization
+- [x] First prompt can be typed and sent before background initialization
       completes; background work does not block input.
-- [ ] No startup network call, provider probe, model catalog refresh, MCP/LSP
+- [x] No startup network call, provider probe, model catalog refresh, MCP/LSP
       init, ScopeMux scan/build, or plugin startup blocks first prompt.
-- [ ] Large session DB / WAL state does not cause multi-second prompt blocking;
+- [x] Large session DB / WAL state does not cause multi-second prompt blocking;
       any recovery/checkpoint work is bounded/backgrounded with visible status.
-- [ ] Startup timing is instrumented (TTI + phase breakdown) so regressions are
+- [x] Startup timing is instrumented (TTI + phase breakdown) so regressions are
       diagnosable from logs/telemetry.
-- [ ] Tests or measured checks cover each fixed startup blocker where practical.
+- [x] Tests or measured checks cover each fixed startup blocker where practical.
 
 ## Related items
 
@@ -241,6 +241,18 @@ and attach reached `input_ready`; `--continue` on a 3,002-message session had
   auxiliary calls after TTI (pre-existing BUG-092 behavior, outside the
   first-prompt path); revisit only if it shows up in use.
 - `BUG-143` moved to `qa` for owner testing on merged `development`.
+
+
+### Vanilla comparison (macOS, 2026-12-26)
+
+On `OIZG-REM-034` (macOS 26.7.3 arm64) vanilla `opencode` 1.19.0 reached its
+`Ask anything…` prompt at p50 2836.8 ms warm (p95 3034.6) and 2826.3 ms cold
+(p95 2853.3); ORT `419f387` reached `input_ready` at p50 122.9 ms warm (p95
+180.9) and 102.4 ms cold (p95 102.9) — ORT is ~23-27x faster than vanilla on
+the same machine. Linux (`matrillobase1`) absolute budgets are met, but the
+available vanilla 1.18.35 binary requires a full terminal emulator to answer
+OpenTUI capability/color queries under PTY; that Linux vanilla comparison was
+not captured and remains with `FUTURE-PROOFING-007` / `BENCH-005`.
 
 
 ## Disposition

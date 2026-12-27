@@ -199,6 +199,27 @@ Absolute warm (<=2 s) and cold (<=5 s) budgets are met on both machines. A
 same-machine ORT-vs-vanilla timing comparison was not run in this pass (the
 existing `FUTURE-PROOFING-007` scoreboard owns that comparison).
 
+### Vanilla comparison (2026-12-26)
+
+Same machine `OIZG-REM-034` (macOS 26.7.3 arm64), vanilla
+`~/.opencode/bin/opencode` 1.19.0, isolated HOME/XDG, PTY launch -> prompt
+placeholder `Ask anything…` visible:
+
+| Harness | Mode | p50 | p95 |
+|---|---|---:|---:|
+| vanilla OpenCode 1.19.0 | warm | 2836.8 ms | 3034.6 ms |
+| vanilla OpenCode 1.19.0 | cold | 2826.3 ms | 2853.3 ms |
+| ORT `419f387` | warm | **122.9 ms** | **180.9 ms** |
+| ORT `419f387` | cold | **102.4 ms** | **102.9 ms** |
+
+On macOS ORT is ~23x faster warm and ~27x faster cold than vanilla on the same
+machine, satisfying "never slower than vanilla". On `matrillobase1` the available
+vanilla binary (1.18.35) did not render its TUI under the scripted PTY because
+OpenTUI blocks on terminal capability/color queries until a full terminal
+emulator responds; Linux absolute warm/cold budgets are met, but the same-machine
+Linux vanilla comparison was not captured in this pass (remaining with
+`FUTURE-PROOFING-007` / `BENCH-005`).
+
 ## Manual QA (2026-12-26)
 
 - Cold launch / type-before-ready: prompt `input_ready` at 155.9 ms; prompt
