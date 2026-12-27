@@ -5,7 +5,7 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "invariants/coding-session-behavior.md"
-status: "qa"
+status: "done"
 created: "2026-09-09"
 ---
 
@@ -98,3 +98,10 @@ Post-deploy re-test on `jasper` with the stable `v0.1.32` binary (real server/se
 `run --attach`), prompt to read `/tmp/orttooltest/target.txt`:
 - `anthropic/claude-haiku-4-5`: `[tool] read`, report matches file contents.
 - `anthropic/claude-opus-5-6`: `[tool] read`, report matches file contents.
+
+## QA pass (2026-12-27)
+
+Owner confirmed the Anthropic tool path works on the deployed `v0.1.32` build. Promoting to done.
+Verified end-to-end on `jasper` (stable `v0.1.32`) with `anthropic/claude-haiku-4-5` and
+`anthropic/claude-opus-5-6`: tools are sent, the model issues a real `tool_use`, ORT executes it,
+the `tool_result` round-trips, and the model answers from the result.
