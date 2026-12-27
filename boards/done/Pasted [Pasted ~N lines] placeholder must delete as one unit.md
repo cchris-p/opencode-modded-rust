@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "TUI"
 spec: "wiki/harness-substrate.md"
-status: "qa"
+status: "done"
 predecessors: "TUI-002, BUG-059"
 created: "2026-12-26"
 updated: "2026-12-26"
@@ -165,3 +165,18 @@ Implemented on `bug/TUI-005-paste-placeholder-atomic-delete` off `development`.
 - Remaining gate: owner visual QA on merged `development` (`ort-build` + `ort`:
   paste >= 3 lines, Backspace at end, Delete at start, cursor-inside delete,
   typed neighbors survive).
+
+## QA Report
+
+Agent-driven integrated QA on merged `development` (binary built from `2d397e3`).
+
+- Method: real TUI in a tmux pty attached to an isolated server + deterministic
+  mock provider (`scripts/qa/ort-qa-lib.sh`); isolated HOME/DB, no operator
+  state.
+- Signal: sent a bracketed paste (`\e[200~alpha\nbeta\ngamma\e[201~`); the pane
+  rendered `[Pasted ~3 lines]`. Sent one `BSpace`; the pane then contained no
+  `[Pasted` text at all (not even the old partial `[Pasted ~3 lines`).
+- Result: PASS.
+- Caveat: `ort` on this host resolves the installed artifact under
+  `~/.local/share/ort/bin/current`, so it picks up the fix only after a dev
+  build (`ort-build`) or a deployed release.

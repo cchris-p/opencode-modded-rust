@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "CLI"
 spec: ""
-status: "qa"
+status: "done"
 created: "2026-12-26"
 updated: "2026-12-26"
 ---
@@ -171,3 +171,21 @@ Implemented on `bug/CLI-022-cli-attachment-display` off `development`.
 - Remaining gate: owner QA on merged `development`:
   `opencode task new -f ./README.md ...` then `opencode task view` shows the
   prompt + indicator only; `task view --json` still contains the raw parts.
+
+## QA Report
+
+Agent-driven integrated QA on merged `development` (binary built from `2d397e3`).
+
+- Method: isolated server + deterministic mock provider; created a session and
+  POSTed `/session/{id}/prompt` with a `file` part
+  (`file://<workspace>/README.md`, `text/plain`, body `TOP SECRET FILE BODY`),
+  then ran `opencode-modded-rust task view --server ... --session ...`.
+- Observed: the `USER:` block is `Summarize this file` followed by
+  `[PLAIN] README.md`, then the assistant reply. No `Called the Read tool`, no
+  file body, no `<system-reminder>`.
+- `--json` still contains the raw parts, including `"synthetic": true` and the
+  file body.
+- Result: PASS.
+- Caveat: `ort` on this host resolves the installed artifact under
+  `~/.local/share/ort/bin/current`, so it picks up the fix only after a dev
+  build (`ort-build`) or a deployed release.
