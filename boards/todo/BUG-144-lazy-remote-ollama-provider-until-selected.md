@@ -99,8 +99,8 @@ Parent program: `BUG-139`. Related follow-up: standards-side `STD-253`.
 - `PERF-001` TTI instrumentation/harness (`qa`).
 - `PERF-002` background periodic aux refresh (`qa`).
 - `STD-253` standards launcher `orti`/`ortii` lazy endpoint discovery.
-- `H-037` startup TTI handoff (completed implementation; follow-up handoff to
-  cover this card + `STD-253`).
+- `H-037` startup TTI handoff (completed implementation).
+- `H-038` follow-up handoff covering this card + `STD-253`.
 
 ## Disposition
 

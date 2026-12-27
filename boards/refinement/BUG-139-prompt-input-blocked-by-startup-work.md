@@ -256,8 +256,8 @@ and attach reached `input_ready`; `--continue` on a 3,002-message session had
   - `STD-253` (`standards`, `todo`): make `orti`/`ortii` lazily contact only the
     selected endpoint; remove unconditional sequential candidate `curl -m 3`
     discovery of OIZG/mb1/Jasper endpoints.
-- Next handoff should wrap the remaining startup/OIZG-mb1 work (`BUG-144` +
-  `STD-253`) and `PERF-002`/`BUG-143` QA state.
+- Handoff `H-038` wraps the remaining startup/OIZG-mb1 work (`BUG-144` +
+  `STD-253`) and the prior `PERF-002`/`BUG-143` QA state.
 
 
 ### Vanilla comparison (macOS, 2026-12-26)
