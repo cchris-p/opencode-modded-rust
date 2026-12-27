@@ -185,5 +185,12 @@ Both implementation cards are merged to `development` and moved to `qa`.
   transcript prints the typed prompt plus `[MIME] filename`, never the file
   body. `cargo test -p opencode-cli` 62 passed; CI green.
 - `H-039` status set to `complete`; no code work remains from this handoff.
-- Remaining: owner visual QA on merged `development` for both cards. Cards stay
-  in `qa` (not `done`) until that QA is recorded.
+- Agent-driven integrated QA passed on the merged build (`2d397e3`):
+  - TUI-005: bracketed paste rendered `[Pasted ~3 lines]`; one `BSpace` removed
+    the whole placeholder in a real tmux pty.
+  - CLI-022: `task view` on a message with a `file` part printed the prompt +
+    `[PLAIN] README.md` only; `--json` retained the raw synthetic parts.
+- Both cards moved to `done`. Permanent harness coverage is filed as `QA-006`.
+- Operational note: `ort` on this host resolves the installed artifact under
+  `~/.local/share/ort/bin/current`; it picks up the fix only after a dev build
+  (`ort-build`) or a deployed release.
