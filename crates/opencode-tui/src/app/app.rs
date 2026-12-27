@@ -287,6 +287,7 @@ pub struct App {
     startup_work_started: bool,
     last_session_sync: Instant,
     last_aux_sync: Instant,
+    aux_refresh_in_flight: bool,
     event_caused_change: bool,
 }
 
@@ -314,7 +315,6 @@ impl App {
         );
         let context = Arc::new(AppContext::new_with_config(&config));
         *context.directory.write() = workspace_dir.clone();
-        *context.git_branch.write() = detect_git_branch(&workspace_dir);
         if let Some(model) = configured_model.as_deref() {
             context.set_model_selection(model.to_string(), provider_from_model(model));
         }
@@ -509,6 +509,7 @@ impl App {
             startup_work_started: false,
             last_session_sync: Instant::now(),
             last_aux_sync: Instant::now(),
+            aux_refresh_in_flight: false,
             event_caused_change: true,
         };
 
@@ -1461,6 +1462,11 @@ impl App {
                     self.apply_bootstrap_data((**data).clone());
                     self.event_caused_change = true;
                 }
+                CustomEvent::AuxRefreshLoaded(data) => {
+                    self.aux_refresh_in_flight = false;
+                    self.apply_bootstrap_data((**data).clone());
+                    self.event_caused_change = true;
+                }
                 CustomEvent::InitialSessionLoaded { session_id, result } => {
                     self.apply_initial_session_snapshot(session_id, result.clone());
                 }
@@ -1543,15 +1549,10 @@ impl App {
                     self.pending_question_flow = None;
                     self.context.set_pending_permissions(0);
                 }
-                if self.last_aux_sync.elapsed() >= Duration::from_secs(5) {
-                    self.refresh_session_list_dialog();
-                    let _ = self.refresh_skill_list_dialog();
-                    let _ = self.refresh_lsp_status();
-                    let _ = self.refresh_mcp_dialog();
-                    let workspace_dir = self.context.directory.read().clone();
-                    *self.context.git_branch.write() = detect_git_branch(&workspace_dir);
+                if aux_refresh_due(self.last_aux_sync.elapsed(), self.aux_refresh_in_flight) {
                     self.last_aux_sync = Instant::now();
-                    tick_changed = true;
+                    self.aux_refresh_in_flight = true;
+                    self.spawn_aux_refresh_fetch();
                 }
                 self.event_caused_change = tick_changed;
             }
@@ -5039,15 +5040,6 @@ impl App {
         }
     }
 
-    fn refresh_lsp_status(&mut self) -> anyhow::Result<()> {
-        let Some(client) = self.context.get_api_client() else {
-            return Ok(());
-        };
-        let servers = client.get_lsp_servers()?;
-        self.apply_lsp_servers(servers);
-        Ok(())
-    }
-
     fn apply_lsp_servers(&mut self, servers: Vec<crate::api::LspServerStatusInfo>) {
         let statuses = servers
             .into_iter()
@@ -5918,18 +5910,26 @@ impl App {
         thread::spawn(move || {
             let started = Instant::now();
             let mut data = BootstrapData::default();
+            let mut budget_exhausted = false;
+
             if bootstrap_call_allowed(started.elapsed()) {
                 data.providers = Some(
                     client
                         .get_config_providers()
                         .map_err(|error| error.to_string()),
                 );
+            } else {
+                budget_exhausted = true;
             }
             if bootstrap_call_allowed(started.elapsed()) {
                 data.agents = Some(client.list_agents().map_err(|error| error.to_string()));
+            } else {
+                budget_exhausted = true;
             }
             if bootstrap_call_allowed(started.elapsed()) {
                 data.skills = Some(client.list_skills().map_err(|error| error.to_string()));
+            } else {
+                budget_exhausted = true;
             }
             if bootstrap_call_allowed(started.elapsed()) {
                 data.sessions = Some(
@@ -5937,6 +5937,8 @@ impl App {
                         .list_workspace_sessions_filtered(None, None)
                         .map_err(|error| error.to_string()),
                 );
+            } else {
+                budget_exhausted = true;
             }
             if bootstrap_call_allowed(started.elapsed()) {
                 data.session_status = Some(
@@ -5944,20 +5946,89 @@ impl App {
                         .get_session_status()
                         .map_err(|error| error.to_string()),
                 );
+            } else {
+                budget_exhausted = true;
             }
             if bootstrap_call_allowed(started.elapsed()) {
                 data.lsp = Some(client.get_lsp_servers().map_err(|error| error.to_string()));
+            } else {
+                budget_exhausted = true;
             }
             if bootstrap_call_allowed(started.elapsed()) {
                 data.mcp = Some(client.get_mcp_status().map_err(|error| error.to_string()));
+            } else {
+                budget_exhausted = true;
             }
-            if started.elapsed() >= BOOTSTRAP_REFRESH_BUDGET {
+            let workspace_dir = std::env::current_dir()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+            data.git_branch = detect_git_branch(&workspace_dir);
+            data.budget_exhausted = budget_exhausted;
+            if budget_exhausted {
                 trace::line(format_args!(
                     "BOOTSTRAP deferred refresh budget reached after {:.0}ms; skipped remaining prefetch",
                     started.elapsed().as_secs_f64() * 1000.0
                 ));
             }
             let _ = event_tx.send(Event::Custom(CustomEvent::BootstrapLoaded(Box::new(data))));
+        });
+    }
+
+    fn spawn_aux_refresh_fetch(&mut self) {
+        let Some(client) = self.context.get_api_client() else {
+            return;
+        };
+        let event_tx = self.event_tx.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let mut data = BootstrapData::default();
+            let mut budget_exhausted = false;
+
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.sessions = Some(
+                    client
+                        .list_workspace_sessions_filtered(None, None)
+                        .map_err(|error| error.to_string()),
+                );
+            } else {
+                budget_exhausted = true;
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.session_status = Some(
+                    client
+                        .get_session_status()
+                        .map_err(|error| error.to_string()),
+                );
+            } else {
+                budget_exhausted = true;
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.skills = Some(client.list_skills().map_err(|error| error.to_string()));
+            } else {
+                budget_exhausted = true;
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.lsp = Some(client.get_lsp_servers().map_err(|error| error.to_string()));
+            } else {
+                budget_exhausted = true;
+            }
+            if bootstrap_call_allowed(started.elapsed()) {
+                data.mcp = Some(client.get_mcp_status().map_err(|error| error.to_string()));
+            } else {
+                budget_exhausted = true;
+            }
+            let workspace_dir = std::env::current_dir()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+            data.git_branch = detect_git_branch(&workspace_dir);
+            data.budget_exhausted = budget_exhausted;
+            if budget_exhausted {
+                trace::line(format_args!(
+                    "BOOTSTRAP periodic aux refresh budget reached after {:.0}ms; skipped remaining prefetch",
+                    started.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
+            let _ = event_tx.send(Event::Custom(CustomEvent::AuxRefreshLoaded(Box::new(data))));
         });
     }
 
@@ -5988,9 +6059,10 @@ impl App {
             session_status,
             lsp,
             mcp,
+            git_branch,
+            budget_exhausted,
         } = data;
         let mut failed: Vec<String> = Vec::new();
-        let mut skipped = false;
 
         match providers {
             Some(Ok(providers)) => self.apply_provider_list(providers),
@@ -5998,51 +6070,47 @@ impl App {
                 self.context.set_has_connected_provider(false);
                 failed.push(format!("providers: {error}"));
             }
-            None => skipped = true,
+            None => {}
         }
         match agents {
             Some(Ok(agents)) => self.apply_agent_list(agents),
             Some(Err(error)) => failed.push(format!("agents: {error}")),
-            None => skipped = true,
+            None => {}
         }
         match skills {
             Some(Ok(skills)) => self.apply_skill_list(skills),
             Some(Err(error)) => failed.push(format!("skills: {error}")),
-            None => skipped = true,
+            None => {}
         }
+        let status_map = match session_status {
+            Some(Ok(map)) => map,
+            Some(Err(error)) => {
+                failed.push(format!("session status: {error}"));
+                HashMap::new()
+            }
+            None => HashMap::new(),
+        };
         if let Some(result) = sessions {
             match result {
                 Ok(sessions) => {
                     if self.session_list_dialog.query().trim().is_empty() {
-                        let status_map = match session_status {
-                            Some(Ok(map)) => map,
-                            Some(Err(error)) => {
-                                failed.push(format!("session status: {error}"));
-                                HashMap::new()
-                            }
-                            None => {
-                                skipped = true;
-                                HashMap::new()
-                            }
-                        };
                         self.apply_session_list(sessions, status_map);
                     }
                 }
                 Err(error) => failed.push(format!("sessions: {error}")),
             }
-        } else {
-            skipped = true;
         }
         match lsp {
             Some(Ok(servers)) => self.apply_lsp_servers(servers),
             Some(Err(error)) => failed.push(format!("lsp: {error}")),
-            None => skipped = true,
+            None => {}
         }
         match mcp {
             Some(Ok(servers)) => self.apply_mcp_servers(servers),
             Some(Err(error)) => failed.push(format!("mcp: {error}")),
-            None => skipped = true,
+            None => {}
         }
+        *self.context.git_branch.write() = git_branch;
 
         if !failed.is_empty() {
             let summary = failed.join("; ");
@@ -6055,7 +6123,7 @@ impl App {
                 "Some background data is unavailable; retrying",
                 2400,
             );
-        } else if skipped {
+        } else if budget_exhausted {
             trace::line(format_args!(
                 "BOOTSTRAP deferred refresh stopped at budget; remaining data loads on tick"
             ));
@@ -8023,6 +8091,10 @@ fn bootstrap_call_allowed(elapsed: Duration) -> bool {
     elapsed < BOOTSTRAP_REFRESH_BUDGET
 }
 
+fn aux_refresh_due(elapsed: Duration, in_flight: bool) -> bool {
+    elapsed >= Duration::from_secs(5) && !in_flight
+}
+
 fn fetch_initial_session_snapshot(
     client: &ApiClient,
     session_id: &str,
@@ -8338,6 +8410,13 @@ mod tests {
             merge_restored_input("new typing", "first prompt"),
             "first prompt\nnew typing"
         );
+    }
+
+    #[test]
+    fn periodic_aux_refresh_requires_interval_and_no_inflight_worker() {
+        assert!(!aux_refresh_due(Duration::from_secs(4), false));
+        assert!(aux_refresh_due(Duration::from_secs(5), false));
+        assert!(!aux_refresh_due(Duration::from_secs(5), true));
     }
 
     #[test]

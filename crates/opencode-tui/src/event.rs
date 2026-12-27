@@ -8,9 +8,11 @@ use crate::api::{
 use std::collections::HashMap;
 use std::time::Duration;
 
-/// Deferred startup auxiliary data fetched after the first draw (`BUG-143` A).
-/// `None` means the bounded bootstrap budget skipped that call; it will be
-/// retried by the periodic tick refresh.
+/// Deferred auxiliary data fetched off the event loop.
+///
+/// Used for both the initial post-draw bootstrap and the periodic 5 s refresh.
+/// `None` means that field was not requested by this fetch (the periodic refresh
+/// does not re-fetch providers/agents) or the bounded budget skipped it.
 #[derive(Debug, Clone, Default)]
 pub struct BootstrapData {
     pub providers: Option<Result<ProviderListResponse, String>>,
@@ -20,6 +22,8 @@ pub struct BootstrapData {
     pub session_status: Option<Result<HashMap<String, SessionStatusInfo>, String>>,
     pub lsp: Option<Result<Vec<LspServerStatusInfo>, String>>,
     pub mcp: Option<Result<Vec<McpStatusInfo>, String>>,
+    pub git_branch: Option<String>,
+    pub budget_exhausted: bool,
 }
 
 /// Initial `--session`/`--continue` history fetched off the draw path.
@@ -71,6 +75,8 @@ pub enum CustomEvent {
     },
     /// Deferred startup auxiliary data arrived after the first draw.
     BootstrapLoaded(Box<BootstrapData>),
+    /// Periodic background auxiliary refresh arrived.
+    AuxRefreshLoaded(Box<BootstrapData>),
     /// Initial session metadata/history arrived off the draw path.
     InitialSessionLoaded {
         session_id: String,
