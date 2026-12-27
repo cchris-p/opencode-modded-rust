@@ -53,3 +53,14 @@ The Rust Anthropic provider cannot carry tools to the model at all. `AnthropicRe
 ## Notes
 
 - Coordinate with `BUG-004`; implement only after the session path can actually attach tools.
+
+## Live reproduction (2026-12-27)
+
+`ses_a36c27f0fb744ecaa4c723b0eed661bf` on `lapis`, `anthropic/claude-opus-5-6` on `v0.1.31`:
+the model produced a normal completion (2358 output tokens) but the persisted turn is a single
+text part containing tool-call markup (`<function=skill>`, `<function=bash>`, `<skill_content>`,
+`<tool_result>`) and the turn ends — no `ToolCall`/`ToolResult` parts, no tool loop. The system
+prompt says tools are available, but this provider never sends `tools` and cannot carry
+`tool_use`/`tool_result`, so the model cannot act. Confirms the "describes the situation and stops"
+shape is this gap, not model quality. Sibling of `BUG-118` (empty-thinking-first wedge, now fixed
+in `v0.1.31`).
