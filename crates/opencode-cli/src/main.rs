@@ -2664,6 +2664,18 @@ async fn run_chat_session(
 
     let mut executor =
         AgentExecutor::new(agent_info.clone(), provider_registry.clone(), tool_registry);
+    // FEAT-110: single-shot `run` uses the same ordered fallback chain as the
+    // server prompt path. The interactive REPL keeps live model switching.
+    if single_shot {
+        if let Some(provider) = build_fallback_provider(
+            &provider_registry,
+            &agent_info,
+            &config,
+            executor.session_id(),
+        ) {
+            executor = executor.with_provider_override(provider);
+        }
+    }
 
     // Build model-specific system prompt + environment context (TS parity: SystemPrompt.provider + SystemPrompt.environment)
     {
@@ -2868,6 +2880,48 @@ async fn setup_providers(config: &opencode_config::Config) -> anyhow::Result<Pro
     Ok(create_registry_from_bootstrap_config(
         &bootstrap_config,
         &auth_store,
+    ))
+}
+
+/// Build an ordered failover provider for a single-shot run (FEAT-110).
+fn build_fallback_provider(
+    registry: &ProviderRegistry,
+    agent_info: &opencode_agent::AgentInfo,
+    config: &opencode_config::Config,
+    session_id: &str,
+) -> Option<std::sync::Arc<dyn opencode_provider::Provider>> {
+    if config.fallback_models.is_empty() {
+        return None;
+    }
+    let model_ref = agent_info.model.as_ref()?;
+    let primary = registry.get(&model_ref.provider_id)?;
+    let mut candidates = Vec::new();
+    for fallback in config
+        .fallback_models
+        .iter()
+        .take(opencode_provider::MAX_FALLBACKS)
+    {
+        let Some((provider_id, model_id)) = registry.parse_model_string(fallback) else {
+            continue;
+        };
+        let Some(provider) = registry.get(&provider_id) else {
+            continue;
+        };
+        if provider.get_model(&model_id).is_none() {
+            continue;
+        }
+        candidates.push(opencode_provider::FallbackCandidate { provider, model_id });
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    Some(std::sync::Arc::new(
+        opencode_provider::FallbackProvider::new(
+            primary,
+            model_ref.model_id.clone(),
+            candidates,
+            session_id,
+        ),
     ))
 }
 

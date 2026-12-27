@@ -5547,7 +5547,70 @@ async fn run_prompt_turn(
         session
     };
 
-    let provider = pending.provider.clone();
+    // FEAT-110: build the ordered failover chain (selected model + up to two
+    // configured `fallback_models`). The wrapper only switches on request-start
+    // provider failures; see `opencode_provider::should_fallback`.
+    let primary_provider = pending.provider.clone();
+    let (provider, fallback_switch): (
+        Arc<dyn opencode_provider::Provider>,
+        Option<Arc<std::sync::Mutex<Option<opencode_provider::FallbackSwitch>>>>,
+    ) = {
+        let fallback_refs = load_config(FsPath::new(&session.directory))
+            .ok()
+            .map(|config| config.fallback_models)
+            .unwrap_or_default();
+        if fallback_refs.is_empty() {
+            (primary_provider, None)
+        } else {
+            let providers = state.providers.read().unwrap();
+            let mut candidates = Vec::new();
+            for model_ref in fallback_refs.iter().take(opencode_provider::MAX_FALLBACKS) {
+                let Some((provider_id, model_id)) = providers.parse_model_string(model_ref) else {
+                    tracing::warn!(
+                        model_ref,
+                        "fallback model ref could not be parsed; skipping"
+                    );
+                    continue;
+                };
+                let Ok(candidate_provider) = providers.get_provider(&provider_id) else {
+                    tracing::warn!(
+                        provider_id,
+                        model_ref,
+                        "fallback provider is unavailable; skipping"
+                    );
+                    continue;
+                };
+                if candidate_provider.get_model(&model_id).is_none() {
+                    tracing::warn!(
+                        provider_id,
+                        model_id,
+                        model_ref,
+                        "fallback model is unavailable; skipping"
+                    );
+                    continue;
+                }
+                candidates.push(opencode_provider::FallbackCandidate {
+                    provider: candidate_provider,
+                    model_id,
+                });
+            }
+            if candidates.is_empty() {
+                (primary_provider, None)
+            } else {
+                let wrapper = opencode_provider::FallbackProvider::new(
+                    primary_provider,
+                    pending.model_id.clone(),
+                    candidates,
+                    session_id.clone(),
+                );
+                let handle = wrapper.switch_handle();
+                (
+                    Arc::new(wrapper) as Arc<dyn opencode_provider::Provider>,
+                    Some(handle),
+                )
+            }
+        }
+    };
     let task_variant = pending.variant.clone();
     let task_agent = pending.agent.clone();
     let task_model = pending.model_id.clone();
@@ -6101,6 +6164,42 @@ async fn run_prompt_turn(
                 .insert("agent".to_string(), serde_json::json!(agent));
         }
         assistant.add_text(format!("Provider error: {}", error));
+    }
+    // FEAT-110: surface which provider failed and which one continued the run.
+    if let Some(handle) = &fallback_switch {
+        if let Some(switch) = handle.lock().unwrap().clone() {
+            tracing::warn!(
+                session_id = %session_id,
+                from_provider = %switch.from_provider,
+                from_model = %switch.from_model,
+                to_provider = %switch.to_provider,
+                to_model = %switch.to_model,
+                reason = %switch.reason,
+                "provider fallback used"
+            );
+            session.metadata.insert(
+                "last_fallback".to_string(),
+                serde_json::json!({
+                    "from_provider": switch.from_provider,
+                    "from_model": switch.from_model,
+                    "to_provider": switch.to_provider,
+                    "to_model": switch.to_model,
+                    "reason": switch.reason,
+                }),
+            );
+            task_state.broadcast(
+                &serde_json::json!({
+                    "type": "session.fallback",
+                    "sessionID": session_id,
+                    "fromProvider": switch.from_provider,
+                    "fromModel": switch.from_model,
+                    "toProvider": switch.to_provider,
+                    "toModel": switch.to_model,
+                    "reason": switch.reason,
+                })
+                .to_string(),
+            );
+        }
     }
     {
         let mut active_prompts = ACTIVE_PROMPTS.write().await;
