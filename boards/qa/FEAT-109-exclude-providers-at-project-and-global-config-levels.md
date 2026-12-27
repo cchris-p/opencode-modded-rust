@@ -49,6 +49,13 @@ unreliable. It also means there is no documented way to combine the two levels.
   the bootstrap filter in `docs/opencode-provider.md`.
 - Set the fleet exclusion in `~/standards/opencode/opencode.base.json`:
   `"disabled_providers": ["novita-ai", "deepseek"]`.
+- Make the fleet global config authoritative on macOS: prefer
+  `~/.config/opencode/opencode.json{,c}` over `~/Library/Application Support`
+  when the fleet file exists, so the standards exclusion actually applies.
+- Surface exclusions instead of silently hiding providers: Settings > Provider
+  lists the excluded ids, and an excluded provider used by the active model
+  returns an explicit "excluded by `disabled_providers` config" error instead of
+  hanging the session.
 
 ## Acceptance criteria
 
@@ -64,6 +71,12 @@ unreliable. It also means there is no documented way to combine the two levels.
       existing runtime filter.
 - [x] Docs describe `disabled_providers` (union across sources) and
       `enabled_providers` (replace allowlist).
+- [x] On macOS, ORT reads the fleet global config at
+      `~/.config/opencode/opencode.json` when it exists (previously it read only
+      `~/Library/Application Support/opencode/opencode.json`, so the standards
+      exclusion was ignored).
+- [x] Settings > Provider shows the excluded provider ids ("Excluded by
+      config"), and an excluded active provider surfaces an explicit error.
 - [x] `opencode/opencode.base.json` in `~/standards` declares
       `["novita-ai", "deepseek"]`, and the generated
       `~/.config/opencode/opencode.json` carries it.
@@ -130,3 +143,23 @@ mkdir -p /tmp/feat109 && printf '%s' '{"disabled_providers":["deepseek"]}' \
   `~/standards/opencode/opencode.base.json` (tracked config change), which
   generates `~/.config/opencode/opencode.json`.
 - QA: verify on merged `development` build.
+
+### Robustness follow-up (2026-12-26)
+
+- `crates/opencode-config/src/loader.rs`: `get_global_config_path()` now calls
+  `select_global_config_path()`, which prefers the XDG `~/.config/opencode`
+  file when present and falls back to the platform dir. This fixes the macOS gap
+  where the standards-generated fleet config was ignored (evidence: built CLI
+  `models deepseek` listed models despite the fleet exclusion). Tests:
+  `select_global_config_path_prefers_xdg_file_when_present`,
+  `select_global_config_path_falls_back_to_platform_when_xdg_absent`.
+- `crates/opencode-server/src/routes.rs`: `ProviderSetupInfo.disabled_providers`
+  is populated from the runtime config; `unavailable_provider_message` now
+  distinguishes an excluded provider and tells the user to remove it from the
+  project/fleet config. Test: `disabled_provider_message_explains_config_exclusion`.
+- `crates/opencode-tui/src/api.rs` + `components/settings.rs`: Settings >
+  Provider renders an "Excluded by config" line listing the ids.
+- Verified with the rebuilt CLI in an empty workspace: `models deepseek` and
+  `models novita-ai` are empty, `models sail` still lists models. `session/run`
+  never starts for an excluded active provider; the request returns the explicit
+  exclusion error instead of hanging.

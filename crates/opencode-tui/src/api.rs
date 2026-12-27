@@ -222,6 +222,10 @@ pub struct ProviderSetupInfo {
     pub ollama_base_url_source: String,
     #[serde(default)]
     pub auth: HashMap<String, ProviderAuthStatusInfo>,
+    /// Providers hidden by `disabled_providers` config (FEAT-109), surfaced in
+    /// Settings so an exclusion is explained instead of silently missing.
+    #[serde(default)]
+    pub disabled_providers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

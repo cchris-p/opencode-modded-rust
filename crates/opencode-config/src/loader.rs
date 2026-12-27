@@ -436,15 +436,33 @@ impl Default for ConfigLoader {
 }
 
 fn get_global_config_path() -> PathBuf {
-    let config_dir = if cfg!(target_os = "macos") {
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from("~/.config"))
-    } else if cfg!(target_os = "windows") {
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from("%APPDATA%"))
-    } else {
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from("~/.config"))
+    let platform_config_dir = match dirs::config_dir() {
+        Some(dir) => dir,
+        None if cfg!(target_os = "windows") => PathBuf::from("%APPDATA%"),
+        None => PathBuf::from("~/.config"),
     };
 
-    config_dir.join("opencode/opencode")
+    match dirs::home_dir() {
+        Some(home) => select_global_config_path(&home, &platform_config_dir),
+        None => platform_config_dir.join("opencode/opencode"),
+    }
+}
+
+/// Choose the global config path. Vanilla OpenCode and the standards fleet keep
+/// the global config at the XDG-style `~/.config/opencode/opencode.json{,c}` on
+/// every OS (`invariants/opencode-config-centralized.md`), while macOS
+/// `dirs::config_dir()` is `~/Library/Application Support`. Prefer the XDG file
+/// when it exists so the fleet config is authoritative; otherwise keep the
+/// platform default.
+fn select_global_config_path(home: &Path, platform_config_dir: &Path) -> PathBuf {
+    let platform_path = platform_config_dir.join("opencode/opencode");
+    let xdg_path = home.join(".config/opencode/opencode");
+    if xdg_path != platform_path
+        && (xdg_path.with_extension("jsonc").exists() || xdg_path.with_extension("json").exists())
+    {
+        return xdg_path;
+    }
+    platform_path
 }
 
 fn protected_global_config_dirs() -> Vec<PathBuf> {
@@ -1987,6 +2005,30 @@ mod tests {
         let content = r#"{"model": "claude-3-opus"}"#;
         let config: Config = parse_jsonc(content).unwrap();
         assert_eq!(config.model, Some("claude-3-opus".to_string()));
+    }
+
+    #[test]
+    fn select_global_config_path_prefers_xdg_file_when_present() {
+        let home = TestDir::new("global_xdg_home");
+        let platform = home.path.join("Library/Application Support");
+        fs::create_dir_all(home.path.join(".config/opencode")).unwrap();
+        fs::write(home.path.join(".config/opencode/opencode.json"), "{}").unwrap();
+
+        assert_eq!(
+            select_global_config_path(&home.path, &platform),
+            home.path.join(".config/opencode/opencode")
+        );
+    }
+
+    #[test]
+    fn select_global_config_path_falls_back_to_platform_when_xdg_absent() {
+        let home = TestDir::new("global_platform_home");
+        let platform = home.path.join("Library/Application Support");
+
+        assert_eq!(
+            select_global_config_path(&home.path, &platform),
+            platform.join("opencode/opencode")
+        );
     }
 
     #[test]
