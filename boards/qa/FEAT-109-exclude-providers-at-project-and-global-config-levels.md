@@ -5,7 +5,7 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: "invariants/opencode-config-centralized.md"
-status: "doing"
+status: "qa"
 created: "2026-12-26"
 updated: "2026-12-26"
 ---
@@ -52,22 +52,22 @@ unreliable. It also means there is no documented way to combine the two levels.
 
 ## Acceptance criteria
 
-- [ ] A project `opencode.json` with `disabled_providers` excludes those provider
+- [x] A project `opencode.json` with `disabled_providers` excludes those provider
       ids from `models <provider>`, `/provider`, `/config/providers`, the TUI
       Settings > Provider list, and auth/model-selection surfaces.
-- [ ] A global config with `disabled_providers` excludes those provider ids even
+- [x] A global config with `disabled_providers` excludes those provider ids even
       when a project config also declares a different `disabled_providers` list
       (union, not replace).
-- [ ] `enabled_providers` still replaces (allowlist) and still intersects with
+- [x] `enabled_providers` still replaces (allowlist) and still intersects with
       `disabled_providers`.
-- [ ] Unit tests cover the union merge (global list + project list) and the
+- [x] Unit tests cover the union merge (global list + project list) and the
       existing runtime filter.
-- [ ] Docs describe `disabled_providers` (union across sources) and
+- [x] Docs describe `disabled_providers` (union across sources) and
       `enabled_providers` (replace allowlist).
-- [ ] `opencode/opencode.base.json` in `~/standards` declares
+- [x] `opencode/opencode.base.json` in `~/standards` declares
       `["novita-ai", "deepseek"]`, and the generated
       `~/.config/opencode/opencode.json` carries it.
-- [ ] `cargo test -p opencode-config`, `cargo check -p opencode-provider -p
+- [x] `cargo test -p opencode-config`, `cargo check -p opencode-provider -p
       opencode-server -p opencode-cli`, `cargo fmt --all --check`, and targeted
       clippy pass.
 
@@ -102,3 +102,31 @@ mkdir -p /tmp/feat109 && printf '%s' '{"disabled_providers":["deepseek"]}' \
   what providers get registered/probed at startup.
 - `invariants/opencode-config-centralized.md` — global config is generated from
   `~/standards/opencode/opencode.base.json`.
+
+
+## Dev Notes (2026-12-26)
+
+- Branch: `feat/FEAT-109-provider-exclusion`; commit `6beb66f`; PR #332
+  targeting `development`.
+- `crates/opencode-config/src/schema.rs`: `Config::merge` now uses
+  `append_unique_keep_order` for `disabled_providers` (union across sources)
+  and keeps replace semantics for `enabled_providers`. Replaced the old
+  `provider_lists_follow_replace_semantics_instead_of_union` test with
+  `disabled_providers_union_while_enabled_providers_replace` and
+  `enabled_providers_overlay_replaces_instead_of_union`.
+- `crates/opencode-config/tests/config_loaded.rs`: added
+  `disabled_providers_accumulate_across_config_sources` (global list +
+  project list).
+- Docs: `docs/opencode-config.md` provider-exclusion section;
+  `docs/opencode-provider.md` bootstrap-filter note.
+- Runtime evidence (built CLI): with global `disabled_providers=["deepseek"]`
+  and project `disabled_providers=["anthropic"]`, `models deepseek` and
+  `models anthropic` are both empty (previously `deepseek` reappeared).
+- Verification: `cargo test -p opencode-config` (80 lib + 6 integration pass),
+  `cargo check -p opencode-provider -p opencode-server -p opencode-cli`,
+  `cargo fmt --all --check`, `cargo clippy -p opencode-config --all-targets`
+  (only pre-existing warnings).
+- Fleet exclusion `["novita-ai","deepseek"]` is applied in
+  `~/standards/opencode/opencode.base.json` (tracked config change), which
+  generates `~/.config/opencode/opencode.json`.
+- QA: verify on merged `development` build.
