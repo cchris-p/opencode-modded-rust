@@ -269,3 +269,19 @@ Out of scope for the cascade (do not auto-close): `DECISION-*`,
   the release, so it is not in `v0.1.27`.
 - Owner live-usage QA for `SCOPE-020` remains open; this card stays `todo` and
   owner-gated.
+
+## Work note — 2026-12-24 (live usage evidence is negative; gate remains open)
+
+- Live Qwen usage in `software-analysis` on matrillobase1 (via OIZG) and Jasper
+  was analyzed from deployed telemetry and transcripts: `SCOPE-027`.
+- ScopeMux activated (`qwen-ollama-experiment`, `search`, `fresh`) and fallback
+  worked, but injected candidates were dominated by one stale TGT-0005 file
+  repeated 14x, with empty paths and stopword matches; the model read none of
+  the pulled candidates and had to dismiss one as unrelated.
+- This is **not** a pass of the owner quality gate. Keep `SCOPE-020` in `todo`;
+  the quality/latency/cost criteria are not met on this workload. The display
+  opacity is tracked by `BUG-140`; the quality fixes by `BUG-141`, `SCOPE-028`,
+  and `BUG-142`/`SCOPE-029`; sequencing in `H-036`; delayed re-evaluation in
+  `EVAL-011` (hold).
+- Owner live-usage QA remains open; do not cascade ScopeMux or `DECISION-*`
+  cards.

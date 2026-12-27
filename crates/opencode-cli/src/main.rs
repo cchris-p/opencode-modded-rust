@@ -795,6 +795,8 @@ enum GithubCommands {
 }
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    opencode_tui::trace::mark_process_start();
+    opencode_tui::trace::startup_phase("cli_entry");
     tracing_subscriber::fmt::init();
 
     let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
@@ -822,6 +824,7 @@ async fn main() -> anyhow::Result<()> {
         _ => None,
     };
     let ollama = resolve_ollama_startup(cli_model.as_deref());
+    opencode_tui::trace::startup_phase("cli_config");
     // Resolve the endpoint (above) so provider bootstrap and the spawned server
     // share one answer, but never block launch on the diagnostic reachability
     // probe. When a configured endpoint is unreachable the probe waits out its
@@ -1133,13 +1136,52 @@ async fn run_tui(
             .clone()
     };
 
-    let selected_session = resolve_requested_session(continue_last, session, fork).await?;
+    // BUG-143 stage C: explicit `--session` is immediate and never opens the
+    // DB; `--continue` resolves in the background while the TUI prompt is
+    // already interactive. No DB handle is opened on the pre-draw path.
+    let mut selected_session = None;
+    let mut continue_resolution = None;
+    if let Some(session_id) = session {
+        selected_session = Some(session_id);
+        if fork {
+            eprintln!(
+                "Note: --fork for TUI session attach is not fully wired yet; using base session."
+            );
+        }
+        opencode_tui::trace::startup_phase("session_resolved");
+    } else if continue_last {
+        if fork {
+            eprintln!(
+                "Note: --fork for TUI session attach is not fully wired yet; using base session."
+            );
+        }
+        let resolution = Arc::new(Mutex::new(opencode_tui::SessionResolution::Pending));
+        let resolution_task = resolution.clone();
+        tokio::spawn(async move {
+            let result = resolve_continue_session_off_path().await;
+            if result.is_ok() {
+                opencode_tui::trace::startup_phase("session_resolved");
+            }
+            let mut guard = resolution_task
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = match result {
+                Ok(session_id) => opencode_tui::SessionResolution::Resolved(session_id),
+                Err(error) => opencode_tui::SessionResolution::Failed(error.to_string()),
+            };
+        });
+        continue_resolution = Some(resolution);
+    } else {
+        opencode_tui::trace::startup_phase("session_resolved");
+    }
     let launch = opencode_tui::TuiLaunch {
         base_url: base_url.clone(),
         model,
         prompt: initial_prompt,
         agent: Some(agent_name),
         session: selected_session,
+        continue_resolution,
+        server_readiness: local_server.as_ref().map(|server| server.readiness.clone()),
     };
 
     let run_result = tokio::task::spawn_blocking(move || opencode_tui::run_tui(launch)).await;
@@ -1249,11 +1291,14 @@ fn resume_hint_lines(session_id: Option<&str>, launcher: &str) -> Vec<String> {
 /// path for intentional re-attachment.
 struct LocalTuiServer {
     base_url: String,
-    child: Child,
+    /// Shared with the background `/health` monitor so the TUI can start
+    /// before readiness while detach/stop/drop still own the process (BUG-143 B).
+    child: Arc<Mutex<Child>>,
     /// Transient systemd user-scope unit that bounds the server tree (BUG-103).
     /// `None` when the server was spawned directly (macOS or fallback).
     scope_unit: Option<String>,
     terminate_on_drop: bool,
+    readiness: opencode_tui::SharedServerReadiness,
 }
 
 /// Stop the transient user scope that bounds the server tree, if one was used.
@@ -1278,7 +1323,11 @@ impl LocalTuiServer {
         // this TUI, so the watchdog never installs and SIGUSR1 would hit its
         // default terminate action. Leave the scoped server running instead.
         if self.scope_unit.is_none() {
-            server_lifecycle::request_detach(self.child.id());
+            let child = self
+                .child
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            server_lifecycle::request_detach(child.id());
         }
     }
 
@@ -1290,11 +1339,15 @@ impl LocalTuiServer {
         // Stopping the scope kills the whole bounded server tree (server +
         // plugin children); killing `systemd-run`'s pid alone would not.
         stop_session_scope(self.scope_unit.as_deref());
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
+        let mut child = self
+            .child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(child.try_wait(), Ok(Some(_))) {
             return;
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -1304,11 +1357,15 @@ impl Drop for LocalTuiServer {
             return;
         }
         stop_session_scope(self.scope_unit.as_deref());
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
+        let mut child = self
+            .child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(child.try_wait(), Ok(Some(_))) {
             return;
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -1330,6 +1387,7 @@ async fn prepare_local_tui_server(
     for pid in server_lifecycle::reap_orphaned_plugin_hosts() {
         eprintln!("Reaped orphaned plugin host pid {}", pid);
     }
+    opencode_tui::trace::startup_phase("cli_reap");
     let bind_host = if mdns && hostname == "127.0.0.1" {
         "0.0.0.0".to_string()
     } else {
@@ -1345,6 +1403,7 @@ async fn prepare_local_tui_server(
     // Pick the first free port at or above the requested base port. Port choice
     // is derived only from current bindability, never from prior launch state.
     let bind_port = find_available_port(&bind_host, base_port)?;
+    opencode_tui::trace::startup_phase("cli_port");
     let base_url = format!("http://{}:{}", client_host, bind_port);
 
     eprintln!(
@@ -1361,22 +1420,46 @@ async fn prepare_local_tui_server(
         &cors,
         model,
     )?;
-    let mut server = LocalTuiServer {
-        base_url: base_url.clone(),
-        child: spawned.child,
+    opencode_tui::trace::startup_phase("cli_spawn");
+    let child = Arc::new(Mutex::new(spawned.child));
+    let readiness = Arc::new(Mutex::new(opencode_tui::ServerReadiness::Connecting));
+    let log_path = server_log_path();
+    let monitor_base_url = base_url.clone();
+    let monitor_child = child.clone();
+    let monitor_readiness = readiness.clone();
+    let monitor_log_path = log_path.clone();
+    // BUG-143 stage B: the TUI starts immediately; the existing single 90 s
+    // `/health` timeout (with BUG-130 dead-child fast-fail) runs here and
+    // publishes readiness to the already-interactive TUI.
+    tokio::spawn(async move {
+        let result = wait_for_server_ready(
+            &monitor_base_url,
+            Duration::from_secs(90),
+            None,
+            Some(&monitor_child),
+            monitor_log_path.as_deref(),
+        )
+        .await;
+        let mut guard = monitor_readiness
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match result {
+            Ok(()) => {
+                opencode_tui::trace::startup_phase("cli_health_ready");
+                *guard = opencode_tui::ServerReadiness::Ready;
+            }
+            Err(error) => {
+                *guard = opencode_tui::ServerReadiness::Failed(error.to_string());
+            }
+        }
+    });
+    Ok(LocalTuiServer {
+        base_url,
+        child,
         scope_unit: spawned.scope_unit,
         terminate_on_drop: true,
-    };
-    let log_path = server_log_path();
-    wait_for_server_ready(
-        &base_url,
-        Duration::from_secs(90),
-        None,
-        Some(&mut server.child),
-        log_path.as_deref(),
-    )
-    .await?;
-    Ok(server)
+        readiness,
+    })
 }
 
 /// Return the first TCP port at or above `base_port` that can be bound on
@@ -1779,29 +1862,12 @@ fn reattach_hint_lines(base_url: &str, session_id: Option<&str>, launcher: &str)
     vec![label.to_string(), format!("  {command}")]
 }
 
-async fn resolve_requested_session(
-    continue_last: bool,
-    session: Option<String>,
-    fork: bool,
-) -> anyhow::Result<Option<String>> {
-    let selected = if let Some(session_id) = session {
-        Some(session_id)
-    } else if continue_last {
-        let db = Database::new().await?;
-        let session_repo = SessionRepository::new(db.pool().clone());
-        let run_repo = SessionRunRepository::new(db.pool().clone());
-        resolve_continue_session(&session_repo, &run_repo).await?
-    } else {
-        None
-    };
-
-    if fork && selected.is_some() {
-        eprintln!(
-            "Note: --fork for TUI session attach is not fully wired yet; using base session."
-        );
-    }
-
-    Ok(selected)
+/// Resolve the `--continue` target off the TUI draw path (BUG-143 stage C).
+async fn resolve_continue_session_off_path() -> anyhow::Result<Option<String>> {
+    let db = Database::new().await?;
+    let session_repo = SessionRepository::new(db.pool().clone());
+    let run_repo = SessionRunRepository::new(db.pool().clone());
+    resolve_continue_session(&session_repo, &run_repo).await
 }
 
 /// Pick the newest root session that is not currently running for `--continue`.
@@ -1837,14 +1903,14 @@ async fn wait_for_server_ready(
     base_url: &str,
     timeout: Duration,
     server_handle: Option<&mut tokio::task::JoinHandle<anyhow::Result<()>>>,
-    server_child: Option<&mut Child>,
+    server_child: Option<&Arc<Mutex<Child>>>,
     server_log: Option<&Path>,
 ) -> anyhow::Result<()> {
     let client = reqwest::Client::new();
     let start = tokio::time::Instant::now();
     let health = server_url(base_url, "/health");
     let mut server_handle = server_handle;
-    let mut server_child = server_child;
+    let server_child = server_child;
 
     loop {
         if let Some(handle) = server_handle.as_mut() {
@@ -1863,8 +1929,14 @@ async fn wait_for_server_ready(
         // leaving the TUI polling `/health` for the full 90 s before a generic
         // timeout. Notice the exit immediately and surface the child's status
         // plus the tail of its server log (the real SQLite/startup error).
-        if let Some(child) = server_child.as_deref_mut() {
-            if let Ok(Some(status)) = child.try_wait() {
+        if let Some(child) = server_child {
+            let exit_status = {
+                let mut child = child
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                child.try_wait().ok().flatten()
+            };
+            if let Some(status) = exit_status {
                 return Err(server_exit_error(base_url, status, server_log).await);
             }
         }
@@ -8781,13 +8853,14 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn exiting child");
+        let child = Arc::new(Mutex::new(child));
 
         let started = Instant::now();
         let err = wait_for_server_ready(
             "http://127.0.0.1:1",
             Duration::from_secs(30),
             None,
-            Some(&mut child),
+            Some(&child),
             Some(&log_path),
         )
         .await

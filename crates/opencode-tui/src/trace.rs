@@ -70,6 +70,13 @@ static PAGING_TIMELINE_JUMP_NS_SUM: AtomicU64 = AtomicU64::new(0);
 static PAGING_TIMELINE_JUMP_NS_MAX: AtomicU64 = AtomicU64::new(0);
 static PAGING_LOADING_WAIT_NS: AtomicU64 = AtomicU64::new(0);
 
+// PERF-001 startup phase markers. One bounded summary line is emitted for the
+// interactive process at `input_ready` (and an optional follow-up at first
+// submit); phases are monotonic elapsed milliseconds from process start. The
+// kill switch is `OPENCODE_STARTUP_TRACE=0` (also false/off/empty).
+static STARTUP_PHASES: Mutex<Vec<(String, f64)>> = Mutex::new(Vec::new());
+static STARTUP_SEND_ACCEPTED: AtomicBool = AtomicBool::new(false);
+
 /// Upper edge (microseconds) of each bounded draw-time histogram bucket.
 const DRAW_BUCKET_EDGE_US: [u64; DRAW_HISTOGRAM_BUCKETS] = [
     100,
@@ -140,6 +147,109 @@ pub fn enabled() -> bool {
     path().is_some()
 }
 
+fn startup_enabled_value(value: Option<&str>) -> bool {
+    match value {
+        None => true,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            !(trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("0")
+                || trimmed.eq_ignore_ascii_case("false")
+                || trimmed.eq_ignore_ascii_case("off"))
+        }
+    }
+}
+
+/// Whether startup phase markers are emitted.
+pub fn startup_enabled() -> bool {
+    startup_enabled_value(std::env::var("OPENCODE_STARTUP_TRACE").ok().as_deref())
+}
+
+/// Record a startup phase at the current monotonic elapsed time. Only the first
+/// timestamp for a phase name is kept so a retried phase cannot distort the
+/// breakdown.
+pub fn startup_phase(name: &str) -> f64 {
+    let elapsed = elapsed_ms();
+    let mut phases = STARTUP_PHASES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !phases.iter().any(|(existing, _)| existing == name) {
+        phases.push((name.to_string(), elapsed));
+    }
+    elapsed
+}
+
+fn startup_marker_value(value: &str) -> String {
+    if value
+        .chars()
+        .any(|c| c.is_whitespace() || c == '"' || c == '=')
+    {
+        serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+    } else {
+        value.to_string()
+    }
+}
+
+fn format_phases(phases: &[(String, f64)]) -> String {
+    phases
+        .iter()
+        .map(|(name, ms)| format!("{}={:.3}", name, ms))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Emit the bounded startup summary line for `event` (for example
+/// `input_ready` or `send_accepted`). No prompt text, secrets, or per-frame
+/// data is included.
+pub fn startup_emit(event: &str) {
+    if let Some(summary) = startup_summary_line(event, startup_enabled()) {
+        line(format_args!("{}", summary));
+    }
+}
+
+fn startup_summary_line(event: &str, enabled: bool) -> Option<String> {
+    if !enabled {
+        return None;
+    }
+    let elapsed = elapsed_ms();
+    let phases = STARTUP_PHASES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let host = opencode_util::perf::hostname();
+    let build = opencode_util::perf::build_version();
+    let commit = opencode_util::perf::build_commit().unwrap_or_else(|| "unknown".to_string());
+    let workspace = std::env::current_dir()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    let server_mode = std::env::var("OPENCODE_STARTUP_SERVER_MODE")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "spawned".to_string());
+    Some(format!(
+        "STARTUP event={} build={} commit={} host={} workspace={} server={} pid={} elapsed_ms={:.3} phases={}",
+        startup_marker_value(event),
+        startup_marker_value(&build),
+        startup_marker_value(&commit),
+        startup_marker_value(&host),
+        startup_marker_value(&workspace),
+        startup_marker_value(&server_mode),
+        std::process::id(),
+        elapsed,
+        format_phases(&phases),
+    ))
+}
+
+/// Record and emit the `send_accepted` gate once per process (the first prompt
+/// accepted by the TUI, whether queued or sent).
+pub fn startup_send_accepted() {
+    if STARTUP_SEND_ACCEPTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    startup_phase("send_accepted");
+    startup_emit("send_accepted");
+}
+
 /// The path the trace is written to, for display in the TUI or CLI.
 pub fn trace_path() -> Option<String> {
     path().map(|p| p.to_string())
@@ -147,6 +257,11 @@ pub fn trace_path() -> Option<String> {
 
 fn started() -> Instant {
     *STARTED.get_or_init(Instant::now)
+}
+
+/// Anchor the monotonic startup clock as early as possible in `main`.
+pub fn mark_process_start() {
+    let _ = started();
 }
 
 fn elapsed_ms() -> f64 {
@@ -653,6 +768,44 @@ impl Counters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_switch_parses_kill_values() {
+        assert!(startup_enabled_value(None));
+        assert!(startup_enabled_value(Some("1")));
+        assert!(startup_enabled_value(Some("true")));
+        assert!(!startup_enabled_value(Some("0")));
+        assert!(!startup_enabled_value(Some("false")));
+        assert!(!startup_enabled_value(Some("off")));
+        assert!(!startup_enabled_value(Some("")));
+    }
+
+    #[test]
+    fn startup_marker_emits_bounded_line_and_honors_suppression() {
+        startup_phase("cli_entry");
+        startup_phase("input_ready");
+        assert!(startup_summary_line("input_ready", false).is_none());
+        let line = startup_summary_line("input_ready", true).expect("enabled summary");
+        assert!(line.starts_with("STARTUP event=input_ready "));
+        assert!(line.contains(" phases=cli_entry="));
+        assert!(line.contains(",input_ready="));
+        assert!(line.contains(" server="));
+        assert!(line.split_whitespace().count() <= 12);
+    }
+
+    #[test]
+    fn startup_marker_quotes_unsafe_values_and_formats_phases() {
+        assert_eq!(startup_marker_value("plain"), "plain");
+        assert_eq!(startup_marker_value("warm"), "warm");
+        assert_eq!(startup_marker_value("two words"), "\"two words\"");
+        assert_eq!(
+            format_phases(&[
+                ("cli_entry".to_string(), 0.0),
+                ("input_ready".to_string(), 123.456),
+            ]),
+            "cli_entry=0.000,input_ready=123.456"
+        );
+    }
 
     #[test]
     fn explicit_path_parses_disable_and_override() {

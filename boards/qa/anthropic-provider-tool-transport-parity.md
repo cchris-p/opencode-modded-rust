@@ -1,11 +1,11 @@
 ---
 id: "FEAT-010"
 title: "Anthropic provider tool transport parity"
-priority: "P2"
+priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "invariants/coding-session-behavior.md"
-status: "todo"
+status: "qa"
 created: "2026-09-09"
 ---
 
@@ -53,3 +53,38 @@ The Rust Anthropic provider cannot carry tools to the model at all. `AnthropicRe
 ## Notes
 
 - Coordinate with `BUG-004`; implement only after the session path can actually attach tools.
+
+## Live reproduction (2026-12-27)
+
+`ses_a36c27f0fb744ecaa4c723b0eed661bf` on `lapis`, `anthropic/claude-opus-5-6` on `v0.1.31`:
+the model produced a normal completion (2358 output tokens) but the persisted turn is a single
+text part containing tool-call markup (`<function=skill>`, `<function=bash>`, `<skill_content>`,
+`<tool_result>`) and the turn ends — no `ToolCall`/`ToolResult` parts, no tool loop. The system
+prompt says tools are available, but this provider never sends `tools` and cannot carry
+`tool_use`/`tool_result`, so the model cannot act. Confirms the "describes the situation and stops"
+shape is this gap, not model quality. Sibling of `BUG-118` (empty-thinking-first wedge, now fixed
+in `v0.1.31`).
+
+## Implementation (2026-12-27)
+
+Implemented native Anthropic tool transport in `crates/opencode-provider/src/anthropic.rs`:
+
+- `AnthropicRequest` now carries `tools: Option<Vec<AnthropicTool>>`; `convert_request` maps
+  `ChatRequest.tools` (`ToolDefinition` → `{name, description, input_schema}`).
+- `AnthropicContent` gained `tool_use` (`id`, `name`, `input`) and `tool_result`
+  (`tool_use_id`, `content`, `is_error`); `convert_request` maps `ContentPart` tool parts into them.
+- Messages containing `tool_result` are forced to the `user` role (ORT stores tool results on an
+  assistant-role message; Anthropic requires tool results in a user turn).
+- Multiple system messages (stable prompt + dynamic context) are now concatenated into Anthropic's
+  single `system` value instead of the last writer silently dropping the stable prompt.
+- Extended thinking is disabled when tools are attached: the provider does not persist/replay
+  Anthropic `thinking` signatures, so thinking + tool rounds would produce an invalid follow-up.
+- Streaming already used the stateful parser (`tool_use` blocks → `ToolCallStart`/`ToolCallDelta`),
+  fixed under `BUG-118`.
+
+Tests: `convert_request_carries_tools_and_tool_roundtrip`,
+`convert_request_concatenates_system_messages` (plus the existing empty-text and parser tests).
+
+Live validation on `jasper` with a local dev build, real server/session path, `anthropic/claude-haiku-4-5`
+and `anthropic/claude-opus-5-6`: prompt to read `/tmp/orttooltest/target.txt` produced
+`text → toolCall(read) → toolResult → final text` and the exact file contents. `[tool] read` observed.

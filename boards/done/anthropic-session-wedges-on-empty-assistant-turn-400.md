@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/coding-session-behavior.md"
-status: "qa"
+status: "done"
 created: "2026-12-04"
-updated: "2026-12-26"
+updated: "2026-12-27"
 ---
 
 # Anthropic session wedges on empty assistant turn: 400 text content blocks must be non-empty
@@ -199,3 +199,28 @@ prompt re-sends it and fails forever.
   lacks the empty-content guard.
 Released in `v0.1.30` (main merge `f2d45dc`) and deployed to the fleet on
 2026-12-26; all active machines verified, including `j8rsxy` (lapis).
+
+## Validation (2026-12-26)
+
+A/B on `jasper` via the real server/session path (`ort serve` + `run --attach`), model `anthropic/claude-haiku-4-5`, extended thinking forced with `--variant high`:
+
+| build | result | assistant parts | completion_tokens |
+| --- | --- | --- | --- |
+| `f2d45dc` (v0.1.30, legacy parser) | `output: ""` — silent stop | `[]` | 3 |
+| `c8479e5` (development preview, stateful parser) | `output: "391"` | `["reasoning","text"]` | 80 |
+
+`f2d45dc` reproduces the reported "does nothing, stops completely"; `c8479e5` captures the thinking block and the answer.
+
+Released in `v0.1.31` (main merge `c0aa52f`) and deployed to the fleet on 2026-12-26 (poll state `v0.1.31 c0aa52f…`, all active machines verified). Post-deploy re-test on `jasper` with the stable `v0.1.31` binary and the same haiku + `--variant high` run: `output: "391"`, parts `["reasoning","text"]`, reasoning text present. Awaiting owner confirmation on the originating `lapis` session.
+
+## Confirmation on the originating session (2026-12-27)
+
+`ses_a36c27f0fb744ecaa4c723b0eed661bf` on `lapis`, resumed on `v0.1.31`: the assistant turn
+(`msg_d4af743e…`) now produces real output — `completion_tokens: 2358`, a 5450-char content part —
+instead of the pre-fix `parts: []` / 10-token empty turn. The empty-thinking-first wedge is fixed.
+
+The residual "the model just describes the situation and stops without doing the work" is a
+**different, already-tracked gap**: `FEAT-010` — the native Anthropic provider
+(`crates/opencode-provider/src/anthropic.rs`) has no `tools` field on `AnthropicRequest`, never
+reads `ChatRequest.tools`, and only serializes `Text` content (no `tool_use`/`tool_result`
+round-trip). Anthropic models therefore cannot use tools in ORT. Not a model-quality issue.

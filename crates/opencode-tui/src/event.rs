@@ -1,5 +1,44 @@
 use crossterm::event::{KeyEvent, MouseEvent};
 
+use crate::api::{
+    AgentInfo, LspServerStatusInfo, McpStatusInfo, MessageInfo, MessagePageResponse,
+    PermissionRequestInfo, ProviderListResponse, QuestionInfo, SessionInfo, SessionStatusInfo,
+    SkillSummary,
+};
+use std::collections::HashMap;
+use std::time::Duration;
+
+/// Deferred auxiliary data fetched off the event loop.
+///
+/// Used for both the initial post-draw bootstrap and the periodic 5 s refresh.
+/// `None` means that field was not requested by this fetch (the periodic refresh
+/// does not re-fetch providers/agents) or the bounded budget skipped it.
+#[derive(Debug, Clone, Default)]
+pub struct BootstrapData {
+    pub providers: Option<Result<ProviderListResponse, String>>,
+    pub agents: Option<Result<Vec<AgentInfo>, String>>,
+    pub skills: Option<Result<Vec<SkillSummary>, String>>,
+    pub sessions: Option<Result<Vec<SessionInfo>, String>>,
+    pub session_status: Option<Result<HashMap<String, SessionStatusInfo>, String>>,
+    pub lsp: Option<Result<Vec<LspServerStatusInfo>, String>>,
+    pub mcp: Option<Result<Vec<McpStatusInfo>, String>>,
+    pub git_branch: Option<String>,
+    pub budget_exhausted: bool,
+}
+
+/// Initial `--session`/`--continue` history fetched off the draw path.
+#[derive(Debug, Clone)]
+pub struct InitialSessionSnapshot {
+    pub session: SessionInfo,
+    pub paged: Option<MessagePageResponse>,
+    pub full_messages: Option<Vec<MessageInfo>>,
+    pub full_bytes: usize,
+    pub get_session: Duration,
+    pub get_messages: Duration,
+    pub permissions: Vec<PermissionRequestInfo>,
+    pub question: Option<QuestionInfo>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Event {
     Key(KeyEvent),
@@ -33,6 +72,15 @@ pub enum CustomEvent {
     UpdateInstallFinished {
         rev: String,
         report: opencode_util::update::InstallReport,
+    },
+    /// Deferred startup auxiliary data arrived after the first draw.
+    BootstrapLoaded(Box<BootstrapData>),
+    /// Periodic background auxiliary refresh arrived.
+    AuxRefreshLoaded(Box<BootstrapData>),
+    /// Initial session metadata/history arrived off the draw path.
+    InitialSessionLoaded {
+        session_id: String,
+        result: Result<Box<InitialSessionSnapshot>, String>,
     },
 }
 

@@ -99,56 +99,92 @@ impl AnthropicProvider {
     fn convert_request(&self, request: ChatRequest) -> AnthropicRequest {
         let max_tokens = request.max_tokens.unwrap_or(4096);
         let mut messages = Vec::new();
-        let mut system = None;
+        let mut system_parts: Vec<String> = Vec::new();
+        let tools: Vec<AnthropicTool> = request
+            .tools
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|tool| AnthropicTool {
+                name: tool.name,
+                description: tool.description,
+                input_schema: tool.parameters,
+            })
+            .collect();
+        let has_tools = !tools.is_empty();
 
         for msg in request.messages {
             match msg.role {
                 crate::Role::System => {
                     if let crate::Content::Text(text) = msg.content {
                         if !text.trim().is_empty() {
-                            system = Some(text);
+                            system_parts.push(text);
                         }
                     }
                 }
-                _ => {
-                    let role = match msg.role {
-                        crate::Role::User => "user".to_string(),
-                        crate::Role::Assistant => "assistant".to_string(),
-                        _ => "user".to_string(),
-                    };
-                    let content = match msg.content {
+                role => {
+                    let mut blocks: Vec<AnthropicContent> = Vec::new();
+                    let mut has_tool_result = false;
+                    match msg.content {
                         crate::Content::Text(text) => {
-                            if text.trim().is_empty() {
-                                Vec::new()
-                            } else {
-                                vec![AnthropicContent::Text { text }]
+                            if !text.trim().is_empty() {
+                                blocks.push(AnthropicContent::Text { text });
                             }
                         }
-                        crate::Content::Parts(parts) => parts
-                            .into_iter()
-                            .filter_map(|p| {
-                                // Reasoning is carried through Anthropic's
-                                // `thinking` blocks, never echoed as plain
-                                // text content (BUG-006 reasoning hygiene).
-                                if p.content_type == "reasoning" {
-                                    return None;
-                                }
-                                if let Some(text) = p.text {
-                                    if text.trim().is_empty() {
-                                        None
-                                    } else {
-                                        Some(AnthropicContent::Text { text })
+                        crate::Content::Parts(parts) => {
+                            for p in parts {
+                                match p.content_type.as_str() {
+                                    // Reasoning is carried through Anthropic's
+                                    // `thinking` blocks, never echoed as plain
+                                    // text content (BUG-006 reasoning hygiene).
+                                    "reasoning" => {}
+                                    "tool_use" => {
+                                        if let Some(tool_use) = p.tool_use {
+                                            blocks.push(AnthropicContent::ToolUse {
+                                                id: tool_use.id,
+                                                name: tool_use.name,
+                                                input: tool_use.input,
+                                            });
+                                        }
                                     }
-                                } else {
-                                    None
+                                    "tool_result" => {
+                                        if let Some(tool_result) = p.tool_result {
+                                            has_tool_result = true;
+                                            blocks.push(AnthropicContent::ToolResult {
+                                                tool_use_id: tool_result.tool_use_id,
+                                                content: tool_result.content,
+                                                is_error: tool_result.is_error,
+                                            });
+                                        }
+                                    }
+                                    _ => {
+                                        if let Some(text) = p.text {
+                                            if !text.trim().is_empty() {
+                                                blocks.push(AnthropicContent::Text { text });
+                                            }
+                                        }
+                                    }
                                 }
-                            })
-                            .collect(),
-                    };
-                    if content.is_empty() {
+                            }
+                        }
+                    }
+                    if blocks.is_empty() {
                         continue;
                     }
-                    messages.push(AnthropicMessage { role, content });
+                    // Anthropic requires `tool_result` blocks in a user message.
+                    let role = if has_tool_result {
+                        "user".to_string()
+                    } else {
+                        match role {
+                            crate::Role::User => "user".to_string(),
+                            crate::Role::Assistant => "assistant".to_string(),
+                            _ => "user".to_string(),
+                        }
+                    };
+                    messages.push(AnthropicMessage {
+                        role,
+                        content: blocks,
+                    });
                 }
             }
         }
@@ -157,9 +193,24 @@ impl AnthropicProvider {
             model: request.model,
             max_tokens,
             messages,
-            system,
+            // Multiple system messages (stable prompt + dynamic context) are
+            // concatenated; Anthropic takes one `system` value and the last
+            // writer must not silently drop the stable prompt.
+            system: if system_parts.is_empty() {
+                None
+            } else {
+                Some(system_parts.join("\n\n"))
+            },
             stream: request.stream,
-            thinking: anthropic_thinking_config(request.variant.as_deref(), max_tokens),
+            // Extended thinking cannot be combined with tool rounds here: the
+            // provider does not round-trip Anthropic `thinking` signatures, so
+            // disable thinking whenever tools are attached.
+            thinking: if has_tools {
+                None
+            } else {
+                anthropic_thinking_config(request.variant.as_deref(), max_tokens)
+            },
+            tools: if tools.is_empty() { None } else { Some(tools) },
         }
     }
 }
@@ -261,6 +312,16 @@ struct AnthropicRequest {
     stream: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<AnthropicThinking>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<AnthropicTool>>,
+}
+
+#[derive(Debug, Serialize)]
+struct AnthropicTool {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    input_schema: serde_json::Value,
 }
 
 #[derive(Debug, Serialize)]
@@ -274,6 +335,19 @@ struct AnthropicMessage {
 enum AnthropicContent {
     #[serde(rename = "text")]
     Text { text: String },
+    #[serde(rename = "tool_use")]
+    ToolUse {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    #[serde(rename = "tool_result")]
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        is_error: Option<bool>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -403,6 +477,141 @@ mod tests {
         );
         assert!(
             matches!(&out.messages[1].content[0], AnthropicContent::Text { text } if text == "continue")
+        );
+    }
+
+    #[test]
+    fn convert_request_carries_tools_and_tool_roundtrip() {
+        let provider = AnthropicProvider::new("test");
+        let tool_def = crate::ToolDefinition {
+            name: "bash".to_string(),
+            description: Some("Run a shell command".to_string()),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {"command": {"type": "string"}},
+                "required": ["command"]
+            }),
+        };
+        let tool_use_part = crate::ContentPart {
+            content_type: "tool_use".to_string(),
+            text: None,
+            image_url: None,
+            tool_use: Some(crate::ToolUse {
+                id: "toolu_1".to_string(),
+                name: "bash".to_string(),
+                input: serde_json::json!({"command": "ls"}),
+            }),
+            tool_result: None,
+            cache_control: None,
+            filename: None,
+            media_type: None,
+            provider_options: None,
+        };
+        let tool_result_part = crate::ContentPart {
+            content_type: "tool_result".to_string(),
+            text: None,
+            image_url: None,
+            tool_use: None,
+            tool_result: Some(crate::ToolResult {
+                tool_use_id: "toolu_1".to_string(),
+                content: "file.txt\n".to_string(),
+                is_error: Some(false),
+            }),
+            cache_control: None,
+            filename: None,
+            media_type: None,
+            provider_options: None,
+        };
+        let req = ChatRequest {
+            model: "claude-haiku-4-5".to_string(),
+            messages: vec![
+                Message {
+                    role: Role::User,
+                    content: Content::Text("list files".to_string()),
+                    cache_control: None,
+                    provider_options: None,
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: Content::Parts(vec![tool_use_part]),
+                    cache_control: None,
+                    provider_options: None,
+                },
+                // ORT stores tool results on an assistant-role message; the
+                // converter must move them into a user message for Anthropic.
+                Message {
+                    role: Role::Assistant,
+                    content: Content::Parts(vec![tool_result_part]),
+                    cache_control: None,
+                    provider_options: None,
+                },
+            ],
+            temperature: None,
+            max_tokens: None,
+            top_p: None,
+            system: None,
+            tools: Some(vec![tool_def]),
+            stream: Some(true),
+            provider_options: None,
+            variant: Some("high".to_string()),
+        };
+        let out = provider.convert_request(req);
+        let value = serde_json::to_value(&out).expect("request serializes");
+
+        assert_eq!(value["tools"][0]["name"], "bash");
+        assert_eq!(value["tools"][0]["input_schema"]["required"][0], "command");
+        assert!(
+            value.get("thinking").is_none(),
+            "thinking must be disabled when tools are attached"
+        );
+        assert_eq!(value["messages"][1]["role"], "assistant");
+        assert_eq!(value["messages"][1]["content"][0]["type"], "tool_use");
+        assert_eq!(value["messages"][1]["content"][0]["id"], "toolu_1");
+        assert_eq!(value["messages"][1]["content"][0]["name"], "bash");
+        assert_eq!(value["messages"][2]["role"], "user");
+        assert_eq!(value["messages"][2]["content"][0]["type"], "tool_result");
+        assert_eq!(value["messages"][2]["content"][0]["tool_use_id"], "toolu_1");
+        assert_eq!(value["messages"][2]["content"][0]["content"], "file.txt\n");
+    }
+
+    #[test]
+    fn convert_request_concatenates_system_messages() {
+        let provider = AnthropicProvider::new("test");
+        let req = ChatRequest {
+            model: "claude-haiku-4-5".to_string(),
+            messages: vec![
+                Message {
+                    role: Role::System,
+                    content: Content::Text("stable prompt".to_string()),
+                    cache_control: None,
+                    provider_options: None,
+                },
+                Message {
+                    role: Role::System,
+                    content: Content::Text("dynamic context".to_string()),
+                    cache_control: None,
+                    provider_options: None,
+                },
+                Message {
+                    role: Role::User,
+                    content: Content::Text("hi".to_string()),
+                    cache_control: None,
+                    provider_options: None,
+                },
+            ],
+            temperature: None,
+            max_tokens: None,
+            top_p: None,
+            system: None,
+            tools: None,
+            stream: Some(true),
+            provider_options: None,
+            variant: None,
+        };
+        let out = provider.convert_request(req);
+        assert_eq!(
+            out.system.as_deref(),
+            Some("stable prompt\n\ndynamic context")
         );
     }
 }

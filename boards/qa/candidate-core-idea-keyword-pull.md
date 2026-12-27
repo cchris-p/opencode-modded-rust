@@ -345,3 +345,16 @@ off as a non-blocking follow-on.
 - **Owner quality test pending** on mb1 after production deployment; record
   anchorless prompt candidates, matched terms, tokens, latency, and pass/fail on
   `SCOPE-020`.
+
+## QA evidence — 2026-12-24 (quality gate not passing on software-analysis)
+
+- Pre-fix telemetry/transcript review (`SCOPE-027`) shows the deployed keyword
+  pull still matches stopwords and numeric fragments (`if`, `not`, `read`,
+  `get`, `per`, `re`, `yet`, `12`, `200`, `60`) and repeatedly returns one stale
+  TGT-0005 file for unrelated TGT-0007/TGT-0008 tasks.
+- Candidate lists are dominated by duplicates and empty strings (`BUG-141`); in
+  10 candidate-bearing sessions, zero distinct candidates were read by the
+  model. The injected reminder was three blocks from the same stale file.
+- This is direct owner-quality-test evidence: do not treat `SCOPE-022` as passed
+  or use its output as live-usage proof for `SCOPE-020`. The follow-up gate is
+  `SCOPE-028`; sequencing is `H-036`; baseline is `SCOPE-027`.

@@ -220,3 +220,14 @@ Verified in this checkout (2026-12-18):
 - **Owner pre-drive QA pending** on mb1 after production deployment; record
   init prewarm, cache reuse, relevant-root scan, and periodic tick evidence on
   `SCOPE-020`.
+
+## QA evidence — 2026-12-24 (latency still cold on mb1)
+
+- Pre-fix `software-analysis` telemetry (`SCOPE-027`) shows matrillobase1
+  retrieval latency p50 ~4.72 s / p95 ~6.02 s, while Jasper (warm local
+  launcher) is p50 ~0.16 s / p95 ~0.57 s. The mb1 shape is consistent with a
+  cold/lazy map build and confirms the value of init-time prewarm/persisted
+  cache.
+- This is supporting evidence, not a pass: owner pre-drive QA remains pending.
+  The retrieval-quality fixes are `BUG-141` / `SCOPE-028`; display gate
+  `BUG-140`; sequencing `H-036`; baseline `SCOPE-027`.
