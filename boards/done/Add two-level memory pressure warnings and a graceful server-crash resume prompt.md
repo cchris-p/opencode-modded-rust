@@ -5,8 +5,9 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: "invariants/future-proofing.md"
-status: "qa"
+status: "done"
 created: "2026-12-07"
+updated: "2026-12-27"
 ---
 
 # Add two-level memory pressure warnings and a graceful server-crash resume prompt
@@ -53,15 +54,15 @@ the less reliable `--continue` heuristic.
 
 ## Acceptance
 
-- [ ] `Warning` banner appears while available memory is below the warning bound
+- [x] `Warning` banner appears while available memory is below the warning bound
       and disappears once it recovers (with hysteresis, no flapping/spam).
-- [ ] `Critical` banner appears below the critical bound and is visually distinct.
-- [ ] Server loss after a successful connection is detected within a few seconds
+- [x] `Critical` banner appears below the critical bound and is visually distinct.
+- [x] Server loss after a successful connection is detected within a few seconds
       and the TUI exits gracefully rather than appearing frozen.
-- [ ] The exit message prints the exact `ort --session <id>` (or
+- [x] The exit message prints the exact `ort --session <id>` (or
       `opencode-modded-rust --session <id>`) command.
-- [ ] Monitor is disabled cleanly on unsupported platforms or by env opt-out.
-- [ ] Unit tests cover `/proc/meminfo` parsing and threshold classification.
+- [x] Monitor is disabled cleanly on unsupported platforms or by env opt-out.
+- [x] Unit tests cover `/proc/meminfo` parsing and threshold classification.
 
 ## Notes
 
@@ -103,6 +104,15 @@ the less reliable `--continue` heuristic.
 - `FEAT-101` (`Paginate long-session transcript loading with bounded server and
   TUI history memory`) is the permanent working-set reduction for long
   sessions; this card remains the advisory pressure-warning and server-lost
-  resume surface, which `FEAT-101` should preserve and reduce the need to hit.
-- Hard per-session memory cap and host-OOM containment remain `BUG-103` (`qa`,
-  bound wiring pending standards `OPS-007`).
+  resume surface, which `FEAT-101` (done) preserves and reduces the need to hit.
+- Hard per-session memory cap and host-OOM containment remain `BUG-103` (done;
+  systemd scope + RLIMIT_AS fallback, standards `OPS-007` bound wiring landed).
+
+## Owner QA — 2026-12-27
+
+- Owner confirmed the low-memory warning works well on a live run, satisfying
+  the remaining owner-QA gate; moved `qa` → `done`.
+- Follow-up filed as `BUG-145`: on a WSL host the whole WSL VM/OS shut down when
+  the memory limit was reached instead of only the ORT session terminating. The
+  advisory monitor here never terminates or limits a session; containment and
+  host-level attribution are recorded on `BUG-145`.
