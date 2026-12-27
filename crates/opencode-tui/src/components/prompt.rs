@@ -639,21 +639,20 @@ impl Prompt {
                     return false;
                 }
                 if let Some(prev) = prev_char_boundary(&self.input, self.cursor_position) {
-                    self.shift_pasted_segments(prev, self.cursor_position - prev, 0);
-                    self.input.replace_range(prev..self.cursor_position, "");
-                    self.cursor_position = prev;
+                    let (start, end) = self.expand_pasted_delete_span(prev, self.cursor_position);
+                    self.shift_pasted_segments(start, end - start, 0);
+                    self.input.replace_range(start..end, "");
+                    self.cursor_position = start;
                     self.reset_history_cursor();
                     self.recompute_suggestions();
                 }
             }
             KeyCode::Delete => {
                 if let Some(next) = next_char_boundary(&self.input, self.cursor_position) {
-                    self.shift_pasted_segments(
-                        self.cursor_position,
-                        next - self.cursor_position,
-                        0,
-                    );
-                    self.input.replace_range(self.cursor_position..next, "");
+                    let (start, end) = self.expand_pasted_delete_span(self.cursor_position, next);
+                    self.shift_pasted_segments(start, end - start, 0);
+                    self.input.replace_range(start..end, "");
+                    self.cursor_position = start;
                     self.reset_history_cursor();
                     self.recompute_suggestions();
                 }
@@ -1020,8 +1019,9 @@ impl Prompt {
         if start >= cursor {
             return;
         }
-        self.shift_pasted_segments(start, cursor - start, 0);
-        self.input.replace_range(start..cursor, "");
+        let (start, end) = self.expand_pasted_delete_span(start, cursor);
+        self.shift_pasted_segments(start, end - start, 0);
+        self.input.replace_range(start..end, "");
         self.cursor_position = start;
         self.reset_history_cursor();
         self.recompute_suggestions();
@@ -1151,6 +1151,23 @@ impl Prompt {
         }
         out.push_str(&input[cursor..]);
         out
+    }
+
+    /// Expand a deletion range to the full byte range of every `[Pasted ~N
+    /// lines]` placeholder it touches. A single Backspace/Delete then removes
+    /// the whole placeholder (and its hidden snippet) as one unit instead of
+    /// leaving a partial `[Pasted ~...` token behind, matching vanilla's
+    /// virtual-text extmark behavior.
+    fn expand_pasted_delete_span(&self, start: usize, end: usize) -> (usize, usize) {
+        let mut span_start = start;
+        let mut span_end = end;
+        for segment in &self.pasted {
+            if start < segment.end && end > segment.start {
+                span_start = span_start.min(segment.start);
+                span_end = span_end.max(segment.end);
+            }
+        }
+        (span_start, span_end)
     }
 
     /// Keep placeholder ranges in sync as the buffer is edited. An edit that
@@ -3567,12 +3584,52 @@ mod tests {
     }
 
     #[test]
-    fn deleting_into_paste_placeholder_drops_its_content() {
+    fn backspace_removes_entire_paste_placeholder_as_one_unit() {
         with_isolated_prompt(|mut prompt| {
             prompt.paste_text("alpha\nbeta\ngamma");
             prompt.handle_key(KeyEvent::from(KeyCode::Backspace));
-            assert_eq!(prompt.get_input(), "[Pasted ~3 lines");
-            assert_eq!(prompt.take_input(), "[Pasted ~3 lines");
+            assert_eq!(prompt.get_input(), "");
+            assert_eq!(prompt.cursor_position(), 0);
+            assert_eq!(prompt.take_input(), "");
+        });
+    }
+
+    #[test]
+    fn delete_removes_entire_paste_placeholder_as_one_unit() {
+        with_isolated_prompt(|mut prompt| {
+            prompt.paste_text("alpha\nbeta\ngamma");
+            prompt.handle_key(KeyEvent::from(KeyCode::Home));
+            prompt.handle_key(KeyEvent::from(KeyCode::Delete));
+            assert_eq!(prompt.get_input(), "");
+            assert_eq!(prompt.take_input(), "");
+        });
+    }
+
+    #[test]
+    fn deleting_inside_paste_placeholder_removes_entire_placeholder() {
+        with_isolated_prompt(|mut prompt| {
+            prompt.paste_text("alpha\nbeta\ngamma");
+            for _ in 0..3 {
+                prompt.handle_key(KeyEvent::from(KeyCode::Left));
+            }
+            prompt.handle_key(KeyEvent::from(KeyCode::Backspace));
+            assert_eq!(prompt.get_input(), "");
+            assert_eq!(prompt.take_input(), "");
+        });
+    }
+
+    #[test]
+    fn deleting_paste_placeholder_preserves_typed_neighbors() {
+        with_isolated_prompt(|mut prompt| {
+            prompt.insert_text("pre ");
+            prompt.paste_text("alpha\nbeta\ngamma");
+            prompt.insert_text(" post");
+            for _ in 0.." post".len() {
+                prompt.handle_key(KeyEvent::from(KeyCode::Left));
+            }
+            prompt.handle_key(KeyEvent::from(KeyCode::Backspace));
+            assert_eq!(prompt.get_input(), "pre  post");
+            assert_eq!(prompt.take_input(), "pre  post");
         });
     }
 
