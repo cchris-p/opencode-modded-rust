@@ -1,7 +1,7 @@
 ---
 id: "H-039"
 title: "Prompt paste-delete and CLI attachment-display fixes - Handoff"
-status: "ready"
+status: "complete"
 created: "2026-12-26"
 updated: "2026-12-26"
 owner: ""
@@ -171,3 +171,19 @@ For each card:
 - `TUI-004` Attachment/mention parity and TUI synthetic filtering
 - `CLI-012` CLI task file attachments
 - `START-036` File/image attachment delivery to the provider
+
+## Completion (2026-12-26)
+
+Both implementation cards are merged to `development` and moved to `qa`.
+
+- `TUI-005` - PR #331, merge commit `dbe4638`.
+  `Prompt::expand_pasted_delete_span` expands Backspace/Delete/line-delete over
+  a `[Pasted ~N lines]` placeholder; tests cover both directions, cursor-inside,
+  and typed neighbors. `cargo test -p opencode-tui --lib` 368 passed; CI green.
+- `CLI-022` - PR #330, merge commit `c187d0e`.
+  `RemoteMessagePart` now carries `synthetic`/`ignored`/`file`; the human
+  transcript prints the typed prompt plus `[MIME] filename`, never the file
+  body. `cargo test -p opencode-cli` 62 passed; CI green.
+- `H-039` status set to `complete`; no code work remains from this handoff.
+- Remaining: owner visual QA on merged `development` for both cards. Cards stay
+  in `qa` (not `done`) until that QA is recorded.
