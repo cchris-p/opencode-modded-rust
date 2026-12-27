@@ -44,6 +44,38 @@ Keys are snake_case with no aliases. They do not change the meaning of the
 existing slash commands or keybinds, and they do not replace the other `tui`
 fields (`mode`, `sidebar`, `scroll_speed`, `diff_style`).
 
+## Provider exclusion (`disabled_providers` / `enabled_providers`)
+
+Two top-level string arrays control which providers the registry exposes.
+
+- `disabled_providers` — provider ids to hide. It **accumulates across config
+  sources** (global, `OPENCODE_CONFIG`, inline env config, project, `.opencode`
+  dirs, managed config). A project-level list adds to the global list instead of
+  replacing it, so a fleet-wide exclusion in
+  `~/standards/opencode/opencode.base.json` cannot be silently undone by a
+  workspace that excludes a different provider. Ids are case-sensitive and
+  de-duplicated in first-seen order.
+- `enabled_providers` — an allowlist. When non-empty, only these providers are
+  exposed. This list uses **replace** semantics: a later source that sets it
+  replaces the earlier list. `disabled_providers` is applied on top, so a
+  provider in both lists stays hidden.
+
+Excluded providers are removed from model discovery, so they do not appear in
+`models <provider>`, `/provider`, `/config/providers`, the TUI
+`Settings > Provider` list, or model selection.
+
+```json
+{
+  "disabled_providers": ["deepseek", "novita-ai"]
+}
+```
+
+Place it in a project `opencode.json` for a local exclusion, or in the
+fleet/global config for an every-workspace exclusion. The fleet file is
+`~/standards/opencode/opencode.base.json` (generated into
+`~/.config/opencode/opencode.json` by `~/standards/opencode-config`); see
+`invariants/opencode-config-centralized.md`.
+
 ## Usage notes
 
 - When adding new config fields, define default behaviour
