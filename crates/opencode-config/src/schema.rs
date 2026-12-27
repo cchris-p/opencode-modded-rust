@@ -1401,9 +1401,11 @@ impl Config {
         append_unique_keep_order(&mut self.plugin, other.plugin);
         append_unique_keep_order(&mut self.instructions, other.instructions);
 
-        if !other.disabled_providers.is_empty() {
-            self.disabled_providers = other.disabled_providers;
-        }
+        // `disabled_providers` accumulates across config sources so a fleet-wide
+        // exclusion (global config) survives a project config that excludes a
+        // different provider (FEAT-109). `enabled_providers` is an allowlist and
+        // keeps replace semantics.
+        append_unique_keep_order(&mut self.disabled_providers, other.disabled_providers);
         if !other.enabled_providers.is_empty() {
             self.enabled_providers = other.enabled_providers;
         }
@@ -1578,22 +1580,48 @@ mod tests {
     }
 
     #[test]
-    fn provider_lists_follow_replace_semantics_instead_of_union() {
+    fn disabled_providers_union_while_enabled_providers_replace() {
         let mut base = Config {
-            disabled_providers: vec!["anthropic".to_string()],
+            disabled_providers: vec!["deepseek".to_string(), "novita-ai".to_string()],
             enabled_providers: vec!["openai".to_string()],
             ..Default::default()
         };
 
         let overlay = Config {
-            disabled_providers: vec!["google".to_string()],
+            disabled_providers: vec!["anthropic".to_string(), "deepseek".to_string()],
             ..Default::default()
         };
 
         base.merge(overlay);
 
-        assert_eq!(base.disabled_providers, vec!["google".to_string()]);
+        // Union across sources, preserving order and dropping duplicates.
+        assert_eq!(
+            base.disabled_providers,
+            vec![
+                "deepseek".to_string(),
+                "novita-ai".to_string(),
+                "anthropic".to_string()
+            ]
+        );
+        // An empty overlay list never clears the existing allowlist.
         assert_eq!(base.enabled_providers, vec!["openai".to_string()]);
+    }
+
+    #[test]
+    fn enabled_providers_overlay_replaces_instead_of_union() {
+        let mut base = Config {
+            enabled_providers: vec!["openai".to_string()],
+            ..Default::default()
+        };
+
+        let overlay = Config {
+            enabled_providers: vec!["anthropic".to_string()],
+            ..Default::default()
+        };
+
+        base.merge(overlay);
+
+        assert_eq!(base.enabled_providers, vec!["anthropic".to_string()]);
     }
 
     #[test]

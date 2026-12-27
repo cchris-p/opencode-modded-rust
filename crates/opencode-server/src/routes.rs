@@ -1412,8 +1412,15 @@ async fn resolve_provider_and_model(
         (first.provider, first.id)
     };
 
+    let disabled_providers = load_runtime_config_from_disk()
+        .map(|config| config.disabled_providers)
+        .unwrap_or_default();
     let provider = providers.get_provider(&provider_id).map_err(|_| {
-        ApiError::ProviderError(unavailable_provider_message(&provider_id, &model_id))
+        ApiError::ProviderError(unavailable_provider_message(
+            &provider_id,
+            &model_id,
+            &disabled_providers,
+        ))
     })?;
     if provider.get_model(&model_id).is_none() {
         return Err(ApiError::BadRequest(format!(
@@ -1425,7 +1432,17 @@ async fn resolve_provider_and_model(
     Ok((provider, provider_id, model_id))
 }
 
-fn unavailable_provider_message(provider_id: &str, model_id: &str) -> String {
+fn unavailable_provider_message(
+    provider_id: &str,
+    model_id: &str,
+    disabled_providers: &[String],
+) -> String {
+    if disabled_providers.iter().any(|id| id == provider_id) {
+        return format!(
+            "Provider '{}' is excluded by `disabled_providers` config (FEAT-109), so model '{}' cannot run. Remove '{}' from the project or fleet config to use it.",
+            provider_id, model_id, provider_id
+        );
+    }
     format!(
         "Provider '{}' is not available for model '{}'. {}",
         provider_id,
@@ -1461,7 +1478,7 @@ mod provider_resolution_tests {
 
     #[test]
     fn unavailable_deepseek_provider_message_includes_auth_hint() {
-        let message = unavailable_provider_message("deepseek", "deepseek-v4-flash");
+        let message = unavailable_provider_message("deepseek", "deepseek-v4-flash", &[]);
 
         assert!(message.contains("Provider 'deepseek' is not available"));
         assert!(message.contains("model 'deepseek-v4-flash'"));
@@ -1470,11 +1487,21 @@ mod provider_resolution_tests {
 
     #[test]
     fn unavailable_sail_provider_message_includes_auth_hint() {
-        let message = unavailable_provider_message("sail", "zai-org/GLM-5.3");
+        let message = unavailable_provider_message("sail", "zai-org/GLM-5.3", &[]);
 
         assert!(message.contains("Provider 'sail' is not available"));
         assert!(message.contains("model 'zai-org/GLM-5.3'"));
         assert!(message.contains("SAIL_RESEARCH_API_KEY"));
+    }
+
+    #[test]
+    fn disabled_provider_message_explains_config_exclusion() {
+        let disabled = vec!["deepseek".to_string()];
+        let message = unavailable_provider_message("deepseek", "deepseek-flash", &disabled);
+
+        assert!(message.contains("excluded by `disabled_providers` config"));
+        assert!(message.contains("deepseek-flash"));
+        assert!(!message.contains("DEEPSEEK_API_KEY"));
     }
 }
 
@@ -10644,6 +10671,11 @@ pub struct ProviderSetupInfo {
     pub ollama_base_url_source: String,
     #[serde(default)]
     pub auth: HashMap<String, AuthStatusResponse>,
+    /// Providers hidden by `disabled_providers` config (FEAT-109). Surfaced so
+    /// Settings > Provider can explain why a provider is missing instead of it
+    /// silently vanishing.
+    #[serde(default)]
+    pub disabled_providers: Vec<String>,
 }
 
 fn current_project_dir() -> Result<PathBuf> {
@@ -10876,6 +10908,7 @@ async fn effective_provider_setup_with_launch_model(
         ollama_base_url,
         ollama_base_url_source,
         auth,
+        disabled_providers: config.disabled_providers.clone(),
     }
 }
 

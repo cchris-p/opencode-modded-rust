@@ -333,7 +333,7 @@ impl SettingsView {
         let layout = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(8),
+                Constraint::Length(9),
                 Constraint::Min(10),
                 Constraint::Length(9),
                 Constraint::Length(7),
@@ -428,6 +428,24 @@ impl SettingsView {
                         self.provider_setup.ollama_base_url_source
                     ),
                     Style::default().fg(theme.text),
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled(
+                    "Excluded by config: ",
+                    Style::default().fg(theme.text_muted),
+                ),
+                Span::styled(
+                    if self.provider_setup.disabled_providers.is_empty() {
+                        "none".to_string()
+                    } else {
+                        self.provider_setup.disabled_providers.join(", ")
+                    },
+                    Style::default().fg(if self.provider_setup.disabled_providers.is_empty() {
+                        theme.text
+                    } else {
+                        theme.warning
+                    }),
                 ),
             ]),
         ];

@@ -108,3 +108,27 @@ fn flat_skills_config_splits_local_paths_and_urls_like_vanilla() {
     assert_eq!(skills.paths, vec!["./skills", "~/shared-skills"]);
     assert_eq!(skills.urls, vec!["https://example.test/skills/"]);
 }
+
+#[test]
+fn disabled_providers_accumulate_across_config_sources() {
+    // Simulates the global (fleet) config followed by a project config: a
+    // fleet-wide exclusion must survive a project that excludes a different
+    // provider (FEAT-109).
+    let mut loader = ConfigLoader::new();
+    loader
+        .load_from_str(r#"{"disabled_providers":["deepseek","novita-ai"]}"#)
+        .unwrap();
+    loader
+        .load_from_str(r#"{"disabled_providers":["anthropic"]}"#)
+        .unwrap();
+
+    let config = loader.get_config();
+    assert_eq!(
+        config.disabled_providers,
+        vec![
+            "deepseek".to_string(),
+            "novita-ai".to_string(),
+            "anthropic".to_string()
+        ]
+    );
+}

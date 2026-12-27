@@ -25,6 +25,14 @@
 - `with_retry` / `with_retry_and_hook`
 - `get_model_context_limit`
 
+## Provider exclusion
+
+`bootstrap.rs` filters the registry with `BootstrapConfig::disabled_providers`
+and `enabled_providers`. A provider is exposed only when it is not disabled and,
+if an allowlist is present, is in it (`is_provider_allowed`). The config loader
+unions `disabled_providers` across sources and replaces `enabled_providers`; see
+`opencode-config` and `docs/opencode-config.md`.
+
 ## Relations to other modules
 
 - Used by `opencode-session`, `opencode-agent`, `opencode-cli`
