@@ -5,9 +5,9 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "docs/opencode-server.md"
-status: "todo"
+status: "qa"
 created: "2026-12-27"
-updated: "2026-12-27"
+updated: "2026-12-28"
 ---
 
 # Runs/actions are always visible in the UI and failures are surfaced
@@ -53,3 +53,14 @@ silently vanish or leave the TUI with no indication that something failed.
 - `FEAT-104` — loading indicator polling field.
 - `FEAT-109` — provider exclusion error surfacing.
 - `FEAT-110` — fallback-exhausted failure surfacing.
+
+
+## Dev Notes (2026-12-28)
+
+- Implemented in `H-040` pass 1, merged to `development` in PR #335 (merge `f57dc36`, commit `2028bcd`).
+- `GET /session/status` now always emits `loading` (FEAT-104 folded in): computed after the durable `session_run_repo` merge, true only for a non-idle run (`busy`/`queued`/`retry`) with no pending permission/question in the session scope (self + descendants). Resolved input re-activates loading; idle/parked states clear it.
+- TUI `api.rs` mirrors the additive `loading` field with `#[serde(default)]`; `docs/opencode-server.md` documents the status fields and pause semantics.
+- Tests cover accepted-prompt visibility as `busy` before the first token, `queued` visibility, queued cancellation, abort returning to idle, retry status, pending question/permission park + resolve for self and descendants, durable merged runs, and provider failure leaving a visible `Provider error:` assistant message (`finish_reason=error`) with a terminal idle state.
+- Fixed `cancel_queued_prompt` status calculation so cancelling the last waiting prompt while the drain has not yet popped the active head returns `busy` instead of stale `queued`.
+- Verification: `cargo fmt --all --check`; `cargo test -p opencode-config`; `cargo test -p opencode-provider --lib fallback` (11 pass); `cargo test -p opencode-server` (121 + 3 pass); `cargo test -p opencode-tui` (368 pass; unrelated timing-sensitive test passed on isolated re-run); `cargo check -p opencode-cli -p opencode-server -p opencode-agent -p opencode-tui`.
+- Ready for QA on merged `development`.

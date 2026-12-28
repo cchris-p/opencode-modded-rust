@@ -5,9 +5,9 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: ""
-status: "todo"
+status: "qa"
 created: "2026-12-19"
-updated: "2026-12-19"
+updated: "2026-12-28"
 ---
 
 # Expose ORT TUI loading indicator state in server polling API
@@ -81,3 +81,13 @@ owns; no Watchdog-specific endpoint or streaming transport is needed.
 - Standards `STD-242` - cross-repo coordination card
 - `FEAT-100` - existing ORT permission bridge/server discovery contract
 - `FEAT-101` - long-session paged transcript loading indicator precedent
+
+
+## Dev Notes (2026-12-28)
+
+- Delivered by `H-040` pass 1 (`FEAT-112` branch) and merged to `development` in PR #335 (merge `f57dc36`, commit `2028bcd`).
+- `SessionStatusInfo` now has always-serialized `pub loading: bool`; derived after the durable `session_run_repo` merge as `non-idle && no pending permission/question in session scope (self + descendants)`.
+- TUI `SessionStatusInfo` parser includes `#[serde(default)] pub loading: bool`; server docs describe the field and pause semantics.
+- Tests cover idle/busy/queued/retry, durable merged runs, pending permission/question (self and descendant), and resolve re-activation transitions.
+- Verification: `cargo test -p opencode-server` (121 + 3 pass), `cargo test -p opencode-tui` (368 pass), `cargo fmt --all --check`.
+- Ready for QA on merged `development`.

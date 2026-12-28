@@ -1,9 +1,9 @@
 ---
 id: "H-040"
 title: "Provider fallback UI and run-visibility finishes - Handoff"
-status: "ready"
+status: "in_progress"
 created: "2026-12-27"
-updated: "2026-12-27"
+updated: "2026-12-28"
 owner: ""
 target: "development"
 blocked_reason: ""
@@ -178,3 +178,13 @@ Do not merge to `main`. Do not leave worktrees behind
 - The service-side `loading` change and the Settings change are independent; if
   run in parallel, keep file ownership disjoint (`routes.rs`/`api.rs` vs
   `settings.rs`/`app.rs`).
+
+## Execution Notes
+
+- 2026-12-28: Pass 1 (`FEAT-112` + `FEAT-104` loading) merged to `development`
+  in PR #335 (merge `f57dc36`, commit `2028bcd`). `SessionStatusInfo.loading`
+  now always serializes and is derived after the durable run-status merge; tests
+  cover busy/queued/retry/abort and failure surfacing. `FEAT-112` and `FEAT-104`
+  are in `qa` on the merged `development` build.
+- Next: Pass 2 (`FEAT-111` Settings fallback hierarchy) on a fresh branch from
+  `development`.
