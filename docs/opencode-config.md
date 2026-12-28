@@ -76,6 +76,31 @@ fleet/global config for an every-workspace exclusion. The fleet file is
 `~/.config/opencode/opencode.json` by `~/standards/opencode-config`); see
 `invariants/opencode-config-centralized.md`.
 
+## Fallback model hierarchy (`fallback_models`, FEAT-111)
+
+`fallback_models` is an ordered list of up to two models tried after the
+selected `model` when its provider fails at request start (FEAT-110). Like
+`model`, it uses **replace** merge semantics across config sources, so the
+effective chain is `model -> fallback_models[0] -> fallback_models[1]`.
+
+The TUI `Settings > Provider` surface includes a **Fallback Hierarchy** panel
+with three editable slots (`Model`, `Fallback 1`, `Fallback 2`) chosen from the
+selectable model list:
+
+- `f` cycles the active slot, `s` assigns the highlighted provider/model to the
+  active slot and saves, and `c` clears the active fallback slot.
+- Persistence target: the tracked project `<workspace>/opencode.jsonc` when it
+  exists; otherwise the global config file the loader actually reads
+  (`select_global_config_path`, preferring an existing `.jsonc`/`.json`, else
+  creating `.json`). JSONC comments and unrelated keys are preserved.
+- Duplicate entries and more than two fallbacks are rejected. Excluded
+  (`disabled_providers`) or unavailable fallback entries are skipped with a
+  visible warning; the selected model itself must be available.
+- The panel displays the effective chain and the last fallback event (failing
+  provider/model, reason, and the model that continued) captured from the
+  `session.fallback` event; the server also stores `last_fallback` in session
+  metadata.
+
 ## Usage notes
 
 - When adding new config fields, define default behaviour
