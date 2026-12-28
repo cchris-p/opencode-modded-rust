@@ -8898,10 +8898,7 @@ mod tests {
             "a bare run must keep the product default model"
         );
         let explicit_model = Some("opencode-go/hy4-flash".to_string());
-        assert_eq!(
-            explicit_model,
-            Some("opencode-go/hy4-flash".to_string())
-        );
+        assert_eq!(explicit_model, Some("opencode-go/hy4-flash".to_string()));
     }
 
     #[test]
