@@ -45,6 +45,26 @@ Watchdog and other external supervisors should start ORT with `opencode-modded-r
 - Stop: terminate the supervised child process or process group. For a live TUI-owned session, `POST /session/{id}/close` is the controlled close path (see below); it is not a general substitute for supervising the `serve` child process.
 - Reuse: this launch path starts the requested local server process and does not silently attach to an unrelated stale TUI server.
 
+## Session status (`GET /session/status`)
+
+`GET /session/status` returns a `HashMap<String, SessionStatusInfo>` keyed by session id for every session
+the server lists.
+
+- `status`: resolved run state (`busy`, `queued`, `retry`, or the lifecycle label such as `active` when idle).
+- `idle` / `busy`: boolean mirrors of the run state. `busy` is true for `busy`, `queued`, and `retry`.
+- `attempt` / `message` / `next`: retry metadata (`retry` runs only).
+- `position` / `depth`: queue metadata (`queued` runs only).
+- `loading` (`FEAT-104`): always serialized boolean. True only when the session's resolved run state is
+  non-idle **and** no pending permission or question request exists for the session or any descendant
+  (`task`) session. It is false when idle, parked awaiting permission/question, or after a resolved input
+  re-activates the run. It is computed after the in-memory status and durable `session_run_repo` merge are
+  finalized, so durable merged runs participate.
+
+Pause semantics: when a run is parked on a permission or question, `busy` stays true but `loading` is
+false until the input is resolved; the run then becomes `loading` again. Rejected/exhausted prompts still
+leave a terminal assistant message (`finish_reason=error`, `Provider error: ...`) and return the session to
+idle rather than leaving a stuck `busy`.
+
 ## Live Session Force-Close (`FEAT-105`)
 
 `POST /session/{id}/close` closes an active root ORT session while preserving its
