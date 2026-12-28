@@ -569,6 +569,7 @@ async fn session_status(
                         status,
                         idle,
                         busy,
+                        loading: false,
                         attempt,
                         message,
                         next,
@@ -592,6 +593,7 @@ async fn session_status(
                                 status: run.status,
                                 idle: false,
                                 busy: true,
+                                loading: false,
                                 attempt: None,
                                 message: None,
                                 next: None,
@@ -608,6 +610,23 @@ async fn session_status(
         }
     }
 
+    // FEAT-104: derive the per-session working indicator after every status
+    // source (in-memory + durable merge) is final. A non-idle run is "loading"
+    // only when it is not parked awaiting a permission or question anywhere in
+    // its session scope (self + descendants).
+    let session_ids: Vec<String> = status.keys().cloned().collect();
+    for session_id in session_ids {
+        let awaiting_input = !pending_permissions_for_session(&state, &session_id)
+            .await
+            .is_empty()
+            || !pending_questions_for_session(&state, &session_id)
+                .await
+                .is_empty();
+        if let Some(info) = status.get_mut(&session_id) {
+            info.loading = !info.idle && !awaiting_input;
+        }
+    }
+
     Ok(Json(status))
 }
 
@@ -616,6 +635,7 @@ pub struct SessionStatusInfo {
     pub status: String,
     pub idle: bool,
     pub busy: bool,
+    pub loading: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attempt: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6509,15 +6529,26 @@ async fn cancel_queued_prompt(
         let status = {
             let queues = SESSION_QUEUES.lock().await;
             queues.get(&id).map(|queue| {
-                let depth = queue.pending.len();
-                if depth == 0 {
-                    if queue.active {
+                // When the drain is active without a run token, the head of
+                // `pending` is the prompt the drain is about to pop (not a
+                // waiting prompt). Exclude it so cancelling the last genuinely
+                // waiting prompt returns to `busy` instead of lying `queued`.
+                let waiting = if queue.active && queue.run_cancel.is_none() {
+                    queue.pending.len().saturating_sub(1)
+                } else {
+                    queue.pending.len()
+                };
+                if waiting == 0 {
+                    if queue.active || queue.run_cancel.is_some() {
                         SessionRunStatus::Busy
                     } else {
                         SessionRunStatus::Idle
                     }
                 } else {
-                    SessionRunStatus::Queued { position: 1, depth }
+                    SessionRunStatus::Queued {
+                        position: 1,
+                        depth: waiting,
+                    }
                 }
             })
         };
@@ -12218,6 +12249,7 @@ mod session_run_status_tests {
             .expect("session status");
         assert!(!map[&id].idle);
         assert!(map[&id].busy);
+        assert!(map[&id].loading, "busy run is loading before first token");
 
         set_session_run_status(
             &state,
@@ -12236,6 +12268,10 @@ mod session_run_status_tests {
             .await
             .expect("list live runs");
         assert_eq!(runs[0].status, "queued");
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(map[&id].loading, "queued run is loading");
 
         set_session_run_status(&state, &id, SessionRunStatus::Idle).await;
         let runs = state
@@ -12251,6 +12287,12 @@ mod session_run_status_tests {
             .expect("session status");
         assert!(map[&id].idle);
         assert!(!map[&id].busy);
+        assert!(!map[&id].loading, "idle session is not loading");
+        let serialized = serde_json::to_value(&map[&id]).expect("serialize status");
+        assert!(
+            serialized.get("loading").is_some(),
+            "loading must always be serialized: {serialized}"
+        );
 
         // Simulate a running session owned by another local server: only the
         // durable row exists in this server's storage view.
@@ -12264,6 +12306,390 @@ mod session_run_status_tests {
         let Json(map) = session_status(State(state)).await.expect("session status");
         assert!(!map[&id].idle);
         assert!(map[&id].busy);
+        assert!(
+            map[&id].loading,
+            "durable merged run participates in loading"
+        );
+    }
+
+    fn question(request_id: &str, session_id: &str) -> QuestionInfo {
+        QuestionInfo {
+            id: request_id.to_string(),
+            session_id: session_id.to_string(),
+            questions: vec![QuestionPromptInfo {
+                question: "Proceed?".to_string(),
+                header: "Confirm".to_string(),
+                options: Vec::new(),
+                multiple: false,
+                custom: true,
+            }],
+        }
+    }
+
+    fn permission(request_id: &str, session_id: &str) -> PermissionRequestInfo {
+        PermissionRequestInfo {
+            id: request_id.to_string(),
+            session_id: session_id.to_string(),
+            permission: "external_directory".to_string(),
+            patterns: vec!["/etc/*".to_string()],
+            tool: "read".to_string(),
+            input: serde_json::json!({"file_path": "/etc/hostname"}),
+            message: "external_directory: /etc/*".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn loading_clears_when_parked_on_pending_input_in_session_scope() {
+        let state = Arc::new(ServerState::new());
+        let (parent, child) = {
+            let mut sessions = state.sessions.lock().await;
+            let parent = sessions.create("default", ".").id;
+            let child = sessions.create_child(&parent).expect("child session").id;
+            (parent, child)
+        };
+        let question_id = format!("test-loading-question-{}", uuid::Uuid::new_v4());
+        let permission_id = format!("test-loading-permission-{}", uuid::Uuid::new_v4());
+
+        set_session_run_status(&state, &parent, SessionRunStatus::Busy).await;
+        set_session_run_status(&state, &child, SessionRunStatus::Busy).await;
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(map[&parent].loading);
+        assert!(map[&child].loading);
+
+        QUESTION_REQUESTS
+            .write()
+            .await
+            .insert(question_id.clone(), question(&question_id, &parent));
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(!map[&parent].loading, "own pending question parks run");
+        assert!(
+            map[&child].loading,
+            "child is not parked by parent question"
+        );
+        QUESTION_REQUESTS.write().await.remove(&question_id);
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(
+            map[&parent].loading,
+            "resolved question re-activates loading"
+        );
+
+        QUESTION_REQUESTS
+            .write()
+            .await
+            .insert(question_id.clone(), question(&question_id, &child));
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(
+            !map[&parent].loading,
+            "descendant pending question parks the parent scope"
+        );
+        assert!(!map[&child].loading);
+        QUESTION_REQUESTS.write().await.remove(&question_id);
+
+        PERMISSION_REQUESTS
+            .write()
+            .await
+            .insert(permission_id.clone(), permission(&permission_id, &child));
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(
+            !map[&parent].loading,
+            "descendant pending permission parks the parent scope"
+        );
+        assert!(!map[&child].loading);
+        PERMISSION_REQUESTS.write().await.remove(&permission_id);
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(map[&parent].loading);
+        assert!(map[&child].loading);
+
+        set_session_run_status(
+            &state,
+            &parent,
+            SessionRunStatus::Retry {
+                attempt: 2,
+                message: "rate limited".to_string(),
+                next: 1234,
+            },
+        )
+        .await;
+        let Json(map) = session_status(State(state)).await.expect("session status");
+        assert_eq!(map[&parent].status, "retry");
+        assert!(map[&parent].loading, "retry is a non-idle loading run");
+    }
+}
+
+#[cfg(test)]
+mod run_visibility_tests {
+    use super::*;
+    use opencode_provider::{ChatRequest, ChatResponse, ModelInfo, ProviderError, StreamResult};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn test_model(provider: &str, id: &str) -> ModelInfo {
+        ModelInfo {
+            id: id.to_string(),
+            name: id.to_string(),
+            provider: provider.to_string(),
+            context_window: 8192,
+            max_output_tokens: 1024,
+            supports_vision: false,
+            supports_tools: false,
+            cost_per_million_input: 0.0,
+            cost_per_million_output: 0.0,
+        }
+    }
+
+    /// Stream blocks until the test releases the gate, then fails with an
+    /// auth error so the run is observable before its first token and ends in
+    /// a surfaced provider failure.
+    struct GatedFailProvider {
+        model: ModelInfo,
+        gate: Arc<tokio::sync::Semaphore>,
+        calls: AtomicUsize,
+    }
+
+    impl GatedFailProvider {
+        fn new(gate: Arc<tokio::sync::Semaphore>) -> Self {
+            Self {
+                model: test_model("test", "fail-model"),
+                gate,
+                calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl opencode_provider::Provider for GatedFailProvider {
+        fn id(&self) -> &str {
+            "test"
+        }
+
+        fn name(&self) -> &str {
+            "Test"
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![self.model.clone()]
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            (self.model.id == id).then_some(&self.model)
+        }
+
+        async fn chat(
+            &self,
+            _request: ChatRequest,
+        ) -> std::result::Result<ChatResponse, ProviderError> {
+            Err(ProviderError::InvalidRequest("unused".to_string()))
+        }
+
+        async fn chat_stream(
+            &self,
+            request: ChatRequest,
+        ) -> std::result::Result<StreamResult, ProviderError> {
+            if request.system.as_deref() == Some(opencode_core::SESSION_TITLE_PROMPT) {
+                return Ok(Box::pin(futures::stream::empty()));
+            }
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let permit = self.gate.acquire().await.expect("gate is never closed");
+            permit.forget();
+            Err(ProviderError::AuthError("invalid api key".to_string()))
+        }
+    }
+
+    async fn state_with_fail_provider(
+        gate: Arc<tokio::sync::Semaphore>,
+    ) -> (Arc<ServerState>, String, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ort-run-vis-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp session dir");
+        let state = Arc::new(ServerState::new());
+        state
+            .providers
+            .write()
+            .unwrap()
+            .register_arc(Arc::new(GatedFailProvider::new(gate)));
+        let session_id = state
+            .sessions
+            .lock()
+            .await
+            .create("default", dir.to_string_lossy())
+            .id;
+        (state, session_id, dir)
+    }
+
+    async fn wait_until_idle(state: &Arc<ServerState>, session_id: &str) {
+        for _ in 0..500 {
+            let Json(map) = session_status(State(state.clone()))
+                .await
+                .expect("session status");
+            if map.get(session_id).is_some_and(|info| info.idle) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("session did not return to idle");
+    }
+
+    #[tokio::test]
+    async fn accepted_prompt_is_visible_before_first_token_then_failure_surfaces() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (state, session_id, dir) = state_with_fail_provider(gate.clone()).await;
+
+        let accepted = session_prompt(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(SessionPromptRequest {
+                message: Some("hello".to_string()),
+                model: Some("test/fail-model".to_string()),
+                variant: None,
+                agent: None,
+                command: None,
+                arguments: None,
+                parts: None,
+            }),
+        )
+        .await
+        .expect("prompt accepted");
+        assert_eq!(accepted.0["status"], "started");
+
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        let info = &map[&session_id];
+        assert!(!info.idle, "accepted prompt must not look idle");
+        assert!(info.busy);
+        assert!(info.loading, "busy run is loading before first token");
+        assert_eq!(info.status, "busy");
+
+        gate.add_permits(1);
+        wait_until_idle(&state, &session_id).await;
+
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        let info = &map[&session_id];
+        assert!(info.idle);
+        assert!(!info.busy);
+        assert!(!info.loading, "terminal failure must clear loading");
+
+        let sessions = state.sessions.lock().await;
+        let session = sessions.get(&session_id).expect("session exists");
+        let assistant = session
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == opencode_session::MessageRole::Assistant)
+            .expect("failed run must leave a visible assistant error");
+        assert_eq!(
+            assistant
+                .metadata
+                .get("finish_reason")
+                .and_then(|value| value.as_str()),
+            Some("error")
+        );
+        assert!(assistant
+            .metadata
+            .get("error")
+            .and_then(|value| value.as_str())
+            .is_some_and(|err| err.contains("invalid api key")));
+        assert!(
+            assistant.get_text().contains("Provider error:"),
+            "visible provider error missing: {}",
+            assistant.get_text()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn queued_and_abort_transitions_keep_status_truthful() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (state, session_id, dir) = state_with_fail_provider(gate).await;
+
+        let first = session_prompt(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(SessionPromptRequest {
+                message: Some("first".to_string()),
+                model: Some("test/fail-model".to_string()),
+                variant: None,
+                agent: None,
+                command: None,
+                arguments: None,
+                parts: None,
+            }),
+        )
+        .await
+        .expect("first prompt accepted");
+        assert_eq!(first.0["status"], "started");
+
+        let second = session_prompt(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(SessionPromptRequest {
+                message: Some("second".to_string()),
+                model: Some("test/fail-model".to_string()),
+                variant: None,
+                agent: None,
+                command: None,
+                arguments: None,
+                parts: None,
+            }),
+        )
+        .await
+        .expect("second prompt accepted");
+        assert_eq!(second.0["status"], "queued");
+
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        let info = &map[&session_id];
+        assert_eq!(info.status, "queued");
+        assert!(info.busy);
+        assert!(info.loading, "queued run is visible as loading");
+        assert_eq!(info.position, Some(2));
+
+        let second_id = second.0["message_id"].as_str().unwrap().to_string();
+        let cancelled = cancel_queued_prompt(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(CancelQueuedPromptRequest {
+                message_id: second_id,
+            }),
+        )
+        .await
+        .expect("cancel queued prompt");
+        assert_eq!(cancelled.0["cancelled"], true);
+
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        let info = &map[&session_id];
+        assert_eq!(info.status, "busy", "active run resumes busy after cancel");
+        assert!(info.loading);
+
+        let aborted = abort_session(State(state.clone()), Path(session_id.clone()))
+            .await
+            .expect("abort session");
+        assert_eq!(aborted.0["aborted"], true);
+        wait_until_idle(&state, &session_id).await;
+
+        let Json(map) = session_status(State(state)).await.expect("session status");
+        let info = &map[&session_id];
+        assert!(info.idle);
+        assert!(!info.busy);
+        assert!(!info.loading, "aborted run clears loading");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

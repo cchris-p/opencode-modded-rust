@@ -51,6 +51,10 @@ pub struct SessionStatusInfo {
     pub status: String,
     pub idle: bool,
     pub busy: bool,
+    /// Server-derived working indicator (FEAT-104): non-idle run with no
+    /// pending permission/question in the session scope.
+    #[serde(default)]
+    pub loading: bool,
     #[serde(default)]
     pub attempt: Option<u32>,
     #[serde(default)]
