@@ -1,7 +1,7 @@
 ---
 id: "H-040"
 title: "Provider fallback UI and run-visibility finishes - Handoff"
-status: "in_progress"
+status: "complete"
 created: "2026-12-27"
 updated: "2026-12-28"
 owner: ""
@@ -186,5 +186,12 @@ Do not merge to `main`. Do not leave worktrees behind
   now always serializes and is derived after the durable run-status merge; tests
   cover busy/queued/retry/abort and failure surfacing. `FEAT-112` and `FEAT-104`
   are in `qa` on the merged `development` build.
-- Next: Pass 2 (`FEAT-111` Settings fallback hierarchy) on a fresh branch from
-  `development`.
+- 2026-12-28: Pass 2 (`FEAT-111` Settings fallback hierarchy) merged to
+  `development` in PR #336 (merge `5b62a06`, commit `cac815c`). Settings now has
+  the three-slot Fallback Hierarchy editor with persistence target selection,
+  duplicate/limit validation, excluded/unavailable warnings, effective-chain
+  display, and last-fallback event display. `FEAT-111` is in `qa` on the merged
+  `development` build.
+- Handoff complete: all covered cards (`FEAT-112`, `FEAT-104`, `FEAT-111`) are in
+  `qa`; `main` untouched; merged branches deleted; worktree audit required to
+  pass.
