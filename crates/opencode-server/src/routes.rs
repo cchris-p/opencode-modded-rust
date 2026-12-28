@@ -36,11 +36,11 @@ use crate::worktree::{self, WorktreeInfo as WorktreeInfoStruct};
 use crate::{ApiError, Result, ServerState};
 use opencode_agent::{AgentMode, AgentRegistry};
 use opencode_config::{
-    load_config, load_config_with_source, reset_project_model_selection,
-    set_project_model_selection, update_config, Config as AppConfig,
-    McpServerConfig as LoadedMcpServerConfig, PermissionAction as ConfigPermissionAction,
-    PermissionConfig as ConfigPermissionConfig, PermissionRule as ConfigPermissionRule,
-    MODEL_SOURCE_PROJECT_CONFIG,
+    load_config, load_config_with_source, model_hierarchy_write_path,
+    reset_project_model_selection, save_model_hierarchy, set_project_model_selection,
+    update_config, Config as AppConfig, McpServerConfig as LoadedMcpServerConfig,
+    PermissionAction as ConfigPermissionAction, PermissionConfig as ConfigPermissionConfig,
+    PermissionRule as ConfigPermissionRule, MODEL_SOURCE_PROJECT_CONFIG,
 };
 use opencode_plugin::subprocess::{PluginAuthBridge, PluginLoader, PluginSubprocessError};
 use opencode_provider::{
@@ -1522,6 +1522,173 @@ mod provider_resolution_tests {
         assert!(message.contains("excluded by `disabled_providers` config"));
         assert!(message.contains("deepseek-flash"));
         assert!(!message.contains("DEEPSEEK_API_KEY"));
+    }
+}
+
+#[cfg(test)]
+mod model_hierarchy_validation_tests {
+    use super::*;
+    use opencode_provider::{
+        ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError, ProviderRegistry,
+        StreamResult,
+    };
+
+    struct StubProvider {
+        id: &'static str,
+        models: Vec<ModelInfo>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for StubProvider {
+        fn id(&self) -> &str {
+            self.id
+        }
+
+        fn name(&self) -> &str {
+            self.id
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            self.models.clone()
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            self.models.iter().find(|model| model.id == id)
+        }
+
+        async fn chat(
+            &self,
+            _request: ChatRequest,
+        ) -> std::result::Result<ChatResponse, ProviderError> {
+            Err(ProviderError::InvalidRequest("unused".to_string()))
+        }
+
+        async fn chat_stream(
+            &self,
+            _request: ChatRequest,
+        ) -> std::result::Result<StreamResult, ProviderError> {
+            Err(ProviderError::InvalidRequest("unused".to_string()))
+        }
+    }
+
+    fn model(provider: &str, id: &str) -> ModelInfo {
+        ModelInfo {
+            id: id.to_string(),
+            name: id.to_string(),
+            provider: provider.to_string(),
+            context_window: 8192,
+            max_output_tokens: 1024,
+            supports_vision: false,
+            supports_tools: false,
+            cost_per_million_input: 0.0,
+            cost_per_million_output: 0.0,
+        }
+    }
+
+    fn registry() -> ProviderRegistry {
+        let mut registry = ProviderRegistry::new();
+        registry.register(StubProvider {
+            id: "p1",
+            models: vec![model("p1", "m1"), model("p1", "m2")],
+        });
+        registry.register(StubProvider {
+            id: "p2",
+            models: vec![model("p2", "m3")],
+        });
+        registry.register(StubProvider {
+            id: "excluded",
+            models: vec![model("excluded", "m4")],
+        });
+        registry
+    }
+
+    fn config() -> AppConfig {
+        AppConfig {
+            disabled_providers: vec!["excluded".to_string()],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rejects_duplicates_and_more_than_two_fallbacks() {
+        let registry = registry();
+        let config = config();
+
+        let err = validate_and_filter_model_hierarchy(
+            &config,
+            &registry,
+            "p1/m1",
+            &["p1/m1".to_string()],
+        )
+        .unwrap_err();
+        assert!(err.contains("Duplicate"));
+
+        let err = validate_and_filter_model_hierarchy(
+            &config,
+            &registry,
+            "p1/m1",
+            &["p2/m3".to_string(), "p2/m3".to_string()],
+        )
+        .unwrap_err();
+        assert!(err.contains("Duplicate"));
+
+        let err = validate_and_filter_model_hierarchy(
+            &config,
+            &registry,
+            "p1/m1",
+            &[
+                "p1/m2".to_string(),
+                "p2/m3".to_string(),
+                "p2/m3".to_string(),
+            ],
+        )
+        .unwrap_err();
+        assert!(err.contains("At most 2"));
+    }
+
+    #[test]
+    fn rejects_unavailable_or_excluded_selected_model() {
+        let registry = registry();
+        let config = config();
+
+        let err =
+            validate_and_filter_model_hierarchy(&config, &registry, "p1/missing", &[]).unwrap_err();
+        assert!(err.contains("unavailable"));
+        assert!(err.contains("m1") || err.contains("missing"));
+
+        let err = validate_and_filter_model_hierarchy(&config, &registry, "excluded/m4", &[])
+            .unwrap_err();
+        assert!(err.contains("excluded by `disabled_providers`"));
+    }
+
+    #[test]
+    fn skips_excluded_and_unavailable_fallbacks_with_warnings() {
+        let registry = registry();
+        let config = config();
+
+        let (model, kept, warnings) = validate_and_filter_model_hierarchy(
+            &config,
+            &registry,
+            "p1/m1",
+            &["excluded/m4".to_string(), "p1/missing".to_string()],
+        )
+        .unwrap();
+        assert_eq!(model, "p1/m1");
+        assert!(kept.is_empty());
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("excluded by `disabled_providers`"));
+        assert!(warnings[1].contains("unavailable"));
+
+        let (_, kept, warnings) = validate_and_filter_model_hierarchy(
+            &config,
+            &registry,
+            "p1/m1",
+            &["excluded/m4".to_string(), "p2/m3".to_string()],
+        )
+        .unwrap();
+        assert_eq!(kept, vec!["p2/m3".to_string()]);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("excluded/m4"));
     }
 }
 
@@ -7265,6 +7432,126 @@ fn config_routes() -> Router<Arc<ServerState>> {
             "/model",
             patch(set_model_selection).delete(reset_model_selection),
         )
+        .route("/model-hierarchy", patch(set_model_hierarchy))
+}
+
+fn validate_and_filter_model_hierarchy(
+    config: &AppConfig,
+    providers: &opencode_provider::ProviderRegistry,
+    model: &str,
+    fallback_models: &[String],
+) -> std::result::Result<(String, Vec<String>, Vec<String>), String> {
+    let model = model.trim();
+    if model.is_empty() {
+        return Err("Model hierarchy requires a selected model".to_string());
+    }
+    if fallback_models.len() > opencode_provider::MAX_FALLBACKS {
+        return Err(format!(
+            "At most {} fallback models are allowed",
+            opencode_provider::MAX_FALLBACKS
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(model.to_string());
+    for fallback in fallback_models {
+        let fallback = fallback.trim();
+        if fallback.is_empty() {
+            return Err("Fallback model cannot be empty".to_string());
+        }
+        if !seen.insert(fallback.to_string()) {
+            return Err(format!(
+                "Duplicate model in fallback hierarchy: '{fallback}'"
+            ));
+        }
+    }
+
+    let check_available = |model_ref: &str| -> std::result::Result<(), String> {
+        let (provider_id, model_id) = providers
+            .parse_model_string(model_ref)
+            .ok_or_else(|| format!("Invalid model reference '{model_ref}'"))?;
+        if config
+            .disabled_providers
+            .iter()
+            .any(|id| id == &provider_id)
+        {
+            return Err(format!(
+                "Provider '{provider_id}' is excluded by `disabled_providers` config"
+            ));
+        }
+        let provider = providers
+            .get_provider(&provider_id)
+            .map_err(|_| format!("Provider '{provider_id}' is unavailable"))?;
+        if provider.get_model(&model_id).is_none() {
+            return Err(format!(
+                "Model '{model_id}' is unavailable for provider '{provider_id}'"
+            ));
+        }
+        Ok(())
+    };
+
+    check_available(model)?;
+    let mut kept = Vec::new();
+    let mut warnings = Vec::new();
+    for fallback in fallback_models {
+        let fallback = fallback.trim();
+        match check_available(fallback) {
+            Ok(()) => kept.push(fallback.to_string()),
+            Err(reason) => warnings.push(format!("Skipped fallback '{fallback}': {reason}")),
+        }
+    }
+    Ok((model.to_string(), kept, warnings))
+}
+
+#[derive(Debug, Deserialize)]
+struct SetModelHierarchyRequest {
+    model: String,
+    #[serde(default)]
+    fallback_models: Vec<String>,
+}
+
+/// Persist the selected model + up to two fallbacks (FEAT-111). Duplicates and
+/// over-limit chains are rejected; excluded/unavailable fallbacks are skipped
+/// and returned as warnings. The selected model itself must be available.
+async fn set_model_hierarchy(
+    State(state): State<Arc<ServerState>>,
+    Json(request): Json<SetModelHierarchyRequest>,
+) -> Result<Json<serde_json::Value>> {
+    let cwd = current_project_dir()?;
+    let config = load_config(&cwd).map_err(|error| ApiError::InternalError(error.to_string()))?;
+    let (model, fallback_models, warnings) = {
+        let providers = state.providers.read().unwrap();
+        validate_and_filter_model_hierarchy(
+            &config,
+            &providers,
+            &request.model,
+            &request.fallback_models,
+        )
+        .map_err(ApiError::BadRequest)?
+    };
+    let path = save_model_hierarchy(&cwd, &model, &fallback_models)
+        .map_err(|error| ApiError::InternalError(error.to_string()))?;
+    let updated = load_config(&cwd).map_err(|error| ApiError::InternalError(error.to_string()))?;
+    *CONFIG_STATE.write().await = updated.clone();
+    state
+        .refresh_providers()
+        .await
+        .map_err(|error| ApiError::InternalError(error.to_string()))?;
+    state.broadcast(
+        &serde_json::json!({
+            "type": "config.updated",
+        })
+        .to_string(),
+    );
+    let mut effective_chain = vec![model.clone()];
+    effective_chain.extend(fallback_models.iter().cloned());
+    Ok(Json(serde_json::json!({
+        "saved": true,
+        "model": model,
+        "fallback_models": fallback_models,
+        "warnings": warnings,
+        "path": path.to_string_lossy(),
+        "effective_chain": effective_chain,
+    })))
 }
 
 static CONFIG_STATE: Lazy<RwLock<AppConfig>> = Lazy::new(|| RwLock::new(AppConfig::default()));
@@ -10806,6 +11093,14 @@ pub struct ProviderSetupInfo {
     /// silently vanishing.
     #[serde(default)]
     pub disabled_providers: Vec<String>,
+    /// Configured/effective selected model and fallback chain (FEAT-111).
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub fallback_models: Vec<String>,
+    /// Target file the Settings hierarchy editor will persist to.
+    #[serde(default)]
+    pub hierarchy_config_path: String,
 }
 
 fn current_project_dir() -> Result<PathBuf> {
@@ -11039,6 +11334,15 @@ async fn effective_provider_setup_with_launch_model(
         ollama_base_url_source,
         auth,
         disabled_providers: config.disabled_providers.clone(),
+        model: config.model.clone(),
+        fallback_models: config.fallback_models.clone(),
+        hierarchy_config_path: current_project_dir()
+            .map(|dir| {
+                model_hierarchy_write_path(&dir)
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .unwrap_or_default(),
     }
 }
 
