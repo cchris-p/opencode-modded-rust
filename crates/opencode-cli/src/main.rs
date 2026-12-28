@@ -8894,13 +8894,13 @@ mod tests {
         assert_eq!(bare_run_model, None);
         assert_eq!(
             opencode_config::DEFAULT_MODEL,
-            "opencode-go/iceman-contributor-free",
+            "opencode-go/hy4-flash",
             "a bare run must keep the product default model"
         );
-        let explicit_model = Some("opencode-go/iceman-contributor-free".to_string());
+        let explicit_model = Some("opencode-go/hy4-flash".to_string());
         assert_eq!(
             explicit_model,
-            Some("opencode-go/iceman-contributor-free".to_string())
+            Some("opencode-go/hy4-flash".to_string())
         );
     }
 
