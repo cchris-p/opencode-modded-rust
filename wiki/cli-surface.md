@@ -15,25 +15,28 @@ is driving toward.
 
 - Every `ort` launch starts a fresh local server bound to the activated workspace. No persisted
   server/process record is read or written, and no prior server is reused (`CLI-003`, done).
-  Evidence: `crates/opencode-cli/src/main.rs:959-989` (`LocalTuiServer` with no record path;
+  Evidence: `LocalTuiServer` in `crates/opencode-cli/src/main.rs` (no record path;
   kill-on-drop unless detached).
 
 ### Detach
 
 - `/detach` is available from the TUI command registry and prompt slash suggestions; it has no
-  default keybinding. Evidence: `crates/opencode-tui/src/command.rs:382-389`.
+  default keybinding. Evidence: the `/detach` command registration in
+  `crates/opencode-tui/src/command.rs`.
 - Detach exits the TUI and leaves the server launched for that TUI alive. It sets
-  `AppState::Detaching` and returns `TuiExit::Detach` (`crates/opencode-tui/src/app/app.rs:345-346`,
-  `crates/opencode-tui/src/lib.rs:26`), and the CLI disables the `LocalTuiServer` kill-on-drop guard
-  only for that result (`crates/opencode-cli/src/main.rs:897-908,973-976`).
+  `AppState::Detaching` and returns `TuiExit::Detach` (`crates/opencode-tui/src/app/app.rs`,
+  `crates/opencode-tui/src/lib.rs`), and the CLI disables the `LocalTuiServer` kill-on-drop guard
+  only for that result (`crates/opencode-cli/src/main.rs`, `TuiExit::Detach` arm and
+  `LocalTuiServer::detach`).
 - After detach the terminal prints the server URL, workspace, `opencode-modded-rust attach <url>`, and
-  `ort --attach <url>` (`crates/opencode-cli/src/main.rs:904-907`).
+  `ort --attach <url>` (`crates/opencode-cli/src/main.rs`, `TuiExit::Detach` arm).
 - Detach writes no persisted record. Canonical owner: `CLI-004`.
 
 ### Attach / reattach
 
-- Reattachment is explicit: `opencode-modded-rust attach <url>` (`crates/opencode-cli/src/main.rs:72-82`) or
-  `ort --attach <url>` / `opencode-modded-rust tui --attach <url>` (`crates/opencode-cli/src/main.rs:70,108`).
+- Reattachment is explicit: `opencode-modded-rust attach <url>` (`Commands::Attach` in
+  `crates/opencode-cli/src/main.rs`) or `ort --attach <url>` / `opencode-modded-rust tui --attach <url>`
+  (`Commands::Tui { attach }` in `crates/opencode-cli/src/main.rs`).
 - Normal exit (`Ctrl-D`, Esc, `/exit`) terminates the launched server; only detach leaves it alive.
 - Same-workspace server discovery/reuse is intentionally absent; resolved **NO-GO** by `CLI-005`
   (2026-09-26) as the Cline-aligned explicit-only behavior.

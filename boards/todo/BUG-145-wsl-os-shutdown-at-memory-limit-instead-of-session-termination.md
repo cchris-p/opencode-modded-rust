@@ -73,7 +73,7 @@ Ship an always-on, per-user host memory guard inside ORT that:
 | `crates/opencode-tui/src/lib.rs` | Add `TuiExit::MemoryGuard { session_id, reason }`. |
 | `crates/opencode-tui/src/app/app.rs` | Poll guard state on the existing memory tick (`Event::Tick`, ~line 1489); exit through `TuiExit::MemoryGuard`; update the registry whenever `last_session_id` changes (currently `OPENCODE_TUI_ACTIVE_SESSION` at ~line 6762) and at startup. |
 | `crates/opencode-cli/src/main.rs` | Start the guard for every ORT process (`tui`, default, `serve`); register `serve`; enforce launch refusal at `run_tui`/`run_server_command`; print the memory-guard exit message; reuse `LocalTuiServer` scope-stop; expose `debug memory-guard status|simulate`. |
-| `crates/opencode-cli/src/server_lifecycle.rs` | Add/reuse a canonical TUI + serve + plugin-host enumerator (delegate to `memory_guard::proc` where practical; keep existing behavior and tests). |
+| `crates/opencode-cli/src/server_lifecycle.rs` | Delegate to the guard's canonical TUI + serve + plugin-host enumerator in `memory_guard::proc` (required, not "where practical"), keep existing behavior/tests, and add a test that both paths classify the same process set so there is one source of truth. |
 | `crates/opencode-cli/src/session_memory.rs` | Expose the scope unit name/stop path for the guard (no behavior change to BUG-103). |
 | `crates/opencode-plugin/src/memory.rs` | No change; remains the per-session second layer. |
 | `scripts/qa-memory-guard.sh` (new) | Repeatable, safe QA harness (dedicated tmux socket, forced thresholds, dry-run first). |
@@ -84,7 +84,15 @@ Ship an always-on, per-user host memory guard inside ORT that:
   thresholds, env overrides, refusal/recovery, and that vanilla is untouched.
 - `docs/opencode-tui.md`: new levels/env.
 - `invariants/runtime-lifecycle.md`: add the host-memory-guard invariant
-  (enforcement is owned by the runtime, not the model) and the kill-order rule.
+  (enforcement is owned by the runtime, not the model) and the kill-order rule,
+  and amend the "only detach leaves the launched server alive" guarantee with
+  the host-memory-guard exception.
+- `wiki/cli-surface.md`: the detach/exit section must state the same exception;
+  otherwise the canonical lifecycle reference contradicts the guard.
+- `invariants/qa/README.md` §Session Resource Containment: add the guard QA
+  (forced emergency, pane notice, refusal/recovery) beside the BUG-103 bound.
+- `docs/per-host-session-limits.md` / `FEAT-106`: cross-link the guard so the
+  WSL per-session-bound question is not re-litigated independently.
 - `boards/done/Add two-level memory pressure warnings and a graceful
   server-crash resume prompt.md` (`FEAT-090`) is history; do not rewrite it.
 
@@ -396,6 +404,30 @@ Reason: the host is still recovering from a low-memory termination (780 MiB avai
 
 Clears automatically when §3's recovery condition holds.
 
+### 9.1 Governing contracts this changes (owner-directed, confirm at review)
+
+The 2026-12-29 direction ("terminate all ORT sessions") authorizes the behavior,
+but it changes two user-facing guarantees that must be amended in the same PR,
+not left as silent drift:
+
+- `invariants/runtime-lifecycle.md` and `wiki/cli-surface.md` both say only an
+  explicit detach leaves a launched server alive. The guard terminates detached
+  servers too (memory safety wins). Add the host-memory-guard exception; if the
+  owner instead wants detached servers exempt, change this card's scope before
+  implementation rather than weakening the guard silently.
+- `OPENCODE_MEMORY_WATCH=0` currently disables the monitor. Under this card it
+  disables only the banner; enforcement is disabled only by
+  `OPENCODE_MEMORY_GUARD=0`. Document that explicitly (a user opting out of the
+  banner is not opting out of termination).
+
+### 9.2 Future-proofing
+
+The guard is a runtime policy module, so it must satisfy the applicable
+`invariants/future-proofing.md` rules: one owner (`memory_guard`), a kill switch
+(`OPENCODE_MEMORY_GUARD=0`), a usage metric (`memory_guard_*` telemetry), and a
+removal path that deletes the module and its two call sites without a core
+rewrite. Record the eight-test check in the PR.
+
 ### 10. BUG-103 per-session cap
 
 `BUG-103` **remains as the second layer**, unchanged:
@@ -445,7 +477,10 @@ No native Windows code path; non-Unix builds keep the existing no-op behavior.
 - Telemetry events: `memory_guard_warning`, `memory_guard_terminate`,
   `memory_guard_force_kill`, `memory_guard_refuse_launch`,
   `memory_guard_signal_unavailable`, each with thresholds and (where known)
-  session ids/pids.
+  session ids/pids. These are distinct from BUG-103's `cap_breach`; FEAT-106's
+  runtime rollups count `cap_breach` only. If guard kills should be visible in
+  those rollups, file a separate additive FEAT-106 follow-up instead of
+  silently overloading `cap_breach`.
 - Durable files: `state.json`, `terminated.log`, `host-memory`, and
   `sessions/*.json` under the guard dir.
 - `opencode-modded-rust debug memory-guard status` prints phase, thresholds,
@@ -487,8 +522,9 @@ No native Windows code path; non-Unix builds keep the existing no-op behavior.
       `MemoryMax`), and the guard's stop uses the same scope path.
 - [ ] Vanilla `opencode` and standards files are untouched; no native Windows
       build path is added.
-- [ ] README, `docs/opencode-tui.md`, and `invariants/runtime-lifecycle.md`
-      describe the guard, the tiers, the overrides, and the limits.
+- [ ] README, `docs/opencode-tui.md`, `invariants/runtime-lifecycle.md`,
+      `wiki/cli-surface.md`, and `invariants/qa/README.md` describe the guard,
+      the tiers, the overrides, the detach exception, and the limits.
 
 ## Verification
 
@@ -626,9 +662,11 @@ This card is implementation-ready. Work it as a normal `board-item-to-pr` on
    implement refusal before the spawn (skip TUI-parented `serve`); print the
    exact pane message on the memory-guard and upgraded `ServerLost` paths; wire
    the scope stop; add `debug memory-guard status|simulate`.
-4. **Docs/invariant.** Update `README.md`, `docs/opencode-tui.md`, and
-   `invariants/runtime-lifecycle.md` with the tiers, overrides, kill order, and
-   the deliberate limits (WSL host signal, tmux fallback, detach override).
+4. **Docs/contracts/invariant.** Update `README.md`, `docs/opencode-tui.md`,
+   `invariants/runtime-lifecycle.md`, `wiki/cli-surface.md`, and
+   `invariants/qa/README.md` with the tiers, overrides, kill order, detach
+   exception, and deliberate limits (WSL host signal, tmux fallback, detach).
+   Amend the two detach guarantees explicitly; do not leave them stale.
 5. **QA.** `./scripts/qa-memory-guard.sh --dry-run` then the real forced test on
    a **dedicated** host/socket with no other ORT sessions; run the WSL both-ways
    and macOS checks; capture the evidence listed above. Real host exhaustion is
