@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "refinement"
+status: "todo"
 created: "2026-12-27"
 updated: "2026-12-29"
 ---
