@@ -158,6 +158,9 @@ timing/trace evidence before a fix.
   dimensions (`qa`) — telemetry substrate; may need startup/TTI dimensions.
 - `FUTURE-PROOFING-007` Harness efficiency scoreboard against vanilla (`todo`) —
   startup time is an explicit scoreboard metric.
+- `BUG-144` Do not probe or register remote Ollama providers (mb1/OIZG) until
+  Ollama is the active provider (`todo`).
+- `STD-253` standards lazy `orti`/`ortii` endpoint discovery (`standards`, `todo`).
 
 ## Dedupe / relationship
 
@@ -245,6 +248,16 @@ and attach reached `input_ready`; `--continue` on a 3,002-message session had
 - Linux same-machine vanilla comparison still needs a full terminal emulator for
   vanilla OpenTUI capability queries; covered by `FUTURE-PROOFING-007` /
   `BENCH-005`.
+- Owner direction (2026-12-26): OIZG/mb1 provider querying is the remaining
+  "elephant in the room". Two cards filed, no implementation yet:
+  - `BUG-144` (`opencode-modded-rust`, `todo`): stop probing/registering remote
+    Ollama providers (mb1/OIZG) until Ollama is the effective/selected provider;
+    fix the `BUG-098` non-Ollama diagnostic/no-request path.
+  - `STD-253` (`standards`, `todo`): make `orti`/`ortii` lazily contact only the
+    selected endpoint; remove unconditional sequential candidate `curl -m 3`
+    discovery of OIZG/mb1/Jasper endpoints.
+- Handoff `H-038` wraps the remaining startup/OIZG-mb1 work (`BUG-144` +
+  `STD-253`) and the prior `PERF-002`/`BUG-143` QA state.
 
 
 ### Vanilla comparison (macOS, 2026-12-26)

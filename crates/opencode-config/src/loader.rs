@@ -96,7 +96,7 @@ fn read_existing_config(config_path: &Path) -> Result<Config> {
 /// config, or managed config still overrides it. Model-only inline content from
 /// the shared vanilla global config path is treated as another global default
 /// and ignored.
-pub const DEFAULT_MODEL: &str = "opencode-go/iceman-contributor-free";
+pub const DEFAULT_MODEL: &str = "opencode-go/hy4-flash";
 
 /// Labels describing which source produced the effective `model` value.
 ///
@@ -436,15 +436,33 @@ impl Default for ConfigLoader {
 }
 
 fn get_global_config_path() -> PathBuf {
-    let config_dir = if cfg!(target_os = "macos") {
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from("~/.config"))
-    } else if cfg!(target_os = "windows") {
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from("%APPDATA%"))
-    } else {
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from("~/.config"))
+    let platform_config_dir = match dirs::config_dir() {
+        Some(dir) => dir,
+        None if cfg!(target_os = "windows") => PathBuf::from("%APPDATA%"),
+        None => PathBuf::from("~/.config"),
     };
 
-    config_dir.join("opencode/opencode")
+    match dirs::home_dir() {
+        Some(home) => select_global_config_path(&home, &platform_config_dir),
+        None => platform_config_dir.join("opencode/opencode"),
+    }
+}
+
+/// Choose the global config path. Vanilla OpenCode and the standards fleet keep
+/// the global config at the XDG-style `~/.config/opencode/opencode.json{,c}` on
+/// every OS (`invariants/opencode-config-centralized.md`), while macOS
+/// `dirs::config_dir()` is `~/Library/Application Support`. Prefer the XDG file
+/// when it exists so the fleet config is authoritative; otherwise keep the
+/// platform default.
+fn select_global_config_path(home: &Path, platform_config_dir: &Path) -> PathBuf {
+    let platform_path = platform_config_dir.join("opencode/opencode");
+    let xdg_path = home.join(".config/opencode/opencode");
+    if xdg_path != platform_path
+        && (xdg_path.with_extension("jsonc").exists() || xdg_path.with_extension("json").exists())
+    {
+        return xdg_path;
+    }
+    platform_path
 }
 
 fn protected_global_config_dirs() -> Vec<PathBuf> {
@@ -1863,19 +1881,17 @@ fn parse_top_level_properties(content: &str) -> Option<(usize, Vec<(String, TopL
     Some((open, properties))
 }
 
-fn set_top_level_model_in_jsonc(content: &str, model_ref: &str) -> Result<String> {
-    let encoded =
-        serde_json::to_string(model_ref).with_context(|| "Failed to encode model reference")?;
+fn set_top_level_value_in_jsonc(content: &str, key: &str, encoded: &str) -> Result<String> {
     if content.trim().is_empty() {
-        return Ok(format!("{{\n  \"model\": {encoded}\n}}\n"));
+        return Ok(format!("{{\n  \"{key}\": {encoded}\n}}\n"));
     }
     let Some((open, properties)) = parse_top_level_properties(content) else {
         anyhow::bail!("config is not a JSON object");
     };
-    if let Some((_, property)) = properties.iter().find(|(key, _)| key == "model") {
+    if let Some((_, property)) = properties.iter().find(|(existing, _)| existing == key) {
         let mut updated = String::with_capacity(content.len() + encoded.len());
         updated.push_str(&content[..property.value_start]);
-        updated.push_str(&encoded);
+        updated.push_str(encoded);
         updated.push_str(&content[property.value_end..]);
         return Ok(updated);
     }
@@ -1885,14 +1901,14 @@ fn set_top_level_model_in_jsonc(content: &str, model_ref: &str) -> Result<String
     let has_properties = !properties.is_empty();
     let insertion = if has_properties {
         if starts_with_newline {
-            format!("\n  \"model\": {encoded},")
+            format!("\n  \"{key}\": {encoded},")
         } else {
-            format!(" \"model\": {encoded},\n")
+            format!(" \"{key}\": {encoded},\n")
         }
     } else if starts_with_newline {
-        format!("\n  \"model\": {encoded}")
+        format!("\n  \"{key}\": {encoded}")
     } else {
-        format!("\n  \"model\": {encoded}\n")
+        format!("\n  \"{key}\": {encoded}\n")
     };
     let mut updated = String::with_capacity(content.len() + insertion.len());
     updated.push_str(&content[..after_open]);
@@ -1901,14 +1917,26 @@ fn set_top_level_model_in_jsonc(content: &str, model_ref: &str) -> Result<String
     Ok(updated)
 }
 
-fn remove_top_level_model_in_jsonc(content: &str) -> Result<(String, bool)> {
+fn set_top_level_model_in_jsonc(content: &str, model_ref: &str) -> Result<String> {
+    let encoded =
+        serde_json::to_string(model_ref).with_context(|| "Failed to encode model reference")?;
+    set_top_level_value_in_jsonc(content, "model", &encoded)
+}
+
+fn set_top_level_fallback_models_in_jsonc(content: &str, fallbacks: &[String]) -> Result<String> {
+    let encoded =
+        serde_json::to_string(fallbacks).with_context(|| "Failed to encode fallback models")?;
+    set_top_level_value_in_jsonc(content, "fallback_models", &encoded)
+}
+
+fn remove_top_level_json_key_in_jsonc(content: &str, key: &str) -> Result<(String, bool)> {
     if content.trim().is_empty() {
         return Ok((content.to_string(), false));
     }
     let Some((_, properties)) = parse_top_level_properties(content) else {
         anyhow::bail!("config is not a JSON object");
     };
-    let Some((_, property)) = properties.iter().find(|(key, _)| key == "model") else {
+    let Some((_, property)) = properties.iter().find(|(existing, _)| existing == key) else {
         return Ok((content.to_string(), false));
     };
     let bytes = content.as_bytes();
@@ -1945,6 +1973,116 @@ fn remove_top_level_model_in_jsonc(content: &str) -> Result<(String, bool)> {
     updated.push_str(&content[..remove_start]);
     updated.push_str(&content[remove_end..]);
     Ok((updated, true))
+}
+
+/// Maximum number of fallback slots after the selected model (FEAT-111).
+pub const MAX_FALLBACK_MODELS: usize = 2;
+
+/// Where the Settings fallback hierarchy is persisted: the tracked project
+/// `opencode.jsonc` when present, otherwise the global config file the loader
+/// actually reads (preferring an existing `.jsonc`/`.json`, else creating
+/// `.json` under `global_base`).
+pub fn model_hierarchy_write_path_for(project_dir: &Path, global_base: &Path) -> PathBuf {
+    let project_jsonc = project_dir.join("opencode.jsonc");
+    if project_jsonc.exists() {
+        return project_jsonc;
+    }
+    for ext in ["jsonc", "json"] {
+        let candidate = global_base.with_extension(ext);
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    global_base.with_extension("json")
+}
+
+/// Resolve the fallback hierarchy persistence target using the real global
+/// config selection (`select_global_config_path`).
+pub fn model_hierarchy_write_path(project_dir: &Path) -> PathBuf {
+    model_hierarchy_write_path_for(project_dir, &get_global_config_path())
+}
+
+/// Persist the selected model and up to two fallback models (FEAT-111),
+/// preserving JSONC comments/unrelated keys. Writes the tracked project
+/// `opencode.jsonc` when it exists, otherwise the global config file.
+pub fn save_model_hierarchy(
+    project_dir: &Path,
+    model: &str,
+    fallback_models: &[String],
+) -> Result<PathBuf> {
+    if project_dir.as_os_str().is_empty() || !project_dir.is_absolute() {
+        anyhow::bail!(
+            "Cannot save model hierarchy: workspace directory is missing or relative: {:?}",
+            project_dir
+        );
+    }
+    if !project_dir.is_dir() {
+        anyhow::bail!(
+            "Cannot save model hierarchy: workspace directory does not exist: {:?}",
+            project_dir
+        );
+    }
+    let model = model.trim();
+    if model.is_empty() {
+        anyhow::bail!("Cannot save model hierarchy: model is empty");
+    }
+    if fallback_models.len() > MAX_FALLBACK_MODELS {
+        anyhow::bail!(
+            "Cannot save model hierarchy: at most {} fallback models are allowed",
+            MAX_FALLBACK_MODELS
+        );
+    }
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(model.to_string());
+    for fallback in fallback_models {
+        let fallback = fallback.trim();
+        if fallback.is_empty() {
+            anyhow::bail!("Cannot save model hierarchy: fallback model is empty");
+        }
+        if !seen.insert(fallback.to_string()) {
+            anyhow::bail!("Cannot save model hierarchy: duplicate model '{fallback}'");
+        }
+    }
+
+    let _guard = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let config_path = model_hierarchy_write_path(project_dir);
+    if let Some(parent) = config_path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create config directory: {:?}", parent))?;
+        }
+    }
+    let content = if config_path.exists() {
+        fs::read_to_string(&config_path)
+            .with_context(|| format!("Failed to read config file: {:?}", config_path))?
+    } else {
+        String::new()
+    };
+    let fallbacks: Vec<String> = fallback_models
+        .iter()
+        .map(|fallback| fallback.trim().to_string())
+        .collect();
+    let updated = set_top_level_model_in_jsonc(&content, model)
+        .with_context(|| format!("Failed to update config: {:?}", config_path))?;
+    let updated = if fallbacks.is_empty() {
+        remove_top_level_json_key_in_jsonc(&updated, "fallback_models")
+            .with_context(|| format!("Failed to update config: {:?}", config_path))?
+            .0
+    } else {
+        set_top_level_fallback_models_in_jsonc(&updated, &fallbacks)
+            .with_context(|| format!("Failed to update config: {:?}", config_path))?
+    };
+    parse_jsonc(&updated)
+        .with_context(|| format!("Updated config would be invalid: {:?}", config_path))?;
+    write_config_atomic(&config_path, &updated)
+        .with_context(|| format!("Failed to write config to {:?}", config_path))?;
+    Ok(config_path)
+}
+
+fn remove_top_level_model_in_jsonc(content: &str) -> Result<(String, bool)> {
+    remove_top_level_json_key_in_jsonc(content, "model")
 }
 
 #[cfg(test)]
@@ -1987,6 +2125,30 @@ mod tests {
         let content = r#"{"model": "claude-3-opus"}"#;
         let config: Config = parse_jsonc(content).unwrap();
         assert_eq!(config.model, Some("claude-3-opus".to_string()));
+    }
+
+    #[test]
+    fn select_global_config_path_prefers_xdg_file_when_present() {
+        let home = TestDir::new("global_xdg_home");
+        let platform = home.path.join("Library/Application Support");
+        fs::create_dir_all(home.path.join(".config/opencode")).unwrap();
+        fs::write(home.path.join(".config/opencode/opencode.json"), "{}").unwrap();
+
+        assert_eq!(
+            select_global_config_path(&home.path, &platform),
+            home.path.join(".config/opencode/opencode")
+        );
+    }
+
+    #[test]
+    fn select_global_config_path_falls_back_to_platform_when_xdg_absent() {
+        let home = TestDir::new("global_platform_home");
+        let platform = home.path.join("Library/Application Support");
+
+        assert_eq!(
+            select_global_config_path(&home.path, &platform),
+            platform.join("opencode/opencode")
+        );
     }
 
     #[test]
@@ -3159,5 +3321,127 @@ theme = "dark"
             .expect("compaction section remains parseable");
         assert_eq!(compaction.auto, Some(false));
         assert_eq!(compaction.prune, Some(false));
+    }
+
+    #[test]
+    fn model_hierarchy_write_path_prefers_tracked_project_jsonc() {
+        let project = TestDir::new("hierarchy_project_jsonc");
+        let global = project.path.join("global");
+        fs::create_dir_all(&global).unwrap();
+        let project_jsonc = project.path.join("opencode.jsonc");
+        fs::write(&project_jsonc, "{}").unwrap();
+
+        assert_eq!(
+            model_hierarchy_write_path_for(&project.path, &global.join("opencode")),
+            project_jsonc
+        );
+    }
+
+    #[test]
+    fn model_hierarchy_write_path_uses_global_selected_file_when_project_jsonc_absent() {
+        let home = TestDir::new("hierarchy_global_home");
+        let platform = home.path.join("Library/Application Support");
+        fs::create_dir_all(home.path.join(".config/opencode")).unwrap();
+        let xdg_json = home.path.join(".config/opencode/opencode.json");
+        fs::write(&xdg_json, "{}").unwrap();
+
+        let global_base = select_global_config_path(&home.path, &platform);
+        let project = TestDir::new("hierarchy_project_no_jsonc");
+        assert_eq!(
+            model_hierarchy_write_path_for(&project.path, &global_base),
+            xdg_json
+        );
+
+        let xdg_jsonc = home.path.join(".config/opencode/opencode.jsonc");
+        fs::write(&xdg_jsonc, "{}").unwrap();
+        let global_base = select_global_config_path(&home.path, &platform);
+        assert_eq!(
+            model_hierarchy_write_path_for(&project.path, &global_base),
+            xdg_jsonc
+        );
+
+        let empty_home = TestDir::new("hierarchy_global_default");
+        let empty_platform = empty_home.path.join("Library/Application Support");
+        let default_base = select_global_config_path(&empty_home.path, &empty_platform);
+        assert_eq!(
+            model_hierarchy_write_path_for(&project.path, &default_base),
+            default_base.with_extension("json")
+        );
+    }
+
+    #[test]
+    fn save_model_hierarchy_persists_project_jsonc_and_clears_empty_fallbacks() {
+        let temp = TestDir::new("opencode_config_hierarchy_save");
+        let path = temp.path.join("opencode.jsonc");
+        fs::write(
+            &path,
+            r#"{
+  // keep this comment
+  "model": "old/model",
+  "fallback_models": ["old/fallback"],
+  "theme": "system"
+}
+"#,
+        )
+        .unwrap();
+
+        let saved = save_model_hierarchy(
+            &temp.path,
+            "sail/deepseek-v4.1-flash",
+            &[
+                "opencode-go/iceman-contributor-free".to_string(),
+                "anthropic/claude-sonnet-4-6".to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(saved, path);
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains("// keep this comment"));
+        let parsed: Config = parse_jsonc(&content).unwrap();
+        assert_eq!(parsed.model.as_deref(), Some("sail/deepseek-v4.1-flash"));
+        assert_eq!(
+            parsed.fallback_models,
+            vec![
+                "opencode-go/iceman-contributor-free".to_string(),
+                "anthropic/claude-sonnet-4-6".to_string()
+            ]
+        );
+        assert_eq!(parsed.theme.as_deref(), Some("system"));
+
+        save_model_hierarchy(&temp.path, "opencode-go/iceman-contributor-free", &[]).unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(!content.contains("fallback_models"));
+        let parsed: Config = parse_jsonc(&content).unwrap();
+        assert!(parsed.fallback_models.is_empty());
+        assert_eq!(parsed.theme.as_deref(), Some("system"));
+    }
+
+    #[test]
+    fn save_model_hierarchy_rejects_duplicates_and_more_than_two_fallbacks() {
+        let temp = TestDir::new("opencode_config_hierarchy_validation");
+
+        let err =
+            save_model_hierarchy(&temp.path, "a/model", &["a/model".to_string()]).unwrap_err();
+        assert!(err.to_string().contains("duplicate"));
+
+        let err = save_model_hierarchy(
+            &temp.path,
+            "a/model",
+            &["b/one".to_string(), "b/one".to_string()],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("duplicate"));
+
+        let err = save_model_hierarchy(
+            &temp.path,
+            "a/model",
+            &[
+                "b/one".to_string(),
+                "b/two".to_string(),
+                "b/three".to_string(),
+            ],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("at most 2"));
     }
 }

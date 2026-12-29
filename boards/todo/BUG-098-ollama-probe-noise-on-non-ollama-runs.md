@@ -72,3 +72,7 @@ The Sail reply (`OK`) was correct; the diagnostic is unrelated.
 
 - `FEAT-094` Sail Research provider (observed during live verification)
 - `BUG-090` Slow startup from synchronous Ollama probe
+- `BUG-144` Do not probe or register remote Ollama providers (mb1/OIZG) until
+  Ollama is the active provider — broader lazy-provider/no-request follow-up
+  filed 2026-12-26.
+- `STD-253` standards `orti`/`ortii` lazy endpoint discovery.

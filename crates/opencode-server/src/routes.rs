@@ -36,11 +36,11 @@ use crate::worktree::{self, WorktreeInfo as WorktreeInfoStruct};
 use crate::{ApiError, Result, ServerState};
 use opencode_agent::{AgentMode, AgentRegistry};
 use opencode_config::{
-    load_config, load_config_with_source, reset_project_model_selection,
-    set_project_model_selection, update_config, Config as AppConfig,
-    McpServerConfig as LoadedMcpServerConfig, PermissionAction as ConfigPermissionAction,
-    PermissionConfig as ConfigPermissionConfig, PermissionRule as ConfigPermissionRule,
-    MODEL_SOURCE_PROJECT_CONFIG,
+    load_config, load_config_with_source, model_hierarchy_write_path,
+    reset_project_model_selection, save_model_hierarchy, set_project_model_selection,
+    update_config, Config as AppConfig, McpServerConfig as LoadedMcpServerConfig,
+    PermissionAction as ConfigPermissionAction, PermissionConfig as ConfigPermissionConfig,
+    PermissionRule as ConfigPermissionRule, MODEL_SOURCE_PROJECT_CONFIG,
 };
 use opencode_plugin::subprocess::{PluginAuthBridge, PluginLoader, PluginSubprocessError};
 use opencode_provider::{
@@ -569,6 +569,7 @@ async fn session_status(
                         status,
                         idle,
                         busy,
+                        loading: false,
                         attempt,
                         message,
                         next,
@@ -592,6 +593,7 @@ async fn session_status(
                                 status: run.status,
                                 idle: false,
                                 busy: true,
+                                loading: false,
                                 attempt: None,
                                 message: None,
                                 next: None,
@@ -608,6 +610,23 @@ async fn session_status(
         }
     }
 
+    // FEAT-104: derive the per-session working indicator after every status
+    // source (in-memory + durable merge) is final. A non-idle run is "loading"
+    // only when it is not parked awaiting a permission or question anywhere in
+    // its session scope (self + descendants).
+    let session_ids: Vec<String> = status.keys().cloned().collect();
+    for session_id in session_ids {
+        let awaiting_input = !pending_permissions_for_session(&state, &session_id)
+            .await
+            .is_empty()
+            || !pending_questions_for_session(&state, &session_id)
+                .await
+                .is_empty();
+        if let Some(info) = status.get_mut(&session_id) {
+            info.loading = !info.idle && !awaiting_input;
+        }
+    }
+
     Ok(Json(status))
 }
 
@@ -616,6 +635,7 @@ pub struct SessionStatusInfo {
     pub status: String,
     pub idle: bool,
     pub busy: bool,
+    pub loading: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attempt: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1412,8 +1432,15 @@ async fn resolve_provider_and_model(
         (first.provider, first.id)
     };
 
+    let disabled_providers = load_runtime_config_from_disk()
+        .map(|config| config.disabled_providers)
+        .unwrap_or_default();
     let provider = providers.get_provider(&provider_id).map_err(|_| {
-        ApiError::ProviderError(unavailable_provider_message(&provider_id, &model_id))
+        ApiError::ProviderError(unavailable_provider_message(
+            &provider_id,
+            &model_id,
+            &disabled_providers,
+        ))
     })?;
     if provider.get_model(&model_id).is_none() {
         return Err(ApiError::BadRequest(format!(
@@ -1425,7 +1452,17 @@ async fn resolve_provider_and_model(
     Ok((provider, provider_id, model_id))
 }
 
-fn unavailable_provider_message(provider_id: &str, model_id: &str) -> String {
+fn unavailable_provider_message(
+    provider_id: &str,
+    model_id: &str,
+    disabled_providers: &[String],
+) -> String {
+    if disabled_providers.iter().any(|id| id == provider_id) {
+        return format!(
+            "Provider '{}' is excluded by `disabled_providers` config (FEAT-109), so model '{}' cannot run. Remove '{}' from the project or fleet config to use it.",
+            provider_id, model_id, provider_id
+        );
+    }
     format!(
         "Provider '{}' is not available for model '{}'. {}",
         provider_id,
@@ -1461,7 +1498,7 @@ mod provider_resolution_tests {
 
     #[test]
     fn unavailable_deepseek_provider_message_includes_auth_hint() {
-        let message = unavailable_provider_message("deepseek", "deepseek-v4-flash");
+        let message = unavailable_provider_message("deepseek", "deepseek-v4-flash", &[]);
 
         assert!(message.contains("Provider 'deepseek' is not available"));
         assert!(message.contains("model 'deepseek-v4-flash'"));
@@ -1470,11 +1507,188 @@ mod provider_resolution_tests {
 
     #[test]
     fn unavailable_sail_provider_message_includes_auth_hint() {
-        let message = unavailable_provider_message("sail", "zai-org/GLM-5.3");
+        let message = unavailable_provider_message("sail", "zai-org/GLM-5.3", &[]);
 
         assert!(message.contains("Provider 'sail' is not available"));
         assert!(message.contains("model 'zai-org/GLM-5.3'"));
         assert!(message.contains("SAIL_RESEARCH_API_KEY"));
+    }
+
+    #[test]
+    fn disabled_provider_message_explains_config_exclusion() {
+        let disabled = vec!["deepseek".to_string()];
+        let message = unavailable_provider_message("deepseek", "deepseek-flash", &disabled);
+
+        assert!(message.contains("excluded by `disabled_providers` config"));
+        assert!(message.contains("deepseek-flash"));
+        assert!(!message.contains("DEEPSEEK_API_KEY"));
+    }
+}
+
+#[cfg(test)]
+mod model_hierarchy_validation_tests {
+    use super::*;
+    use opencode_provider::{
+        ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError, ProviderRegistry,
+        StreamResult,
+    };
+
+    struct StubProvider {
+        id: &'static str,
+        models: Vec<ModelInfo>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for StubProvider {
+        fn id(&self) -> &str {
+            self.id
+        }
+
+        fn name(&self) -> &str {
+            self.id
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            self.models.clone()
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            self.models.iter().find(|model| model.id == id)
+        }
+
+        async fn chat(
+            &self,
+            _request: ChatRequest,
+        ) -> std::result::Result<ChatResponse, ProviderError> {
+            Err(ProviderError::InvalidRequest("unused".to_string()))
+        }
+
+        async fn chat_stream(
+            &self,
+            _request: ChatRequest,
+        ) -> std::result::Result<StreamResult, ProviderError> {
+            Err(ProviderError::InvalidRequest("unused".to_string()))
+        }
+    }
+
+    fn model(provider: &str, id: &str) -> ModelInfo {
+        ModelInfo {
+            id: id.to_string(),
+            name: id.to_string(),
+            provider: provider.to_string(),
+            context_window: 8192,
+            max_output_tokens: 1024,
+            supports_vision: false,
+            supports_tools: false,
+            cost_per_million_input: 0.0,
+            cost_per_million_output: 0.0,
+        }
+    }
+
+    fn registry() -> ProviderRegistry {
+        let mut registry = ProviderRegistry::new();
+        registry.register(StubProvider {
+            id: "p1",
+            models: vec![model("p1", "m1"), model("p1", "m2")],
+        });
+        registry.register(StubProvider {
+            id: "p2",
+            models: vec![model("p2", "m3")],
+        });
+        registry.register(StubProvider {
+            id: "excluded",
+            models: vec![model("excluded", "m4")],
+        });
+        registry
+    }
+
+    fn config() -> AppConfig {
+        AppConfig {
+            disabled_providers: vec!["excluded".to_string()],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rejects_duplicates_and_more_than_two_fallbacks() {
+        let registry = registry();
+        let config = config();
+
+        let err = validate_and_filter_model_hierarchy(
+            &config,
+            &registry,
+            "p1/m1",
+            &["p1/m1".to_string()],
+        )
+        .unwrap_err();
+        assert!(err.contains("Duplicate"));
+
+        let err = validate_and_filter_model_hierarchy(
+            &config,
+            &registry,
+            "p1/m1",
+            &["p2/m3".to_string(), "p2/m3".to_string()],
+        )
+        .unwrap_err();
+        assert!(err.contains("Duplicate"));
+
+        let err = validate_and_filter_model_hierarchy(
+            &config,
+            &registry,
+            "p1/m1",
+            &[
+                "p1/m2".to_string(),
+                "p2/m3".to_string(),
+                "p2/m3".to_string(),
+            ],
+        )
+        .unwrap_err();
+        assert!(err.contains("At most 2"));
+    }
+
+    #[test]
+    fn rejects_unavailable_or_excluded_selected_model() {
+        let registry = registry();
+        let config = config();
+
+        let err =
+            validate_and_filter_model_hierarchy(&config, &registry, "p1/missing", &[]).unwrap_err();
+        assert!(err.contains("unavailable"));
+        assert!(err.contains("m1") || err.contains("missing"));
+
+        let err = validate_and_filter_model_hierarchy(&config, &registry, "excluded/m4", &[])
+            .unwrap_err();
+        assert!(err.contains("excluded by `disabled_providers`"));
+    }
+
+    #[test]
+    fn skips_excluded_and_unavailable_fallbacks_with_warnings() {
+        let registry = registry();
+        let config = config();
+
+        let (model, kept, warnings) = validate_and_filter_model_hierarchy(
+            &config,
+            &registry,
+            "p1/m1",
+            &["excluded/m4".to_string(), "p1/missing".to_string()],
+        )
+        .unwrap();
+        assert_eq!(model, "p1/m1");
+        assert!(kept.is_empty());
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("excluded by `disabled_providers`"));
+        assert!(warnings[1].contains("unavailable"));
+
+        let (_, kept, warnings) = validate_and_filter_model_hierarchy(
+            &config,
+            &registry,
+            "p1/m1",
+            &["excluded/m4".to_string(), "p2/m3".to_string()],
+        )
+        .unwrap();
+        assert_eq!(kept, vec!["p2/m3".to_string()]);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("excluded/m4"));
     }
 }
 
@@ -5520,7 +5734,70 @@ async fn run_prompt_turn(
         session
     };
 
-    let provider = pending.provider.clone();
+    // FEAT-110: build the ordered failover chain (selected model + up to two
+    // configured `fallback_models`). The wrapper only switches on request-start
+    // provider failures; see `opencode_provider::should_fallback`.
+    let primary_provider = pending.provider.clone();
+    let (provider, fallback_switch): (
+        Arc<dyn opencode_provider::Provider>,
+        Option<Arc<std::sync::Mutex<Option<opencode_provider::FallbackSwitch>>>>,
+    ) = {
+        let fallback_refs = load_config(FsPath::new(&session.directory))
+            .ok()
+            .map(|config| config.fallback_models)
+            .unwrap_or_default();
+        if fallback_refs.is_empty() {
+            (primary_provider, None)
+        } else {
+            let providers = state.providers.read().unwrap();
+            let mut candidates = Vec::new();
+            for model_ref in fallback_refs.iter().take(opencode_provider::MAX_FALLBACKS) {
+                let Some((provider_id, model_id)) = providers.parse_model_string(model_ref) else {
+                    tracing::warn!(
+                        model_ref,
+                        "fallback model ref could not be parsed; skipping"
+                    );
+                    continue;
+                };
+                let Ok(candidate_provider) = providers.get_provider(&provider_id) else {
+                    tracing::warn!(
+                        provider_id,
+                        model_ref,
+                        "fallback provider is unavailable; skipping"
+                    );
+                    continue;
+                };
+                if candidate_provider.get_model(&model_id).is_none() {
+                    tracing::warn!(
+                        provider_id,
+                        model_id,
+                        model_ref,
+                        "fallback model is unavailable; skipping"
+                    );
+                    continue;
+                }
+                candidates.push(opencode_provider::FallbackCandidate {
+                    provider: candidate_provider,
+                    model_id,
+                });
+            }
+            if candidates.is_empty() {
+                (primary_provider, None)
+            } else {
+                let wrapper = opencode_provider::FallbackProvider::new(
+                    primary_provider,
+                    pending.model_id.clone(),
+                    candidates,
+                    session_id.clone(),
+                );
+                let handle = wrapper.switch_handle();
+                (
+                    Arc::new(wrapper) as Arc<dyn opencode_provider::Provider>,
+                    Some(handle),
+                )
+            }
+        }
+    };
     let task_variant = pending.variant.clone();
     let task_agent = pending.agent.clone();
     let task_model = pending.model_id.clone();
@@ -6075,6 +6352,42 @@ async fn run_prompt_turn(
         }
         assistant.add_text(format!("Provider error: {}", error));
     }
+    // FEAT-110: surface which provider failed and which one continued the run.
+    if let Some(handle) = &fallback_switch {
+        if let Some(switch) = handle.lock().unwrap().clone() {
+            tracing::warn!(
+                session_id = %session_id,
+                from_provider = %switch.from_provider,
+                from_model = %switch.from_model,
+                to_provider = %switch.to_provider,
+                to_model = %switch.to_model,
+                reason = %switch.reason,
+                "provider fallback used"
+            );
+            session.metadata.insert(
+                "last_fallback".to_string(),
+                serde_json::json!({
+                    "from_provider": switch.from_provider,
+                    "from_model": switch.from_model,
+                    "to_provider": switch.to_provider,
+                    "to_model": switch.to_model,
+                    "reason": switch.reason,
+                }),
+            );
+            task_state.broadcast(
+                &serde_json::json!({
+                    "type": "session.fallback",
+                    "sessionID": session_id,
+                    "fromProvider": switch.from_provider,
+                    "fromModel": switch.from_model,
+                    "toProvider": switch.to_provider,
+                    "toModel": switch.to_model,
+                    "reason": switch.reason,
+                })
+                .to_string(),
+            );
+        }
+    }
     {
         let mut active_prompts = ACTIVE_PROMPTS.write().await;
         if active_prompts
@@ -6383,15 +6696,26 @@ async fn cancel_queued_prompt(
         let status = {
             let queues = SESSION_QUEUES.lock().await;
             queues.get(&id).map(|queue| {
-                let depth = queue.pending.len();
-                if depth == 0 {
-                    if queue.active {
+                // When the drain is active without a run token, the head of
+                // `pending` is the prompt the drain is about to pop (not a
+                // waiting prompt). Exclude it so cancelling the last genuinely
+                // waiting prompt returns to `busy` instead of lying `queued`.
+                let waiting = if queue.active && queue.run_cancel.is_none() {
+                    queue.pending.len().saturating_sub(1)
+                } else {
+                    queue.pending.len()
+                };
+                if waiting == 0 {
+                    if queue.active || queue.run_cancel.is_some() {
                         SessionRunStatus::Busy
                     } else {
                         SessionRunStatus::Idle
                     }
                 } else {
-                    SessionRunStatus::Queued { position: 1, depth }
+                    SessionRunStatus::Queued {
+                        position: 1,
+                        depth: waiting,
+                    }
                 }
             })
         };
@@ -7108,6 +7432,126 @@ fn config_routes() -> Router<Arc<ServerState>> {
             "/model",
             patch(set_model_selection).delete(reset_model_selection),
         )
+        .route("/model-hierarchy", patch(set_model_hierarchy))
+}
+
+fn validate_and_filter_model_hierarchy(
+    config: &AppConfig,
+    providers: &opencode_provider::ProviderRegistry,
+    model: &str,
+    fallback_models: &[String],
+) -> std::result::Result<(String, Vec<String>, Vec<String>), String> {
+    let model = model.trim();
+    if model.is_empty() {
+        return Err("Model hierarchy requires a selected model".to_string());
+    }
+    if fallback_models.len() > opencode_provider::MAX_FALLBACKS {
+        return Err(format!(
+            "At most {} fallback models are allowed",
+            opencode_provider::MAX_FALLBACKS
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(model.to_string());
+    for fallback in fallback_models {
+        let fallback = fallback.trim();
+        if fallback.is_empty() {
+            return Err("Fallback model cannot be empty".to_string());
+        }
+        if !seen.insert(fallback.to_string()) {
+            return Err(format!(
+                "Duplicate model in fallback hierarchy: '{fallback}'"
+            ));
+        }
+    }
+
+    let check_available = |model_ref: &str| -> std::result::Result<(), String> {
+        let (provider_id, model_id) = providers
+            .parse_model_string(model_ref)
+            .ok_or_else(|| format!("Invalid model reference '{model_ref}'"))?;
+        if config
+            .disabled_providers
+            .iter()
+            .any(|id| id == &provider_id)
+        {
+            return Err(format!(
+                "Provider '{provider_id}' is excluded by `disabled_providers` config"
+            ));
+        }
+        let provider = providers
+            .get_provider(&provider_id)
+            .map_err(|_| format!("Provider '{provider_id}' is unavailable"))?;
+        if provider.get_model(&model_id).is_none() {
+            return Err(format!(
+                "Model '{model_id}' is unavailable for provider '{provider_id}'"
+            ));
+        }
+        Ok(())
+    };
+
+    check_available(model)?;
+    let mut kept = Vec::new();
+    let mut warnings = Vec::new();
+    for fallback in fallback_models {
+        let fallback = fallback.trim();
+        match check_available(fallback) {
+            Ok(()) => kept.push(fallback.to_string()),
+            Err(reason) => warnings.push(format!("Skipped fallback '{fallback}': {reason}")),
+        }
+    }
+    Ok((model.to_string(), kept, warnings))
+}
+
+#[derive(Debug, Deserialize)]
+struct SetModelHierarchyRequest {
+    model: String,
+    #[serde(default)]
+    fallback_models: Vec<String>,
+}
+
+/// Persist the selected model + up to two fallbacks (FEAT-111). Duplicates and
+/// over-limit chains are rejected; excluded/unavailable fallbacks are skipped
+/// and returned as warnings. The selected model itself must be available.
+async fn set_model_hierarchy(
+    State(state): State<Arc<ServerState>>,
+    Json(request): Json<SetModelHierarchyRequest>,
+) -> Result<Json<serde_json::Value>> {
+    let cwd = current_project_dir()?;
+    let config = load_config(&cwd).map_err(|error| ApiError::InternalError(error.to_string()))?;
+    let (model, fallback_models, warnings) = {
+        let providers = state.providers.read().unwrap();
+        validate_and_filter_model_hierarchy(
+            &config,
+            &providers,
+            &request.model,
+            &request.fallback_models,
+        )
+        .map_err(ApiError::BadRequest)?
+    };
+    let path = save_model_hierarchy(&cwd, &model, &fallback_models)
+        .map_err(|error| ApiError::InternalError(error.to_string()))?;
+    let updated = load_config(&cwd).map_err(|error| ApiError::InternalError(error.to_string()))?;
+    *CONFIG_STATE.write().await = updated.clone();
+    state
+        .refresh_providers()
+        .await
+        .map_err(|error| ApiError::InternalError(error.to_string()))?;
+    state.broadcast(
+        &serde_json::json!({
+            "type": "config.updated",
+        })
+        .to_string(),
+    );
+    let mut effective_chain = vec![model.clone()];
+    effective_chain.extend(fallback_models.iter().cloned());
+    Ok(Json(serde_json::json!({
+        "saved": true,
+        "model": model,
+        "fallback_models": fallback_models,
+        "warnings": warnings,
+        "path": path.to_string_lossy(),
+        "effective_chain": effective_chain,
+    })))
 }
 
 static CONFIG_STATE: Lazy<RwLock<AppConfig>> = Lazy::new(|| RwLock::new(AppConfig::default()));
@@ -10644,6 +11088,19 @@ pub struct ProviderSetupInfo {
     pub ollama_base_url_source: String,
     #[serde(default)]
     pub auth: HashMap<String, AuthStatusResponse>,
+    /// Providers hidden by `disabled_providers` config (FEAT-109). Surfaced so
+    /// Settings > Provider can explain why a provider is missing instead of it
+    /// silently vanishing.
+    #[serde(default)]
+    pub disabled_providers: Vec<String>,
+    /// Configured/effective selected model and fallback chain (FEAT-111).
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub fallback_models: Vec<String>,
+    /// Target file the Settings hierarchy editor will persist to.
+    #[serde(default)]
+    pub hierarchy_config_path: String,
 }
 
 fn current_project_dir() -> Result<PathBuf> {
@@ -10876,6 +11333,16 @@ async fn effective_provider_setup_with_launch_model(
         ollama_base_url,
         ollama_base_url_source,
         auth,
+        disabled_providers: config.disabled_providers.clone(),
+        model: config.model.clone(),
+        fallback_models: config.fallback_models.clone(),
+        hierarchy_config_path: current_project_dir()
+            .map(|dir| {
+                model_hierarchy_write_path(&dir)
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -12086,6 +12553,7 @@ mod session_run_status_tests {
             .expect("session status");
         assert!(!map[&id].idle);
         assert!(map[&id].busy);
+        assert!(map[&id].loading, "busy run is loading before first token");
 
         set_session_run_status(
             &state,
@@ -12104,6 +12572,10 @@ mod session_run_status_tests {
             .await
             .expect("list live runs");
         assert_eq!(runs[0].status, "queued");
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(map[&id].loading, "queued run is loading");
 
         set_session_run_status(&state, &id, SessionRunStatus::Idle).await;
         let runs = state
@@ -12119,6 +12591,12 @@ mod session_run_status_tests {
             .expect("session status");
         assert!(map[&id].idle);
         assert!(!map[&id].busy);
+        assert!(!map[&id].loading, "idle session is not loading");
+        let serialized = serde_json::to_value(&map[&id]).expect("serialize status");
+        assert!(
+            serialized.get("loading").is_some(),
+            "loading must always be serialized: {serialized}"
+        );
 
         // Simulate a running session owned by another local server: only the
         // durable row exists in this server's storage view.
@@ -12132,6 +12610,390 @@ mod session_run_status_tests {
         let Json(map) = session_status(State(state)).await.expect("session status");
         assert!(!map[&id].idle);
         assert!(map[&id].busy);
+        assert!(
+            map[&id].loading,
+            "durable merged run participates in loading"
+        );
+    }
+
+    fn question(request_id: &str, session_id: &str) -> QuestionInfo {
+        QuestionInfo {
+            id: request_id.to_string(),
+            session_id: session_id.to_string(),
+            questions: vec![QuestionPromptInfo {
+                question: "Proceed?".to_string(),
+                header: "Confirm".to_string(),
+                options: Vec::new(),
+                multiple: false,
+                custom: true,
+            }],
+        }
+    }
+
+    fn permission(request_id: &str, session_id: &str) -> PermissionRequestInfo {
+        PermissionRequestInfo {
+            id: request_id.to_string(),
+            session_id: session_id.to_string(),
+            permission: "external_directory".to_string(),
+            patterns: vec!["/etc/*".to_string()],
+            tool: "read".to_string(),
+            input: serde_json::json!({"file_path": "/etc/hostname"}),
+            message: "external_directory: /etc/*".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn loading_clears_when_parked_on_pending_input_in_session_scope() {
+        let state = Arc::new(ServerState::new());
+        let (parent, child) = {
+            let mut sessions = state.sessions.lock().await;
+            let parent = sessions.create("default", ".").id;
+            let child = sessions.create_child(&parent).expect("child session").id;
+            (parent, child)
+        };
+        let question_id = format!("test-loading-question-{}", uuid::Uuid::new_v4());
+        let permission_id = format!("test-loading-permission-{}", uuid::Uuid::new_v4());
+
+        set_session_run_status(&state, &parent, SessionRunStatus::Busy).await;
+        set_session_run_status(&state, &child, SessionRunStatus::Busy).await;
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(map[&parent].loading);
+        assert!(map[&child].loading);
+
+        QUESTION_REQUESTS
+            .write()
+            .await
+            .insert(question_id.clone(), question(&question_id, &parent));
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(!map[&parent].loading, "own pending question parks run");
+        assert!(
+            map[&child].loading,
+            "child is not parked by parent question"
+        );
+        QUESTION_REQUESTS.write().await.remove(&question_id);
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(
+            map[&parent].loading,
+            "resolved question re-activates loading"
+        );
+
+        QUESTION_REQUESTS
+            .write()
+            .await
+            .insert(question_id.clone(), question(&question_id, &child));
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(
+            !map[&parent].loading,
+            "descendant pending question parks the parent scope"
+        );
+        assert!(!map[&child].loading);
+        QUESTION_REQUESTS.write().await.remove(&question_id);
+
+        PERMISSION_REQUESTS
+            .write()
+            .await
+            .insert(permission_id.clone(), permission(&permission_id, &child));
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(
+            !map[&parent].loading,
+            "descendant pending permission parks the parent scope"
+        );
+        assert!(!map[&child].loading);
+        PERMISSION_REQUESTS.write().await.remove(&permission_id);
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        assert!(map[&parent].loading);
+        assert!(map[&child].loading);
+
+        set_session_run_status(
+            &state,
+            &parent,
+            SessionRunStatus::Retry {
+                attempt: 2,
+                message: "rate limited".to_string(),
+                next: 1234,
+            },
+        )
+        .await;
+        let Json(map) = session_status(State(state)).await.expect("session status");
+        assert_eq!(map[&parent].status, "retry");
+        assert!(map[&parent].loading, "retry is a non-idle loading run");
+    }
+}
+
+#[cfg(test)]
+mod run_visibility_tests {
+    use super::*;
+    use opencode_provider::{ChatRequest, ChatResponse, ModelInfo, ProviderError, StreamResult};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn test_model(provider: &str, id: &str) -> ModelInfo {
+        ModelInfo {
+            id: id.to_string(),
+            name: id.to_string(),
+            provider: provider.to_string(),
+            context_window: 8192,
+            max_output_tokens: 1024,
+            supports_vision: false,
+            supports_tools: false,
+            cost_per_million_input: 0.0,
+            cost_per_million_output: 0.0,
+        }
+    }
+
+    /// Stream blocks until the test releases the gate, then fails with an
+    /// auth error so the run is observable before its first token and ends in
+    /// a surfaced provider failure.
+    struct GatedFailProvider {
+        model: ModelInfo,
+        gate: Arc<tokio::sync::Semaphore>,
+        calls: AtomicUsize,
+    }
+
+    impl GatedFailProvider {
+        fn new(gate: Arc<tokio::sync::Semaphore>) -> Self {
+            Self {
+                model: test_model("test", "fail-model"),
+                gate,
+                calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl opencode_provider::Provider for GatedFailProvider {
+        fn id(&self) -> &str {
+            "test"
+        }
+
+        fn name(&self) -> &str {
+            "Test"
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![self.model.clone()]
+        }
+
+        fn get_model(&self, id: &str) -> Option<&ModelInfo> {
+            (self.model.id == id).then_some(&self.model)
+        }
+
+        async fn chat(
+            &self,
+            _request: ChatRequest,
+        ) -> std::result::Result<ChatResponse, ProviderError> {
+            Err(ProviderError::InvalidRequest("unused".to_string()))
+        }
+
+        async fn chat_stream(
+            &self,
+            request: ChatRequest,
+        ) -> std::result::Result<StreamResult, ProviderError> {
+            if request.system.as_deref() == Some(opencode_core::SESSION_TITLE_PROMPT) {
+                return Ok(Box::pin(futures::stream::empty()));
+            }
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let permit = self.gate.acquire().await.expect("gate is never closed");
+            permit.forget();
+            Err(ProviderError::AuthError("invalid api key".to_string()))
+        }
+    }
+
+    async fn state_with_fail_provider(
+        gate: Arc<tokio::sync::Semaphore>,
+    ) -> (Arc<ServerState>, String, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ort-run-vis-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp session dir");
+        let state = Arc::new(ServerState::new());
+        state
+            .providers
+            .write()
+            .unwrap()
+            .register_arc(Arc::new(GatedFailProvider::new(gate)));
+        let session_id = state
+            .sessions
+            .lock()
+            .await
+            .create("default", dir.to_string_lossy())
+            .id;
+        (state, session_id, dir)
+    }
+
+    async fn wait_until_idle(state: &Arc<ServerState>, session_id: &str) {
+        for _ in 0..500 {
+            let Json(map) = session_status(State(state.clone()))
+                .await
+                .expect("session status");
+            if map.get(session_id).is_some_and(|info| info.idle) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("session did not return to idle");
+    }
+
+    #[tokio::test]
+    async fn accepted_prompt_is_visible_before_first_token_then_failure_surfaces() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (state, session_id, dir) = state_with_fail_provider(gate.clone()).await;
+
+        let accepted = session_prompt(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(SessionPromptRequest {
+                message: Some("hello".to_string()),
+                model: Some("test/fail-model".to_string()),
+                variant: None,
+                agent: None,
+                command: None,
+                arguments: None,
+                parts: None,
+            }),
+        )
+        .await
+        .expect("prompt accepted");
+        assert_eq!(accepted.0["status"], "started");
+
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        let info = &map[&session_id];
+        assert!(!info.idle, "accepted prompt must not look idle");
+        assert!(info.busy);
+        assert!(info.loading, "busy run is loading before first token");
+        assert_eq!(info.status, "busy");
+
+        gate.add_permits(1);
+        wait_until_idle(&state, &session_id).await;
+
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        let info = &map[&session_id];
+        assert!(info.idle);
+        assert!(!info.busy);
+        assert!(!info.loading, "terminal failure must clear loading");
+
+        let sessions = state.sessions.lock().await;
+        let session = sessions.get(&session_id).expect("session exists");
+        let assistant = session
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == opencode_session::MessageRole::Assistant)
+            .expect("failed run must leave a visible assistant error");
+        assert_eq!(
+            assistant
+                .metadata
+                .get("finish_reason")
+                .and_then(|value| value.as_str()),
+            Some("error")
+        );
+        assert!(assistant
+            .metadata
+            .get("error")
+            .and_then(|value| value.as_str())
+            .is_some_and(|err| err.contains("invalid api key")));
+        assert!(
+            assistant.get_text().contains("Provider error:"),
+            "visible provider error missing: {}",
+            assistant.get_text()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn queued_and_abort_transitions_keep_status_truthful() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (state, session_id, dir) = state_with_fail_provider(gate).await;
+
+        let first = session_prompt(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(SessionPromptRequest {
+                message: Some("first".to_string()),
+                model: Some("test/fail-model".to_string()),
+                variant: None,
+                agent: None,
+                command: None,
+                arguments: None,
+                parts: None,
+            }),
+        )
+        .await
+        .expect("first prompt accepted");
+        assert_eq!(first.0["status"], "started");
+
+        let second = session_prompt(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(SessionPromptRequest {
+                message: Some("second".to_string()),
+                model: Some("test/fail-model".to_string()),
+                variant: None,
+                agent: None,
+                command: None,
+                arguments: None,
+                parts: None,
+            }),
+        )
+        .await
+        .expect("second prompt accepted");
+        assert_eq!(second.0["status"], "queued");
+
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        let info = &map[&session_id];
+        assert_eq!(info.status, "queued");
+        assert!(info.busy);
+        assert!(info.loading, "queued run is visible as loading");
+        assert_eq!(info.position, Some(2));
+
+        let second_id = second.0["message_id"].as_str().unwrap().to_string();
+        let cancelled = cancel_queued_prompt(
+            State(state.clone()),
+            Path(session_id.clone()),
+            Json(CancelQueuedPromptRequest {
+                message_id: second_id,
+            }),
+        )
+        .await
+        .expect("cancel queued prompt");
+        assert_eq!(cancelled.0["cancelled"], true);
+
+        let Json(map) = session_status(State(state.clone()))
+            .await
+            .expect("session status");
+        let info = &map[&session_id];
+        assert_eq!(info.status, "busy", "active run resumes busy after cancel");
+        assert!(info.loading);
+
+        let aborted = abort_session(State(state.clone()), Path(session_id.clone()))
+            .await
+            .expect("abort session");
+        assert_eq!(aborted.0["aborted"], true);
+        wait_until_idle(&state, &session_id).await;
+
+        let Json(map) = session_status(State(state)).await.expect("session status");
+        let info = &map[&session_id];
+        assert!(info.idle);
+        assert!(!info.busy);
+        assert!(!info.loading, "aborted run clears loading");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

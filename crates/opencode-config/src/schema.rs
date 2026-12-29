@@ -73,6 +73,13 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub small_model: Option<String>,
 
+    /// Ordered failover models tried when the selected model's provider fails
+    /// at request start (FEAT-110). At most two are honored; the selected
+    /// `model` is slot 0, so the effective chain is default + fallback 1 +
+    /// fallback 2. Replace-merge: a later config source replaces the chain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_models: Vec<String>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_agent: Option<String>,
 
@@ -1377,6 +1384,9 @@ impl Config {
         merge_option_replace(&mut self.autoupdate, other.autoupdate);
         merge_option_replace(&mut self.model, other.model);
         merge_option_replace(&mut self.small_model, other.small_model);
+        if !other.fallback_models.is_empty() {
+            self.fallback_models = other.fallback_models;
+        }
         merge_option_replace(&mut self.default_agent, other.default_agent);
         merge_option_replace(&mut self.subagent_depth, other.subagent_depth);
         merge_option_replace(&mut self.username, other.username);
@@ -1401,9 +1411,11 @@ impl Config {
         append_unique_keep_order(&mut self.plugin, other.plugin);
         append_unique_keep_order(&mut self.instructions, other.instructions);
 
-        if !other.disabled_providers.is_empty() {
-            self.disabled_providers = other.disabled_providers;
-        }
+        // `disabled_providers` accumulates across config sources so a fleet-wide
+        // exclusion (global config) survives a project config that excludes a
+        // different provider (FEAT-109). `enabled_providers` is an allowlist and
+        // keeps replace semantics.
+        append_unique_keep_order(&mut self.disabled_providers, other.disabled_providers);
         if !other.enabled_providers.is_empty() {
             self.enabled_providers = other.enabled_providers;
         }
@@ -1578,22 +1590,72 @@ mod tests {
     }
 
     #[test]
-    fn provider_lists_follow_replace_semantics_instead_of_union() {
+    fn disabled_providers_union_while_enabled_providers_replace() {
         let mut base = Config {
-            disabled_providers: vec!["anthropic".to_string()],
+            disabled_providers: vec!["deepseek".to_string(), "novita-ai".to_string()],
             enabled_providers: vec!["openai".to_string()],
             ..Default::default()
         };
 
         let overlay = Config {
-            disabled_providers: vec!["google".to_string()],
+            disabled_providers: vec!["anthropic".to_string(), "deepseek".to_string()],
             ..Default::default()
         };
 
         base.merge(overlay);
 
-        assert_eq!(base.disabled_providers, vec!["google".to_string()]);
+        // Union across sources, preserving order and dropping duplicates.
+        assert_eq!(
+            base.disabled_providers,
+            vec![
+                "deepseek".to_string(),
+                "novita-ai".to_string(),
+                "anthropic".to_string()
+            ]
+        );
+        // An empty overlay list never clears the existing allowlist.
         assert_eq!(base.enabled_providers, vec!["openai".to_string()]);
+    }
+
+    #[test]
+    fn enabled_providers_overlay_replaces_instead_of_union() {
+        let mut base = Config {
+            enabled_providers: vec!["openai".to_string()],
+            ..Default::default()
+        };
+
+        let overlay = Config {
+            enabled_providers: vec!["anthropic".to_string()],
+            ..Default::default()
+        };
+
+        base.merge(overlay);
+
+        assert_eq!(base.enabled_providers, vec!["anthropic".to_string()]);
+    }
+
+    #[test]
+    fn fallback_models_parse_and_replace_across_sources() {
+        let mut base: Config =
+            serde_json::from_str(r#"{"fallback_models":["opencode-go/iceman-contributor-free"]}"#)
+                .unwrap();
+        assert_eq!(
+            base.fallback_models,
+            vec!["opencode-go/iceman-contributor-free".to_string()]
+        );
+
+        let overlay: Config = serde_json::from_str(
+            r#"{"fallback_models":["sail/deepseek-ai/DeepSeek-V4.1-Flash-1017","anthropic/claude-sonnet-4-6"]}"#,
+        )
+        .unwrap();
+        base.merge(overlay);
+        assert_eq!(
+            base.fallback_models,
+            vec![
+                "sail/deepseek-ai/DeepSeek-V4.1-Flash-1017".to_string(),
+                "anthropic/claude-sonnet-4-6".to_string()
+            ]
+        );
     }
 
     #[test]

@@ -45,6 +45,10 @@ pub struct AgentExecutor {
     max_steps: u32,
     ask_callback: opencode_tool::AskCallback,
     session_id: String,
+    /// Optional failover provider (FEAT-110). When set, `get_provider` returns
+    /// this instead of resolving the registry entry, so a direct CLI run uses
+    /// the same ordered fallback chain as the server prompt path.
+    provider_override: Option<Arc<dyn Provider>>,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +86,7 @@ impl AgentExecutor {
             max_steps,
             ask_callback,
             session_id: uuid::Uuid::new_v4().to_string(),
+            provider_override: None,
         }
     }
 
@@ -89,6 +94,17 @@ impl AgentExecutor {
     /// requires a stable conversation id and rejects requests without it.
     pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
         self.session_id = session_id.into();
+        self
+    }
+
+    /// Stable conversation id used for provider session headers.
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// Install a failover provider for this executor (FEAT-110).
+    pub fn with_provider_override(mut self, provider: Arc<dyn Provider>) -> Self {
+        self.provider_override = Some(provider);
         self
     }
 
@@ -440,6 +456,9 @@ impl AgentExecutor {
     }
 
     fn get_provider(&self) -> Result<Arc<dyn Provider>, AgentError> {
+        if let Some(provider) = &self.provider_override {
+            return Ok(provider.clone());
+        }
         if let Some(ref model_ref) = self.agent.model {
             self.providers.get(&model_ref.provider_id).ok_or_else(|| {
                 AgentError::ProviderUnavailable {
@@ -599,6 +618,7 @@ impl AgentExecutor {
         let subsessions = self.subsessions.clone();
         let providers = self.providers.clone();
         let tools = self.tools.clone();
+        let provider_override = self.provider_override.clone();
 
         ctx.with_resolve_subagent(|name| async move {
             let cwd = std::env::current_dir().unwrap_or_default();
@@ -662,10 +682,12 @@ impl AgentExecutor {
             let subsessions = subsessions.clone();
             let providers = providers.clone();
             let tools = tools.clone();
+            let provider_override = provider_override.clone();
             move |session_id, prompt| {
                 let subsessions = subsessions.clone();
                 let providers = providers.clone();
                 let tools = tools.clone();
+                let provider_override = provider_override.clone();
                 async move {
                     let state = {
                         let store = subsessions.lock().await;
@@ -681,6 +703,9 @@ impl AgentExecutor {
                     let mut executor =
                         AgentExecutor::new(state.agent, providers.clone(), tools.clone())
                             .with_disabled_tools(state.disabled_tools.iter().cloned());
+                    if let Some(provider) = provider_override.clone() {
+                        executor = executor.with_provider_override(provider);
+                    }
                     executor.conversation = state.conversation;
 
                     let output = executor.execute_subsession(prompt).await.map_err(|e| {

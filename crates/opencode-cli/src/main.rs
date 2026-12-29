@@ -39,12 +39,21 @@ mod session_memory;
 
 #[derive(Parser)]
 #[command(name = "opencode-modded-rust")]
-#[command(version)]
+#[command(version = VERSION_DISPLAY)]
 #[command(about = "opencode-modded-rust - Rust-native AI coding agent", long_about = None)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
 }
+
+const VERSION_DISPLAY: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("ORT_BUILD_COMMIT_SHORT"),
+    ", ",
+    env!("ORT_BUILD_CHANNEL"),
+    ")"
+);
 
 #[derive(Subcommand)]
 enum Commands {
@@ -293,8 +302,13 @@ enum Commands {
     },
     #[command(about = "Generate OpenAPI specification JSON")]
     Generate,
-    #[command(about = "Show version")]
-    Version,
+    #[command(about = "Show version, build provenance, and install status")]
+    Version {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+        #[arg(long, default_value_t = false)]
+        check: bool,
+    },
 }
 
 #[derive(Clone, Debug, ValueEnum)]
@@ -793,6 +807,71 @@ enum GithubCommands {
         token: Option<String>,
     },
 }
+fn version_identity_json(check: bool) -> anyhow::Result<serde_json::Value> {
+    let config = ort_update::UpdateConfig::from_env();
+    let installed = ort_update::installed_info(&config);
+    let executable = std::env::current_exe()
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned());
+    let mut value = serde_json::json!({
+        "name": "opencode-modded-rust",
+        "version": env!("CARGO_PKG_VERSION"),
+        "commit": env!("ORT_BUILD_COMMIT"),
+        "commit_short": env!("ORT_BUILD_COMMIT_SHORT"),
+        "channel": env!("ORT_BUILD_CHANNEL"),
+        "executable": executable,
+        "install": {
+            "channel": installed.channel.as_str(),
+            "revision": installed.rev,
+            "artifact_installed": installed.artifact_installed,
+            "bin_root": installed.bin_root.to_string_lossy(),
+        },
+    });
+    if check {
+        let latest = ort_update::latest_release(&config).map(|latest| {
+            serde_json::json!({
+                "tag": latest.tag,
+                "version": latest.version,
+                "revision": latest.rev,
+                "channel": latest.channel.as_str(),
+            })
+        });
+        value["latest"] = match latest {
+            Some(latest) => latest,
+            None => serde_json::Value::Null,
+        };
+    }
+    Ok(value)
+}
+
+fn print_version_identity(json: bool, check: bool) -> anyhow::Result<()> {
+    if json {
+        let value = version_identity_json(check)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(());
+    }
+    println!("opencode-modded-rust {}", VERSION_DISPLAY);
+    if check {
+        let config = ort_update::UpdateConfig::from_env();
+        let installed = ort_update::installed_info(&config);
+        let installed_label = match installed.rev.as_deref() {
+            Some(rev) => format!("{rev} (artifact)"),
+            None => "checkout / not managed by ort-install".to_string(),
+        };
+        println!("installed: {installed_label}");
+        match ort_update::latest_release(&config) {
+            Some(latest) => println!(
+                "latest ({}): {} ({})",
+                latest.channel.as_str(),
+                latest.tag,
+                latest.rev
+            ),
+            None => println!("latest: unavailable"),
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     opencode_tui::trace::mark_process_start();
@@ -1065,8 +1144,14 @@ async fn main() -> anyhow::Result<()> {
         Some(Commands::Generate) => {
             handle_generate_command().await?;
         }
-        Some(Commands::Version) => {
-            println!("opencode-modded-rust {}", env!("CARGO_PKG_VERSION"));
+        Some(Commands::Version { json, check }) => {
+            if check {
+                tokio::task::spawn_blocking(move || print_version_identity(json, check))
+                    .await
+                    .map_err(|error| anyhow::anyhow!("version check task failed: {error}"))??;
+            } else {
+                print_version_identity(json, check)?;
+            }
         }
         None => {
             run_tui(
@@ -2208,6 +2293,18 @@ struct RemoteMessagePart {
     text: Option<String>,
     #[serde(default)]
     tool_call: Option<RemoteToolCall>,
+    #[serde(default)]
+    file: Option<RemoteFileInfo>,
+    #[serde(default)]
+    synthetic: Option<bool>,
+    #[serde(default)]
+    ignored: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct RemoteFileInfo {
+    filename: String,
+    mime: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -2361,7 +2458,10 @@ fn print_remote_replies(replies: &[&RemoteMessageInfo], format: RunOutputFormat,
             if let Some(tool_call) = part.tool_call.as_ref() {
                 eprintln!("[tool] {}", tool_call.name);
             }
-            if part.part_type == "text" {
+            if part.part_type == "text"
+                && part.synthetic != Some(true)
+                && part.ignored != Some(true)
+            {
                 if let Some(text) = part.text.as_deref() {
                     output.push_str(text);
                 }
@@ -2649,6 +2749,18 @@ async fn run_chat_session(
 
     let mut executor =
         AgentExecutor::new(agent_info.clone(), provider_registry.clone(), tool_registry);
+    // FEAT-110: single-shot `run` uses the same ordered fallback chain as the
+    // server prompt path. The interactive REPL keeps live model switching.
+    if single_shot {
+        if let Some(provider) = build_fallback_provider(
+            &provider_registry,
+            &agent_info,
+            &config,
+            executor.session_id(),
+        ) {
+            executor = executor.with_provider_override(provider);
+        }
+    }
 
     // Build model-specific system prompt + environment context (TS parity: SystemPrompt.provider + SystemPrompt.environment)
     {
@@ -2853,6 +2965,48 @@ async fn setup_providers(config: &opencode_config::Config) -> anyhow::Result<Pro
     Ok(create_registry_from_bootstrap_config(
         &bootstrap_config,
         &auth_store,
+    ))
+}
+
+/// Build an ordered failover provider for a single-shot run (FEAT-110).
+fn build_fallback_provider(
+    registry: &ProviderRegistry,
+    agent_info: &opencode_agent::AgentInfo,
+    config: &opencode_config::Config,
+    session_id: &str,
+) -> Option<std::sync::Arc<dyn opencode_provider::Provider>> {
+    if config.fallback_models.is_empty() {
+        return None;
+    }
+    let model_ref = agent_info.model.as_ref()?;
+    let primary = registry.get(&model_ref.provider_id)?;
+    let mut candidates = Vec::new();
+    for fallback in config
+        .fallback_models
+        .iter()
+        .take(opencode_provider::MAX_FALLBACKS)
+    {
+        let Some((provider_id, model_id)) = registry.parse_model_string(fallback) else {
+            continue;
+        };
+        let Some(provider) = registry.get(&provider_id) else {
+            continue;
+        };
+        if provider.get_model(&model_id).is_none() {
+            continue;
+        }
+        candidates.push(opencode_provider::FallbackCandidate { provider, model_id });
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    Some(std::sync::Arc::new(
+        opencode_provider::FallbackProvider::new(
+            primary,
+            model_ref.model_id.clone(),
+            candidates,
+            session_id,
+        ),
     ))
 }
 
@@ -3918,12 +4072,32 @@ fn print_task_prompt_response(session_id: &str, response: &TaskPromptResponse) {
 }
 
 fn task_message_text(message: &RemoteMessageInfo) -> String {
-    message
-        .parts
-        .iter()
-        .filter_map(|part| part.text.as_deref())
-        .collect::<Vec<_>>()
-        .join("")
+    let mut text = String::new();
+    for part in &message.parts {
+        if part.synthetic == Some(true) || part.ignored == Some(true) {
+            continue;
+        }
+        if let Some(body) = part.text.as_deref() {
+            text.push_str(body);
+            continue;
+        }
+        if let Some(file) = part.file.as_ref() {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&attachment_badge(&file.mime));
+            text.push(' ');
+            text.push_str(&file.filename);
+        }
+    }
+    text
+}
+
+/// Compact file indicator for the human-readable CLI transcript, matching the
+/// TUI's `[MIME] filename` badge. The attachment body is never printed.
+fn attachment_badge(mime: &str) -> String {
+    let label = mime.split_once('/').map(|(_, sub)| sub).unwrap_or(mime);
+    format!("[{}]", label.to_uppercase())
 }
 
 fn print_task_messages(session_id: &str, messages: &[RemoteMessageInfo]) {
@@ -8764,7 +8938,45 @@ mod tests {
     #[test]
     fn version_subcommand_still_parses() {
         let cli = Cli::try_parse_from(["opencode-modded-rust", "version"]).unwrap();
-        assert!(matches!(cli.command, Some(Commands::Version)));
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Version {
+                json: false,
+                check: false
+            })
+        ));
+        let cli =
+            Cli::try_parse_from(["opencode-modded-rust", "version", "--json", "--check"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Version {
+                json: true,
+                check: true
+            })
+        ));
+    }
+
+    #[test]
+    fn version_display_includes_build_provenance() {
+        assert!(VERSION_DISPLAY.contains(env!("CARGO_PKG_VERSION")));
+        assert!(VERSION_DISPLAY.contains(env!("ORT_BUILD_COMMIT_SHORT")));
+        assert!(VERSION_DISPLAY.contains(env!("ORT_BUILD_CHANNEL")));
+        let rendered = match Cli::try_parse_from(["opencode-modded-rust", "--version"]) {
+            Err(err) => err.to_string(),
+            Ok(_) => panic!("--version should display version"),
+        };
+        assert!(rendered.contains(VERSION_DISPLAY), "rendered: {rendered}");
+    }
+
+    #[test]
+    fn version_identity_json_exposes_commit_and_channel() {
+        let value = version_identity_json(false).expect("version json");
+        assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(value["commit"], env!("ORT_BUILD_COMMIT"));
+        assert_eq!(value["commit_short"], env!("ORT_BUILD_COMMIT_SHORT"));
+        assert_eq!(value["channel"], env!("ORT_BUILD_CHANNEL"));
+        assert!(value["install"].is_object());
+        assert!(value.get("latest").is_none());
     }
 
     #[test]
@@ -8805,14 +9017,11 @@ mod tests {
         assert_eq!(bare_run_model, None);
         assert_eq!(
             opencode_config::DEFAULT_MODEL,
-            "opencode-go/iceman-contributor-free",
+            "opencode-go/hy4-flash",
             "a bare run must keep the product default model"
         );
-        let explicit_model = Some("opencode-go/iceman-contributor-free".to_string());
-        assert_eq!(
-            explicit_model,
-            Some("opencode-go/iceman-contributor-free".to_string())
-        );
+        let explicit_model = Some("opencode-go/hy4-flash".to_string());
+        assert_eq!(explicit_model, Some("opencode-go/hy4-flash".to_string()));
     }
 
     #[test]
@@ -9358,6 +9567,78 @@ mod tests {
         let _ = std::fs::remove_dir(&dir);
 
         assert!(result.is_err(), "remote directory attach must fail");
+    }
+
+    fn remote_part(part_type: &str) -> RemoteMessagePart {
+        RemoteMessagePart {
+            part_type: part_type.to_string(),
+            text: None,
+            tool_call: None,
+            file: None,
+            synthetic: None,
+            ignored: None,
+        }
+    }
+
+    #[test]
+    fn task_message_text_hides_synthetic_attachment_context() {
+        let mut user = remote_part("text");
+        user.text = Some("Summarize this file".to_string());
+        let mut header = remote_part("text");
+        header.text = Some(
+            "Called the Read tool with the following input: {\"filePath\":\"README.md\"}"
+                .to_string(),
+        );
+        header.synthetic = Some(true);
+        let mut body = remote_part("text");
+        body.text = Some("# full file body".to_string());
+        body.synthetic = Some(true);
+        let mut reminder = remote_part("text");
+        reminder.text = Some("Instructions from: AGENTS.md".to_string());
+        reminder.synthetic = Some(true);
+        let mut ignored = remote_part("text");
+        ignored.text = Some("hidden".to_string());
+        ignored.ignored = Some(true);
+        let mut file = remote_part("file");
+        file.file = Some(RemoteFileInfo {
+            filename: "README.md".to_string(),
+            mime: "text/plain".to_string(),
+        });
+
+        let message = RemoteMessageInfo {
+            id: "msg_1".to_string(),
+            role: "user".to_string(),
+            parts: vec![user, header, body, reminder, ignored, file],
+            created_at: 0,
+            completed_at: None,
+            error: None,
+        };
+
+        let text = task_message_text(&message);
+        assert_eq!(text, "Summarize this file\n[PLAIN] README.md");
+        assert!(!text.contains("Called the Read tool"));
+        assert!(!text.contains("full file body"));
+        assert!(!text.contains("Instructions from"));
+        assert!(!text.contains("hidden"));
+    }
+
+    #[test]
+    fn task_message_text_renders_attachment_only_message() {
+        let mut file = remote_part("file");
+        file.file = Some(RemoteFileInfo {
+            filename: "diagram.png".to_string(),
+            mime: "image/png".to_string(),
+        });
+        let message = RemoteMessageInfo {
+            id: "msg_2".to_string(),
+            role: "user".to_string(),
+            parts: vec![file],
+            created_at: 0,
+            completed_at: None,
+            error: None,
+        };
+
+        assert_eq!(task_message_text(&message), "[PNG] diagram.png");
     }
 
     #[test]

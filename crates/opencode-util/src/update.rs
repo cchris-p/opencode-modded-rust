@@ -144,6 +144,35 @@ impl InstallReport {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedInfo {
+    pub tag: String,
+    pub version: String,
+    pub rev: String,
+    pub channel: Channel,
+}
+
+/// Resolve the currently published release for the configured channel without
+/// writing the update cache. Used by `version --check` / support diagnostics.
+pub fn latest_release(config: &UpdateConfig) -> Option<PublishedInfo> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(config.timeout)
+        .user_agent(format!(
+            "opencode-modded-rust/{}",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .build()
+        .ok()?;
+    let published = resolve_published(&client, config).ok()?;
+    let rev = fetch_published_rev(&client, config, &published.tag).ok()?;
+    Some(PublishedInfo {
+        tag: published.tag,
+        version: published.version,
+        rev,
+        channel: config.channel,
+    })
+}
+
 pub fn installed_info(config: &UpdateConfig) -> InstalledInfo {
     let exe = env::current_exe().ok();
     let rev = exe

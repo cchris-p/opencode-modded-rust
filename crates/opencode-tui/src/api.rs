@@ -51,6 +51,10 @@ pub struct SessionStatusInfo {
     pub status: String,
     pub idle: bool,
     pub busy: bool,
+    /// Server-derived working indicator (FEAT-104): non-idle run with no
+    /// pending permission/question in the session scope.
+    #[serde(default)]
+    pub loading: bool,
     #[serde(default)]
     pub attempt: Option<u32>,
     #[serde(default)]
@@ -222,6 +226,32 @@ pub struct ProviderSetupInfo {
     pub ollama_base_url_source: String,
     #[serde(default)]
     pub auth: HashMap<String, ProviderAuthStatusInfo>,
+    /// Providers hidden by `disabled_providers` config (FEAT-109), surfaced in
+    /// Settings so an exclusion is explained instead of silently missing.
+    #[serde(default)]
+    pub disabled_providers: Vec<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub fallback_models: Vec<String>,
+    #[serde(default)]
+    pub hierarchy_config_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ModelHierarchyResult {
+    #[serde(default)]
+    pub saved: bool,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub fallback_models: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub effective_chain: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -743,6 +773,31 @@ impl ApiClient {
         }
 
         Ok(response.json::<AppConfig>()?)
+    }
+
+    /// Persist the selected model and up to two fallback models (FEAT-111).
+    pub fn set_model_hierarchy(
+        &self,
+        model: &str,
+        fallback_models: &[String],
+    ) -> anyhow::Result<ModelHierarchyResult> {
+        let url = format!("{}/config/model-hierarchy", self.base_url);
+        let response = self
+            .client
+            .patch(&url)
+            .json(&serde_json::json!({
+                "model": model,
+                "fallback_models": fallback_models,
+            }))
+            .send()?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().unwrap_or_default();
+            anyhow::bail!("Failed to save model hierarchy: {} - {}", status, text);
+        }
+
+        Ok(response.json::<ModelHierarchyResult>()?)
     }
 
     /// Writes the explicit workspace default model to tracked `opencode.jsonc`.
