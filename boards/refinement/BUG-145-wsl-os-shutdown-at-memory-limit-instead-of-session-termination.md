@@ -5,9 +5,9 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "todo"
+status: "refinement"
 created: "2026-12-27"
-updated: "2026-12-27"
+updated: "2026-12-29"
 ---
 
 # Memory pressure on WSL shuts down the whole WSL VM/OS instead of terminating only ORT sessions
@@ -138,3 +138,52 @@ policy), not an ORT crash.
 
 Open — filed from owner report 2026-12-27; behavior question answered above;
 awaiting affected-host evidence.
+
+## Refinement In Progress — parked 2026-12-29
+
+Owner direction (2026-12-29): this is **not** an advisory-only card. The goal is a
+permanent host-memory protection: before the OS/WSL VM dies, ORT must terminate
+all ORT sessions, and each affected tmux pane must show the session id that was
+terminated plus an explicit reason and resume command. The warning must appear
+earlier and there must be a safe buffer between warning and enforced termination.
+It must work on macOS, Linux, and the Windows side (WSL).
+
+Captured owner decisions (2026-12-29):
+
+- **OS scope:** Linux + macOS + WSL host-memory signal. No native Windows build
+  in this card.
+- **Tiers:** adaptive percent with absolute floors — warning
+  `max(2 GiB, 20% of total)`, emergency terminate `max(1 GiB, 10%)`, force-kill
+  `max(512 MiB, 5%)`; keep existing MB env overrides and add terminate/force
+  overrides.
+- **Guard runtime:** embedded singleton per-user host coordinator in ORT; no
+  boot/installable daemon.
+- **Pane output:** TUI exit message in each pane + tmux fallback when a TUI is
+  dead/hung; message carries that pane's session id, the explicit ORT
+  memory-guard reason, and the resume command.
+- **Recovery latch:** refuse new ORT launches until available memory recovers
+  above the warning threshold (with a bounded cool-down), then clear
+  automatically.
+
+Remaining refinement work before implementation (do this next, not now):
+
+- Rewrite Summary / Goal / Scope / Design / Acceptance / Verification around the
+  above and remove the advisory-only framing as the answer.
+- Settle the WSL host-memory signal source and freshness (read the standards
+  `~/.cache/opencode/wsl-host-memory` read-only and/or an ORT-owned throttled
+  probe), fail-open behavior when interop is unavailable, and staleness limits.
+- Define exact latch semantics, cool-down, and any explicit override.
+- Define host-wide discovery of ORT TUI + `serve` + plugin children, singleton
+  election/coordination, kill order and grace (servers first, TUIs print, then
+  force-kill), per-pane session-id source, and the tmux fallback mechanism and
+  its limitations.
+- Define cross-platform memory/process APIs and tests (Linux `/proc`, macOS
+  `vm_stat`/`ps`/`lsof`, WSL host signal; no native Windows build).
+- Decide the interaction with `BUG-103`'s per-session cap and whether it remains
+  as a second layer.
+- Confirm non-goals: vanilla `opencode` untouched; no native Windows; standards
+  owns Windows-host RAM policy.
+
+**Next agent:** read this card, finish the refinement into an
+implementation-ready card, then move it out of `refinement`. Do not implement
+from this parked state.
