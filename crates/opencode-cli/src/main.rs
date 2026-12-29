@@ -39,12 +39,21 @@ mod session_memory;
 
 #[derive(Parser)]
 #[command(name = "opencode-modded-rust")]
-#[command(version)]
+#[command(version = VERSION_DISPLAY)]
 #[command(about = "opencode-modded-rust - Rust-native AI coding agent", long_about = None)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
 }
+
+const VERSION_DISPLAY: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("ORT_BUILD_COMMIT_SHORT"),
+    ", ",
+    env!("ORT_BUILD_CHANNEL"),
+    ")"
+);
 
 #[derive(Subcommand)]
 enum Commands {
@@ -293,8 +302,13 @@ enum Commands {
     },
     #[command(about = "Generate OpenAPI specification JSON")]
     Generate,
-    #[command(about = "Show version")]
-    Version,
+    #[command(about = "Show version, build provenance, and install status")]
+    Version {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+        #[arg(long, default_value_t = false)]
+        check: bool,
+    },
 }
 
 #[derive(Clone, Debug, ValueEnum)]
@@ -793,6 +807,71 @@ enum GithubCommands {
         token: Option<String>,
     },
 }
+fn version_identity_json(check: bool) -> anyhow::Result<serde_json::Value> {
+    let config = ort_update::UpdateConfig::from_env();
+    let installed = ort_update::installed_info(&config);
+    let executable = std::env::current_exe()
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned());
+    let mut value = serde_json::json!({
+        "name": "opencode-modded-rust",
+        "version": env!("CARGO_PKG_VERSION"),
+        "commit": env!("ORT_BUILD_COMMIT"),
+        "commit_short": env!("ORT_BUILD_COMMIT_SHORT"),
+        "channel": env!("ORT_BUILD_CHANNEL"),
+        "executable": executable,
+        "install": {
+            "channel": installed.channel.as_str(),
+            "revision": installed.rev,
+            "artifact_installed": installed.artifact_installed,
+            "bin_root": installed.bin_root.to_string_lossy(),
+        },
+    });
+    if check {
+        let latest = ort_update::latest_release(&config).map(|latest| {
+            serde_json::json!({
+                "tag": latest.tag,
+                "version": latest.version,
+                "revision": latest.rev,
+                "channel": latest.channel.as_str(),
+            })
+        });
+        value["latest"] = match latest {
+            Some(latest) => latest,
+            None => serde_json::Value::Null,
+        };
+    }
+    Ok(value)
+}
+
+fn print_version_identity(json: bool, check: bool) -> anyhow::Result<()> {
+    if json {
+        let value = version_identity_json(check)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(());
+    }
+    println!("opencode-modded-rust {}", VERSION_DISPLAY);
+    if check {
+        let config = ort_update::UpdateConfig::from_env();
+        let installed = ort_update::installed_info(&config);
+        let installed_label = match installed.rev.as_deref() {
+            Some(rev) => format!("{rev} (artifact)"),
+            None => "checkout / not managed by ort-install".to_string(),
+        };
+        println!("installed: {installed_label}");
+        match ort_update::latest_release(&config) {
+            Some(latest) => println!(
+                "latest ({}): {} ({})",
+                latest.channel.as_str(),
+                latest.tag,
+                latest.rev
+            ),
+            None => println!("latest: unavailable"),
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     opencode_tui::trace::mark_process_start();
@@ -1065,8 +1144,14 @@ async fn main() -> anyhow::Result<()> {
         Some(Commands::Generate) => {
             handle_generate_command().await?;
         }
-        Some(Commands::Version) => {
-            println!("opencode-modded-rust {}", env!("CARGO_PKG_VERSION"));
+        Some(Commands::Version { json, check }) => {
+            if check {
+                tokio::task::spawn_blocking(move || print_version_identity(json, check))
+                    .await
+                    .map_err(|error| anyhow::anyhow!("version check task failed: {error}"))??;
+            } else {
+                print_version_identity(json, check)?;
+            }
         }
         None => {
             run_tui(
@@ -8853,7 +8938,45 @@ mod tests {
     #[test]
     fn version_subcommand_still_parses() {
         let cli = Cli::try_parse_from(["opencode-modded-rust", "version"]).unwrap();
-        assert!(matches!(cli.command, Some(Commands::Version)));
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Version {
+                json: false,
+                check: false
+            })
+        ));
+        let cli =
+            Cli::try_parse_from(["opencode-modded-rust", "version", "--json", "--check"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Version {
+                json: true,
+                check: true
+            })
+        ));
+    }
+
+    #[test]
+    fn version_display_includes_build_provenance() {
+        assert!(VERSION_DISPLAY.contains(env!("CARGO_PKG_VERSION")));
+        assert!(VERSION_DISPLAY.contains(env!("ORT_BUILD_COMMIT_SHORT")));
+        assert!(VERSION_DISPLAY.contains(env!("ORT_BUILD_CHANNEL")));
+        let rendered = match Cli::try_parse_from(["opencode-modded-rust", "--version"]) {
+            Err(err) => err.to_string(),
+            Ok(_) => panic!("--version should display version"),
+        };
+        assert!(rendered.contains(VERSION_DISPLAY), "rendered: {rendered}");
+    }
+
+    #[test]
+    fn version_identity_json_exposes_commit_and_channel() {
+        let value = version_identity_json(false).expect("version json");
+        assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(value["commit"], env!("ORT_BUILD_COMMIT"));
+        assert_eq!(value["commit_short"], env!("ORT_BUILD_COMMIT_SHORT"));
+        assert_eq!(value["channel"], env!("ORT_BUILD_CHANNEL"));
+        assert!(value["install"].is_object());
+        assert!(value.get("latest").is_none());
     }
 
     #[test]

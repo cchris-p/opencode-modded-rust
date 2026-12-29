@@ -13,8 +13,8 @@ target `refs/heads/main`). Source of truth: `docs/main-ruleset.json`.
 - block deletes and force pushes on `main`;
 - require a pull request (no approving review required); dismiss stale approvals on new
   pushes; require conversation resolution;
-- require the status checks `fmt`, `check`, `clippy`, `test`, `native (ubuntu-22.04)`, and
-  `release-source`;
+- require the status checks `fmt`, `check`, `clippy`, `test`, `native (ubuntu-22.04)`,
+  `release-source`, and `release-preflight`;
 - require branches to be up to date before merge (`strict_required_status_checks_policy`);
 - no bypass actors (administrators are included).
 
@@ -52,9 +52,12 @@ Use for every PR from `development` to `main`:
 
 - [ ] `development` is green and current; the merge commit is the intended release tip.
 - [ ] Required checks are green (`fmt`, `check`, `clippy`, `test`, `native (ubuntu-22.04)`,
-      `release-source`).
+      `release-source`, `release-preflight`).
 - [ ] Conversations resolved (review not required by the ruleset).
-- [ ] `[workspace.package] version` is bumped if `v<version>` already exists.
+- [ ] `[workspace.package] version` is ahead of the latest `v*` release and `v<version>`
+      does not already exist (`release-preflight` enforces this; bump-after-release should
+      already have advanced `development`).
+- [ ] Release PR body has `## Summary`, `## Verification`, and `## Risks` / deploy notes.
 - [ ] The owner explicitly confirmed this specific release (a bare "update main" is not
       confirmation).
 - [ ] After merge: confirm the `Release` workflow published the `v<version>` release and its

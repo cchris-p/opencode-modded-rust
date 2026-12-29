@@ -5,7 +5,7 @@ priority: "P1"
 type: "chore"
 area: "INFRA"
 spec: "docs/release-deployment.md"
-status: "todo"
+status: "doing"
 created: "2026-12-29"
 updated: "2026-12-29"
 ---

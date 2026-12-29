@@ -96,6 +96,8 @@ jobs:
       # Native is off for this fast job; `opencode-cli` defaults to the native
       # provider, so it is covered by the `native` job instead of excluded here
       # silently.
+      - name: Release tool tests
+        run: python3 -m unittest discover -s scripts/tests -v
       - run: SCOPEMUX_SKIP_NATIVE_BUILD=1 cargo test --workspace --exclude opencode-cli -- --test-threads=1
 
   native:

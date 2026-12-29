@@ -88,6 +88,9 @@ jobs:
         run: bash scripts/package-native-artifacts.sh --no-fetch --out native-dist
 
       - name: Build CLI binary (release)
+        env:
+          ORT_BUILD_COMMIT: ${{ github.sha }}
+          ORT_BUILD_CHANNEL: preview
         run: cargo build --release -p opencode-cli
 
       # INFRA-008: prove the published binary carries its own query set and
@@ -108,6 +111,7 @@ jobs:
             echo "published binary embeds a build-machine query path" >&2
             exit 1
           fi
+          "$binary" version --json | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d["channel"] == "preview", d; assert d["commit"] == os.environ["GITHUB_SHA"], d'
 
       - name: Package CLI binary
         run: |

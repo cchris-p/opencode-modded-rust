@@ -14,18 +14,58 @@ manual interim step and record it on the release.
   Explicit opt-in only (`ort-install --channel preview` /
   `OPENCODE_RUST_CHANNEL=preview`). Never auto-deployed to the fleet.
 
+## Version Identity And Development Vs Release (`INFRA-020`)
+
+Merging a change to `development` does **not** release or deploy it. Only a `main`
+release publish followed by the fleet deploy ships a change. Use these commands to
+confirm what a binary actually contains:
+
+```bash
+opencode-modded-rust version              # version (short commit, build channel)
+opencode-modded-rust version --json       # version, commit, channel, install info
+opencode-modded-rust version --check      # also latest published release tag/rev
+```
+
+Build provenance is embedded at compile time: `ORT_BUILD_COMMIT` / `ORT_BUILD_CHANNEL`
+in release/preview CI, or the local git commit and checkout/development channel. Stable
+release artifacts report `stable`; the rolling `native-artifacts` preview reports
+`preview`; local development builds report `development`/`checkout`. To verify whether an
+installed build includes a specific merge, compare its reported commit against the merge
+commit (or the release manifest commit) with `git merge-base --is-ancestor`.
+
+Version discipline is **bump-after-release**: the release workflow advances
+`development` to the next patch version after a `main` release publishes, so
+`development` never advertises the already-released semver. Before the next release, run
+the preflight (it also runs as the required `release-preflight` check on `main` PRs):
+
+```bash
+printf '%s' "$PR_BODY" > /tmp/pr-body.md
+python3 scripts/release_tools.py preflight --base-ref origin/main --pr-body-file /tmp/pr-body.md
+```
+
+The preflight fails when the workspace version is not ahead of the latest `v*` tag on
+`main`, when `v<version>` already exists, when `origin/main..HEAD` is empty, or when
+the release PR body lacks `## Summary`, `## Verification`, or `## Risks` sections.
+
 ## Cut A Stable Release
 
 1. Confirm `development` is green and current: the required CI suite passes, and
    `git -C <checkout> log --oneline -1 origin/development` matches the intended tip.
-2. Open the release PR `development -> main`. Title it with the version.
-3. Wait for the required checks (fmt, check, clippy, test, native, smoke) and an approving
-   review. Do not merge on a red or missing check.
+   Confirm `development`'s workspace version is already the next patch ahead of the latest
+   release (the post-release bump job should have advanced it).
+2. Open the release PR `development -> main`. Title it with the version. Include
+   `## Summary`, `## Verification`, and `## Risks` (or `## Risks And Deploy Notes`),
+   plus the included PRs/board items and the verification results.
+3. Wait for the required checks (`fmt`, `check`, `clippy`, `test`, `native`, `smoke`,
+   `release-source`, `release-preflight`) and an approving review. Do not merge on a red
+   or missing check.
 4. **Owner gate**: the owner must explicitly confirm this specific release. "Update main"
    alone is not confirmation.
 5. Merge the release PR. The release workflow (`.github/workflows/release.yml`, `INFRA-011`)
    builds and publishes the immutable `v<version>` release with Linux + macOS assets,
-   checksums, `.rev` sidecars, manifest, and release notes.
+   checksums, `.rev` sidecars, manifest, and release notes, then advances `development` to
+   the next patch version (`chore(release): start next development version`). The release
+   publish is idempotent and still rejects an existing tag pointed at a different commit.
 6. Confirm the release manifest and all assets are present before deployment starts.
 
 ### macOS build: hosted default, self-hosted fallback (`INFRA-018`)
@@ -144,6 +184,8 @@ For each machine, `INFRA-014` verifies:
 
 ```bash
 opencode-modded-rust version
+opencode-modded-rust version --json           # version, commit, channel, install info
+opencode-modded-rust version --check          # compare with latest published release
 opencode-modded-rust debug scopemux-queries   # resolves a dir containing rust/docstrings.scm
 ```
 

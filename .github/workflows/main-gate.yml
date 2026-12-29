@@ -33,3 +33,25 @@ jobs:
             exit 1
           fi
           echo "release PR source ok: development -> main"
+
+  release-preflight:
+    name: release-preflight
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Run release preflight
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags --force
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          python3 scripts/release_tools.py preflight \
+            --base-ref origin/main \
+            --pr-body-file "$RUNNER_TEMP/pr-body.md"

@@ -57,6 +57,19 @@ these rules is tracked by `INFRA-009` through `INFRA-015`.
     deploy driver and to operators for pins and rollback.
 13. **Verification is read-only and bounded.** It never mutates task state, session data, or
     user files.
+14. **Build identity is unambiguous.** Every binary reports its semver with the build
+    commit and build channel (stable release vs preview/development/checkout). A stable
+    release artifact and an unreleased development/preview build must never be
+    indistinguishable by version output; `version --json` exposes the provenance fields.
+15. **Development never advertises a released version.** Publishing a `main` release
+    advances `development`'s workspace version to the next patch. A release PR must pass
+    the pre-merge preflight (version ahead of the latest release, `v<version>` absent,
+    non-empty range, and Summary/Verification/Risks body); a missing or stale version is
+    rejected before merge, not only by the late publish guard.
+16. **A development merge is not a release or a deploy.** A change is released only when
+    it is in a published `v<version>` release from `main`, and deployed only when the
+    fleet deploy verifies the manifest commit on the machine. Status notes and support
+    responses must state which of those three states applies.
 
 ## Human And Admin Gates
 
