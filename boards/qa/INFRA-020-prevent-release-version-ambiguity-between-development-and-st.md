@@ -100,3 +100,11 @@ Stable `v0.1.32` was released on 2026-12-27 before FEAT-109 merged to developmen
 - Docs/invariants updated: `docs/release-deployment.md`, `docs/main-protection.md`, `invariants/release-deployment.md` (development merge != release != deploy; bump-after-release; preflight; version commands).
 - Full PR CI passed (`fmt`, `check`, `clippy`, `test`, `native (ubuntu-22.04)`); advisory macOS preview build failed for known hosted-runner capacity, unrelated.
 - Ready for QA on merged `development`.
+
+## Follow-up Release Validation (2026-12-29)
+
+- Follow-up fix PR #339 (`9b250fd`) moved the post-release development bump into the `publish` job because the separate `advance_development` job was skipped on the v0.1.33 run even though `publish` succeeded. Development was manually advanced `0.1.33 -> 0.1.34` (`f33c160`) after the release; future releases use the fixed workflow.
+- v0.1.33 released via PR #338 (merge `1991689`); Release workflow published immutable `v0.1.33` with Linux/macOS CLI + native assets, checksums, `.rev` sidecars, and `release-manifest.json`.
+- Fleet deploy: `standards-deploy-ort-poll` installed `1991689` across all active machines; state is `v0.1.33 1991689937d26cce69e21e85d2a23e5722d2812d` with all machines verified.
+- lapis verification: `opencode-modded-rust version` -> `opencode-modded-rust 0.1.33 (1991689, stable)`; `version --json` shows channel stable, commit/rev `1991689...`, artifact installed, requested channel stable; `version --check` reports latest stable `v0.1.33 (1991689...)`; `models deepseek` emits no models (FEAT-109 exclusion working).
+- Applied the updated `main` ruleset (`26794977`) from `docs/main-ruleset.json`; `release-preflight` is now a required check alongside the existing checks.
