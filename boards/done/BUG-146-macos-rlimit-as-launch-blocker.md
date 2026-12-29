@@ -1,5 +1,3 @@
-development
-## development...origin/development
 ---
 id: "BUG-146"
 title: "macOS finite RLIMIT_AS rejection aborts every ORT launch with EINVAL"
@@ -7,7 +5,7 @@ priority: "P0"
 type: "bug"
 area: "BUG"
 spec: "crates/opencode-plugin/src/memory.rs; crates/opencode-cli/src/main.rs; docs/per-host-session-limits.md; standards OPS-023"
-status: "qa"
+status: "done"
 created: "2026-12-29"
 updated: "2026-12-29"
 ---
@@ -59,10 +57,13 @@ Make the macOS `RLIMIT_AS` bound best-effort:
 - Before fix, the same pane and limit produced `Error: Invalid argument (os error 22)`; after fix, the TUI starts and completes a turn.
 - The macOS EINVAL classification test is compiled only on macOS CI; Linux tests confirm the non-macOS branch still propagates errors.
 
-## Release
+## Release and deploy (2026-12-29)
 
-- The fix is on `development` at `c230e5d` and is installed on `lapis` at that exact preview revision.
-- Stable fleet deployment requires a `v0.1.34` release (`development -> main`) and the owner's explicit confirmation for that release (`invariants/release-deployment.md`).
+- `v0.1.34` release PR #342 merged as `cf1c805`; the release published Linux + macOS assets, checksums, `.rev` sidecars, and `release-manifest.json`.
+- Fleet deploy `standards-deploy-ort --rev cf1c805...` verified every active machine: jasper, webapps, matrillobase1, matrillosub1, moldavite, dreamxs, j8rsxy/lapis, panda-express. `xp-farmer` is active but unreachable and was skipped; provision via `standards-ssh-mesh` or mark its lifecycle pending.
+- `lapis` is back on the stable channel: `0.1.34 (cf1c805, stable)`.
+- Stable first-prompt verification on `lapis` with `OPENCODE_SESSION_MEMORY_MAX_MB=8192`: `Reply with exactly: ORT_OK` -> `ORT_OK` (24.0K context, 105 tok/s, 7.6s).
+- Deploy report: `/home/matrillo/.local/share/ort/deploy-reports/standards-deploy-ort-20261229T141645Z.tsv`.
 
 ## Related
 
