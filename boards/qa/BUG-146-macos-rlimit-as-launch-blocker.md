@@ -1,3 +1,5 @@
+development
+## development...origin/development
 ---
 id: "BUG-146"
 title: "macOS finite RLIMIT_AS rejection aborts every ORT launch with EINVAL"
@@ -5,7 +7,7 @@ priority: "P0"
 type: "bug"
 area: "BUG"
 spec: "crates/opencode-plugin/src/memory.rs; crates/opencode-cli/src/main.rs; docs/per-host-session-limits.md; standards OPS-023"
-status: "doing"
+status: "qa"
 created: "2026-12-29"
 updated: "2026-12-29"
 ---
@@ -50,8 +52,17 @@ Make the macOS `RLIMIT_AS` bound best-effort:
 
 ## Verification
 
-- Failing pane before fix: `astrology:0.0`, `TERM=tmux-256color`, 49x166, `OPENCODE_SESSION_MEMORY_MAX_MB=8192` -> EINVAL.
-- After fix: same pane with the limit enabled -> TUI starts, first prompt accepted.
+- 2026-12-29: PR #341 CI green (`fmt`, `clippy`, `check`, `test`, `native (ubuntu-22.04)`).
+- 2026-12-29: merged to `development` as `c230e5d`; the rolling `native-artifacts` release published the `darwin-aarch64` preview at that revision.
+- 2026-12-29: installed exact rev `c230e5d` on `lapis` with `OPENCODE_SESSION_MEMORY_MAX_MB=8192`.
+- First prompt accepted: sent `Reply with exactly: ORT_OK`; the agent responded `ORT_OK` (23.9K context, 61 tok/s, 4.6s).
+- Before fix, the same pane and limit produced `Error: Invalid argument (os error 22)`; after fix, the TUI starts and completes a turn.
+- The macOS EINVAL classification test is compiled only on macOS CI; Linux tests confirm the non-macOS branch still propagates errors.
+
+## Release
+
+- The fix is on `development` at `c230e5d` and is installed on `lapis` at that exact preview revision.
+- Stable fleet deployment requires a `v0.1.34` release (`development -> main`) and the owner's explicit confirmation for that release (`invariants/release-deployment.md`).
 
 ## Related
 
