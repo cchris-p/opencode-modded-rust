@@ -74,6 +74,9 @@ jobs:
           echo "SCOPEMUX_PREBUILT_DIR=$PWD/$stage" >> "$GITHUB_ENV"
 
       - name: Build CLI (release) against the prebuilt bundle
+        env:
+          ORT_BUILD_COMMIT: ${{ github.sha }}
+          ORT_BUILD_CHANNEL: stable
         run: cargo build --release -p opencode-cli
 
       # INFRA-008: the published binary must carry its own query set.
@@ -94,6 +97,7 @@ jobs:
             echo "release binary embeds a build-machine query path" >&2
             exit 1
           fi
+          "$binary" version --json | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d["channel"] == "stable", d; assert d["commit"] == os.environ["GITHUB_SHA"], d'
 
       - name: Package CLI asset
         run: |
@@ -158,6 +162,9 @@ jobs:
           echo "SCOPEMUX_PREBUILT_DIR=$PWD/$stage" >> "$GITHUB_ENV"
 
       - name: Build CLI (release) against the prebuilt bundle
+        env:
+          ORT_BUILD_COMMIT: ${{ github.sha }}
+          ORT_BUILD_CHANNEL: stable
         run: cargo build --release -p opencode-cli
 
       # INFRA-008: the published binary must carry its own query set.
@@ -178,6 +185,7 @@ jobs:
             echo "release binary embeds a build-machine query path" >&2
             exit 1
           fi
+          "$binary" version --json | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d["channel"] == "stable", d; assert d["commit"] == os.environ["GITHUB_SHA"], d'
 
       - name: Package CLI asset
         run: |
@@ -245,6 +253,9 @@ jobs:
           echo "SCOPEMUX_PREBUILT_DIR=$PWD/$stage" >> "$GITHUB_ENV"
 
       - name: Build CLI (release) against the prebuilt bundle
+        env:
+          ORT_BUILD_COMMIT: ${{ github.sha }}
+          ORT_BUILD_CHANNEL: stable
         run: cargo build --release -p opencode-cli
 
       # INFRA-008: the published binary must carry its own query set.
@@ -265,6 +276,7 @@ jobs:
             echo "release binary embeds a build-machine query path" >&2
             exit 1
           fi
+          "$binary" version --json | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d["channel"] == "stable", d; assert d["commit"] == os.environ["GITHUB_SHA"], d'
 
       - name: Package CLI asset
         run: |
@@ -293,6 +305,9 @@ jobs:
   publish:
     name: publish
     needs: [build_linux, build_macos, build_macos_fallback]
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
     # INFRA-018: run even when a macOS leg failed/was cancelled, but only if the
     # Linux leg succeeded and at least one macOS leg produced the asset.
     if: >-
@@ -469,3 +484,47 @@ jobs:
             ls -1 dist
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  advance_development:
+    name: advance development version
+    needs: publish
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'push' &&
+      needs.publish.result == 'success'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: development
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Bump development to the next patch version
+        env:
+          RELEASED_VERSION: ${{ needs.publish.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            git fetch origin development
+            git reset --hard origin/development
+            python3 scripts/release_tools.py bump-dev --after-release "$RELEASED_VERSION"
+            if git diff --quiet -- Cargo.toml Cargo.lock; then
+              echo "development is already ahead of v$RELEASED_VERSION"
+              exit 0
+            fi
+            next_version="$(python3 -c 'import sys; sys.path.insert(0, "scripts"); import release_tools as r; from pathlib import Path; print(r.read_workspace_version(Path.cwd()))')"
+            git add Cargo.toml Cargo.lock
+            git commit -m "chore(release): start next development version $next_version"
+            if git push origin HEAD:development; then
+              echo "advanced development to $next_version"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "failed to push next development version after 3 attempts" >&2
+          exit 1

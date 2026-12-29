@@ -49,6 +49,9 @@
           },
           {
             "context": "release-source"
+          },
+          {
+            "context": "release-preflight"
           }
         ]
       }
