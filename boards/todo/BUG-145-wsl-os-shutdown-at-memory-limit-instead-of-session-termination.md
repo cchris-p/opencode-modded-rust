@@ -678,6 +678,38 @@ This card is implementation-ready. Work it as a normal `board-item-to-pr` on
 7. **If the design must change during implementation, update this card first**
    and keep the acceptance criteria truthful; do not silently narrow it.
 
+## Planning audit — 2026-12-29
+
+Cross-checked this card against `invariants/`, `wiki/cli-surface.md`, `docs/`,
+`README.md`, and the related `FEAT-090`/`BUG-103`/`FEAT-106` cards.
+
+- **Contract conflict found:** `invariants/runtime-lifecycle.md` and
+  `wiki/cli-surface.md` both state that only an explicit detach leaves a
+  launched server alive. The guard terminates detached servers too. This card
+  now scopes both amendments and records the owner-confirmation gate in §9.1;
+  the normative guarantee was not edited in this audit.
+- **QA rulebook gap found:** `invariants/qa/README.md` §Session Resource
+  Containment documents only the BUG-103 bound. The guard QA (forced emergency,
+  pane notice, refusal/recovery) was missing from this card's scope; it is now
+  required.
+- **Single source of truth tightened:** process discovery must live in
+  `memory_guard::proc` and `server_lifecycle` must delegate, with an agreement
+  test; the earlier "where practical" wording could have produced two
+  definitions of an ORT process.
+- **Telemetry boundary clarified:** guard events are not `cap_breach`; FEAT-106
+  rollups remain unchanged unless a separate additive follow-up is filed.
+- **Stale status fixed:** `FEAT-106` referenced `FEAT-090` as `qa`; it is `done`.
+- **Stale evidence pointers fixed:** brittle line numbers in
+  `invariants/runtime-lifecycle.md` and `wiki/cli-surface.md` were replaced with
+  symbol references (no rule changes).
+- **Aligned, no action:** `FEAT-090` is correctly advisory history;
+  `BUG-103` remains the second layer; `docs/per-host-session-limits.md` and
+  FEAT-106's optional standards-side per-session-bound recommendation do not
+  conflict with the guard.
+- **Board observation, not a contradiction:** the board has 109 `qa` and 0
+  `doing` cards; the QA invariant's 90-day backstop is not being applied
+  visibly. No card was created or moved for this in the audit.
+
 ## Disposition
 
 Ready for implementation. The original attribution question (ORT scope breach
