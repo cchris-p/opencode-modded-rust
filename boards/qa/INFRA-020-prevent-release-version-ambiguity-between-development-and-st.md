@@ -5,7 +5,7 @@ priority: "P1"
 type: "chore"
 area: "INFRA"
 spec: "docs/release-deployment.md"
-status: "doing"
+status: "qa"
 created: "2026-12-29"
 updated: "2026-12-29"
 ---
@@ -88,3 +88,15 @@ Stable `v0.1.32` was released on 2026-12-27 before FEAT-109 merged to developmen
 - `INFRA-011`, `INFRA-012`, `INFRA-013`, `INFRA-014`, `INFRA-016` - release/deploy automation
 - `CLI-017` - `--version` surface (version provenance follow-up noted there)
 - `boards/qa/add-version-flag-to-ort-and-omr.md`
+
+## Dev Notes (2026-12-29)
+
+- Implemented on `feat/INFRA-020-release-provenance`, merged to `development` in PR #337 (merge `6b79833`, commit `49267bd`).
+- Build provenance: `crates/opencode-cli/build.rs` embeds `ORT_BUILD_COMMIT` / `ORT_BUILD_COMMIT_SHORT` / `ORT_BUILD_CHANNEL` (env override, else git). `--version` and `version` print `semver (short-commit, channel)`; `version --json` exposes version/commit/channel/executable/install info; `version --check` additionally resolves the latest published release tag/revision via `opencode_util::update::latest_release` (blocking call runs under `spawn_blocking`).
+- Release/preview CI inject `ORT_BUILD_CHANNEL=stable` / `preview` and `ORT_BUILD_COMMIT=$GITHUB_SHA`; release and native-artifacts smoke tests assert the built binary's provenance.
+- Post-release development version: `scripts/release_tools.py bump-dev --after-release <version>` advances `[workspace.package]` + workspace `Cargo.lock` entries to the next patch; `release.yml` adds `advance_development` after successful `publish` (idempotent when development is already ahead, fetch/reset retry on push race).
+- Release preflight: `scripts/release_tools.py preflight --base-ref origin/main --pr-body-file ...` rejects version not ahead of latest reachable `v*` release, existing target `v<version>` tag, empty range, or PR body missing `## Summary` / `## Verification` / `## Risks`. Wired as `release-preflight` on `main`-targeting PRs in `main-gate.yml`; `docs/main-ruleset.json` updated to require the context (apply after the workflow is on `main`).
+- Tests: `scripts/tests/test_release_tools.py` (6 pass, run in CI `test` job), `opencode-cli` provenance tests (3 new; full 64 pass), local binary smoke proved checkout provenance and latest-release check.
+- Docs/invariants updated: `docs/release-deployment.md`, `docs/main-protection.md`, `invariants/release-deployment.md` (development merge != release != deploy; bump-after-release; preflight; version commands).
+- Full PR CI passed (`fmt`, `check`, `clippy`, `test`, `native (ubuntu-22.04)`); advisory macOS preview build failed for known hosted-runner capacity, unrelated.
+- Ready for QA on merged `development`.
