@@ -31,8 +31,17 @@ pub fn session_memory_max_bytes() -> Option<u64> {
 /// This is a per-process ceiling, not aggregate: each plugin host gets its own
 /// limit. On Linux the primary bound is the transient systemd scope, so this is
 /// defense-in-depth; on macOS it is the only mechanism.
+///
+/// A rejected bound is best-effort: macOS rejects a finite `RLIMIT_AS` with
+/// `EINVAL` on some versions (observed on macOS 26), and that must never abort
+/// the launch. Other errors are still propagated.
 #[cfg(unix)]
 pub fn set_address_space_limit(bytes: u64) -> std::io::Result<()> {
+    try_set_address_space_limit(bytes).map(|_| ())
+}
+
+#[cfg(unix)]
+fn try_set_address_space_limit(bytes: u64) -> std::io::Result<bool> {
     let limit = libc::rlimit {
         rlim_cur: bytes as libc::rlim_t,
         rlim_max: bytes as libc::rlim_t,
@@ -40,9 +49,36 @@ pub fn set_address_space_limit(bytes: u64) -> std::io::Result<()> {
     // SAFETY: called from `pre_exec` in the forked child; `setrlimit` is
     // async-signal-safe.
     if unsafe { libc::setrlimit(libc::RLIMIT_AS, &limit) } != 0 {
-        return Err(std::io::Error::last_os_error());
+        let err = std::io::Error::last_os_error();
+        if address_space_limit_unsupported(&err) {
+            warn_address_space_limit_unsupported();
+            return Ok(false);
+        }
+        return Err(err);
     }
-    Ok(())
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn address_space_limit_unsupported(err: &std::io::Error) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        err.raw_os_error() == Some(libc::EINVAL)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+#[cfg(unix)]
+fn warn_address_space_limit_unsupported() {
+    const MSG: &[u8] = b"opencode: per-session memory limit is not enforced on this platform (setrlimit RLIMIT_AS rejected); continuing without it\n";
+    // SAFETY: `write` is async-signal-safe and this runs in the forked child.
+    unsafe {
+        let _ = libc::write(libc::STDERR_FILENO, MSG.as_ptr().cast(), MSG.len());
+    }
 }
 
 #[cfg(test)]
@@ -57,5 +93,21 @@ mod tests {
         assert_eq!(parse_session_memory_max_mb(Some("")), None);
         assert_eq!(parse_session_memory_max_mb(Some("abc")), None);
         assert_eq!(parse_session_memory_max_mb(None), None);
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    #[test]
+    fn macos_einval_is_best_effort() {
+        let einval = std::io::Error::from_raw_os_error(libc::EINVAL);
+        assert!(address_space_limit_unsupported(&einval));
+        let eperm = std::io::Error::from_raw_os_error(libc::EPERM);
+        assert!(!address_space_limit_unsupported(&eperm));
+    }
+
+    #[cfg(all(test, not(target_os = "macos")))]
+    #[test]
+    fn non_macos_errors_are_not_swallowed() {
+        let einval = std::io::Error::from_raw_os_error(libc::EINVAL);
+        assert!(!address_space_limit_unsupported(&einval));
     }
 }
