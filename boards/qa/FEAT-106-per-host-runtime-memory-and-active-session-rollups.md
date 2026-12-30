@@ -212,7 +212,7 @@ structured fields.
   per-session memory cap and `session_memory_max_mb`).
 - `FEAT-101` — paginated/bounded session transcript (done; loaded-history
   fields in runtime samples).
-- `FEAT-090` — two-level memory pressure warnings (qa; TUI system-memory
+- `FEAT-090` — two-level memory pressure warnings (done; TUI system-memory
   signal, distinct from process RSS sampling).
 - Cross-repo: `~/standards/opencode/host-limits.json` and
   `~/standards/docs/agent-session-cap.md` (`OPS-007`); policy edit stays

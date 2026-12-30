@@ -8,8 +8,9 @@ Canonical current/target behavior for the CLI/TUI launch, detach, attach, and se
 - Covers runtime ownership of lifecycle state, explicit stage transitions, and the rule that leaving a
   session view never cancels background execution.
 - Covers `ort` TUI launch and the explicit `/detach` + `opencode attach` reattachment paths.
-- Sources: `crates/opencode-cli/src/main.rs` (`LocalTuiServer`, `:959-989,973-976`),
-  `crates/opencode-tui/src/app/app.rs:345-346`, `crates/opencode-tui/src/command.rs:382-389`,
+- Sources: `crates/opencode-cli/src/main.rs` (`LocalTuiServer`),
+  `crates/opencode-tui/src/app/app.rs` (`TuiExit` exit mapping),
+  `crates/opencode-tui/src/command.rs` (`/detach`),
   board items `CLI-003`/`CLI-004`/`CLI-005` (`done`), and `wiki/cli-surface.md`.
 
 ## Invariants

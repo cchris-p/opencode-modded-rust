@@ -21,6 +21,11 @@
 - Project extension: `.opencode/opencode.jsonc` / `.opencode/opencode.json`
 - Global: `~/.config/opencode/opencode.jsonc` (or `.json`)
 
+When both a global `opencode.jsonc` and `opencode.json` exist, both are loaded:
+`.jsonc` first, then `.json`, so the generated `opencode.json` wins scalar keys
+while list keys such as `disabled_providers` still merge. A stale legacy
+`.jsonc` can therefore no longer shadow the managed `.json` (BUG-147).
+
 ## TUI display defaults (`tui`)
 
 Display toggles can be declared under `tui` in `opencode.json{,c}` and act as
