@@ -5,9 +5,9 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: "invariants/opencode-config-centralized.md"
-status: "qa"
+status: "done"
 created: "2026-12-26"
-updated: "2026-12-26"
+updated: "2026-12-30"
 ---
 
 # Exclude providers at both project-local and global (fleet) config levels
@@ -163,3 +163,21 @@ mkdir -p /tmp/feat109 && printf '%s' '{"disabled_providers":["deepseek"]}' \
   `models novita-ai` are empty, `models sail` still lists models. `session/run`
   never starts for an excluded active provider; the request returns the explicit
   exclusion error instead of hanging.
+
+## Fleet QA closeout (2026-12-30)
+
+- FEAT-109 shipped in `v0.1.34` and is deployed to every reachable active
+  machine. The fleet report that opened this follow-up was a separate
+  config-precedence defect, tracked and fixed as `BUG-147` (a stale global
+  `opencode.jsonc` shadowed the generated `opencode.json`; loader now loads
+  both).
+- After `v0.1.35` (`2ee05f9`) deployed, every reachable active machine reports
+  `0.1.35 (2ee05f9, stable)` and returns 0 models for both `deepseek` and
+  `novita-ai`.
+- Recurrence QA: re-created a schema-only global `opencode.jsonc` on `jasper`
+  and `webapps` under v0.1.35; both still hid `deepseek` and `novita-ai`, then
+  the temporary file was removed.
+- `xp-farmer` remains active but SSH-unreachable; it is reported/skipped by the
+  deploy and has not been verified.
+- Evidence: `/home/matrillo/.local/share/ort/deploy-reports/standards-deploy-ort-20261230T163003Z.tsv`,
+  `boards/done/BUG-147-legacy-global-jsonc-shadows-generated-json.md`.
