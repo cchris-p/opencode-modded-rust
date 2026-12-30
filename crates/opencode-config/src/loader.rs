@@ -194,11 +194,15 @@ impl ConfigLoader {
     pub fn load_global(&mut self) -> Result<()> {
         let global_config_path = get_global_config_path();
 
+        // Load every existing global config file instead of stopping at the
+        // first extension. A stale legacy `opencode.jsonc` must not shadow the
+        // generated `opencode.json`: the fleet writes `disabled_providers` and
+        // other managed keys to `.json`, so `.json` is applied last and wins
+        // for scalar keys while list keys still merge (BUG-147).
         for ext in &["jsonc", "json"] {
             let path = global_config_path.with_extension(ext);
             if path.exists() {
                 self.load_from_file(&path)?;
-                break;
             }
         }
 
@@ -1987,7 +1991,9 @@ pub fn model_hierarchy_write_path_for(project_dir: &Path, global_base: &Path) ->
     if project_jsonc.exists() {
         return project_jsonc;
     }
-    for ext in ["jsonc", "json"] {
+    // Match `load_global` precedence: when both files exist the generated
+    // `.json` is applied last and wins, so persistence must target it too.
+    for ext in ["json", "jsonc"] {
         let candidate = global_base.with_extension(ext);
         if candidate.exists() {
             return candidate;
@@ -2148,6 +2154,70 @@ mod tests {
         assert_eq!(
             select_global_config_path(&home.path, &platform),
             platform.join("opencode/opencode")
+        );
+    }
+
+    #[test]
+    fn load_global_merges_json_over_jsonc_when_both_exist() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let old_home = std::env::var_os("HOME");
+        let old_config = std::env::var_os("OPENCODE_CONFIG");
+        let old_content = std::env::var_os("OPENCODE_CONFIG_CONTENT");
+        std::env::remove_var("OPENCODE_CONFIG");
+        std::env::remove_var("OPENCODE_CONFIG_CONTENT");
+
+        let temp = TestDir::new("opencode_config_global_jsonc_and_json");
+        let home = temp.path.join("home");
+        let config_dir = home.join(".config/opencode");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            config_dir.join("opencode.jsonc"),
+            r#"{"model":"jsonc/model","disabled_providers":["novita-ai"]}"#,
+        )
+        .unwrap();
+        fs::write(
+            config_dir.join("opencode.json"),
+            r#"{"model":"json/model","disabled_providers":["deepseek"]}"#,
+        )
+        .unwrap();
+        std::env::set_var("HOME", &home);
+
+        let result = {
+            let mut loader = ConfigLoader::new();
+            loader.load_global().map(|_| {
+                (
+                    loader.config().disabled_providers.clone(),
+                    loader.config().model.clone(),
+                )
+            })
+        };
+
+        if let Some(value) = old_home {
+            std::env::set_var("HOME", value);
+        } else {
+            std::env::remove_var("HOME");
+        }
+        if let Some(value) = old_config {
+            std::env::set_var("OPENCODE_CONFIG", value);
+        } else {
+            std::env::remove_var("OPENCODE_CONFIG");
+        }
+        if let Some(value) = old_content {
+            std::env::set_var("OPENCODE_CONFIG_CONTENT", value);
+        } else {
+            std::env::remove_var("OPENCODE_CONFIG_CONTENT");
+        }
+
+        let (disabled_providers, model) = result.unwrap();
+        assert_eq!(
+            disabled_providers,
+            vec!["novita-ai".to_string(), "deepseek".to_string()],
+            "a legacy opencode.jsonc must not shadow the generated opencode.json"
+        );
+        assert_eq!(
+            model.as_deref(),
+            Some("json/model"),
+            "the generated opencode.json must win scalar keys"
         );
     }
 
@@ -3357,7 +3427,8 @@ theme = "dark"
         let global_base = select_global_config_path(&home.path, &platform);
         assert_eq!(
             model_hierarchy_write_path_for(&project.path, &global_base),
-            xdg_jsonc
+            xdg_json,
+            "when both exist, the generated json is applied last and is the write target"
         );
 
         let empty_home = TestDir::new("hierarchy_global_default");
