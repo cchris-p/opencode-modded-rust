@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "crates/opencode-config/src/loader.rs; docs/opencode-config.md; FEAT-109"
-status: "qa"
+status: "done"
 created: "2026-12-30"
 updated: "2026-12-30"
 ---
@@ -89,3 +89,22 @@ silent shadowing if a `.jsonc` reappears.
   (same build and commit on affected and unaffected machines).
 - `BUG-010` - config precedence model/default issues (same subsystem).
 - Standards `opencode-config` generation writes `~/.config/opencode/opencode.json`.
+
+## Release, deploy, and QA (2026-12-30)
+
+- Release PR #344 (`v0.1.35`) merged to `main` as `2ee05f9`; immutable release
+  `v0.1.35` published with Linux + macOS assets, checksums, `.rev` sidecars,
+  `release-manifest.json`, and the native bundles.
+- Development advanced to `0.1.36` after publish (`f618535`).
+- Fleet deploy `standards-deploy-ort-poll` installed `2ee05f92…` on every
+  reachable active machine: jasper, webapps, matrillobase1, matrillosub1,
+  moldavite, dreamxs, j8rsxy/lapis, panda-express all report
+  `0.1.35 (2ee05f9, stable)`. `xp-farmer` is active but unreachable and was
+  skipped as before.
+- Deploy report: `/home/matrillo/.local/share/ort/deploy-reports/standards-deploy-ort-20261230T163003Z.tsv`
+  (v0.1.35 rollout).
+- QA on the exact recurrence scenario: re-created a stale
+  `~/.config/opencode/opencode.jsonc` (schema only) on `jasper` and `webapps`
+  while v0.1.35 was installed. Both still returned 0 models for `deepseek` and
+  `novita-ai`, then the temporary file was removed. Before the fix, the same
+  file made those providers reappear.
