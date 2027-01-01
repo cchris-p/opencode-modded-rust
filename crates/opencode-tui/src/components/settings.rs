@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use opencode_config::{Config as AppConfig, ProviderConfig};
@@ -43,10 +43,6 @@ pub struct SettingsView {
     input_value: DialogTextInput,
     oauth_prompt: Option<ProviderOAuthStartInfo>,
     oauth_method: Option<usize>,
-    /// Editable fallback hierarchy (FEAT-111): model + fallback 1 + fallback 2.
-    hierarchy_slots: [Option<String>; 3],
-    active_hierarchy_slot: usize,
-    last_fallback: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,122 +64,11 @@ impl SettingsView {
             input_value: DialogTextInput::new(),
             oauth_prompt: None,
             oauth_method: None,
-            hierarchy_slots: [None, None, None],
-            active_hierarchy_slot: 0,
-            last_fallback: None,
         }
     }
 
     pub fn set_provider_setup(&mut self, setup: ProviderSetupInfo) {
         self.provider_setup = setup;
-        self.sync_hierarchy_from_setup();
-    }
-
-    fn sync_hierarchy_from_setup(&mut self) {
-        let mut slots = [None, None, None];
-        slots[0] = self
-            .provider_setup
-            .model
-            .clone()
-            .or_else(|| self.provider_setup.effective_model.clone());
-        for (index, fallback) in self
-            .provider_setup
-            .fallback_models
-            .iter()
-            .take(2)
-            .enumerate()
-        {
-            slots[index + 1] = Some(fallback.clone());
-        }
-        self.hierarchy_slots = slots;
-    }
-
-    pub fn last_fallback(&self) -> Option<&str> {
-        self.last_fallback.as_deref()
-    }
-
-    pub fn set_last_fallback(&mut self, message: String) {
-        self.last_fallback = Some(message);
-    }
-
-    pub fn active_hierarchy_slot(&self) -> usize {
-        self.active_hierarchy_slot
-    }
-
-    pub fn cycle_hierarchy_slot(&mut self) {
-        self.active_hierarchy_slot = (self.active_hierarchy_slot + 1) % self.hierarchy_slots.len();
-    }
-
-    pub fn hierarchy_slots(&self) -> &[Option<String>; 3] {
-        &self.hierarchy_slots
-    }
-
-    /// Assign the highlighted model to the active hierarchy slot. Duplicates
-    /// across the other slots are rejected so a chain can never self-repeat.
-    pub fn assign_selected_to_hierarchy(&mut self, selected: &str) -> Result<(), String> {
-        let selected = selected.trim();
-        if selected.is_empty() {
-            return Err("Selected model is empty".to_string());
-        }
-        if self
-            .hierarchy_slots
-            .iter()
-            .enumerate()
-            .any(|(index, slot)| {
-                index != self.active_hierarchy_slot && slot.as_deref() == Some(selected)
-            })
-        {
-            return Err(format!("{selected} is already in the fallback hierarchy"));
-        }
-        self.hierarchy_slots[self.active_hierarchy_slot] = Some(selected.to_string());
-        Ok(())
-    }
-
-    /// Clear the active fallback slot. The model slot (index 0) cannot be empty.
-    pub fn clear_active_hierarchy_slot(&mut self) -> Result<bool, String> {
-        if self.active_hierarchy_slot == 0 {
-            return Err("The model slot cannot be cleared".to_string());
-        }
-        let changed = self.hierarchy_slots[self.active_hierarchy_slot]
-            .take()
-            .is_some();
-        Ok(changed)
-    }
-
-    /// Validate and build the hierarchy request payload for persistence.
-    pub fn hierarchy_save_fields(&self) -> Result<(String, Vec<String>), String> {
-        let model = self.hierarchy_slots[0]
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| "Select a model before saving the hierarchy".to_string())?
-            .to_string();
-        let mut seen = HashSet::new();
-        seen.insert(model.clone());
-        let mut fallbacks = Vec::new();
-        for slot in self.hierarchy_slots.iter().skip(1).flatten() {
-            let value = slot.trim();
-            if value.is_empty() {
-                continue;
-            }
-            if !seen.insert(value.to_string()) {
-                return Err(format!("Duplicate model in fallback hierarchy: {value}"));
-            }
-            fallbacks.push(value.to_string());
-        }
-        if fallbacks.len() > 2 {
-            return Err("At most 2 fallback models are allowed".to_string());
-        }
-        Ok((model, fallbacks))
-    }
-
-    pub fn apply_saved_hierarchy(&mut self, model: &str, fallback_models: &[String]) {
-        let mut slots = [None, None, None];
-        slots[0] = Some(model.to_string());
-        for (index, fallback) in fallback_models.iter().take(2).enumerate() {
-            slots[index + 1] = Some(fallback.clone());
-        }
-        self.hierarchy_slots = slots;
     }
 
     pub fn set_openai_auth_methods(&mut self, methods: Vec<ProviderAuthMethodInfo>) {
@@ -452,7 +337,6 @@ impl SettingsView {
                 Constraint::Min(7),
                 Constraint::Length(6),
                 Constraint::Length(8),
-                Constraint::Length(8),
                 Constraint::Length(4),
             ])
             .split(area);
@@ -658,103 +542,6 @@ impl SettingsView {
             .wrap(Wrap { trim: true });
         frame.render_widget(auth_panel, layout[2]);
 
-        let available_models: HashSet<String> = providers
-            .iter()
-            .flat_map(|provider| provider.models.iter().map(|model| model.id.clone()))
-            .collect();
-        let slot_labels = ["Model", "Fallback 1", "Fallback 2"];
-        let mut hierarchy_lines = Vec::new();
-        for (index, label) in slot_labels.iter().enumerate() {
-            let selected = index == self.active_hierarchy_slot;
-            let marker = if selected { "› " } else { "  " };
-            let value = self.hierarchy_slots[index].clone().unwrap_or_else(|| {
-                if index == 0 {
-                    "(not set)".to_string()
-                } else {
-                    "(none)".to_string()
-                }
-            });
-            let flag = self.hierarchy_slots[index]
-                .as_deref()
-                .and_then(|entry| {
-                    hierarchy_entry_flag(
-                        entry,
-                        &self.provider_setup.disabled_providers,
-                        &available_models,
-                    )
-                })
-                .map(|flag| format!(" [{flag}]"))
-                .unwrap_or_default();
-            let style = if selected {
-                selection_style(&theme)
-            } else {
-                Style::default().fg(theme.text)
-            };
-            hierarchy_lines.push(Line::from(Span::styled(
-                format!("{marker}{label}: {value}{flag}"),
-                style,
-            )));
-        }
-        let effective_chain = self
-            .hierarchy_slots
-            .iter()
-            .flatten()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" -> ");
-        hierarchy_lines.push(Line::from(vec![
-            Span::styled("Effective chain: ", Style::default().fg(theme.text_muted)),
-            Span::styled(
-                if effective_chain.is_empty() {
-                    "(not configured)".to_string()
-                } else {
-                    effective_chain
-                },
-                Style::default().fg(theme.text),
-            ),
-        ]));
-        hierarchy_lines.push(Line::from(vec![
-            Span::styled("Last fallback: ", Style::default().fg(theme.text_muted)),
-            Span::styled(
-                self.last_fallback
-                    .clone()
-                    .unwrap_or_else(|| "none this session".to_string()),
-                Style::default().fg(if self.last_fallback.is_some() {
-                    theme.warning
-                } else {
-                    theme.text
-                }),
-            ),
-        ]));
-        hierarchy_lines.push(Line::from(vec![
-            Span::styled("Config file: ", Style::default().fg(theme.text_muted)),
-            Span::styled(
-                if self.provider_setup.hierarchy_config_path.is_empty() {
-                    "(global config)".to_string()
-                } else {
-                    self.provider_setup.hierarchy_config_path.clone()
-                },
-                Style::default().fg(theme.text),
-            ),
-        ]));
-        hierarchy_lines.push(Line::from(Span::styled(
-            "f cycles slot · s saves highlighted model to slot · c clears fallback slot",
-            Style::default().fg(theme.warning),
-        )));
-        let hierarchy_panel = Paragraph::new(hierarchy_lines)
-            .block(
-                Block::default()
-                    .title(format!(
-                        " Fallback Hierarchy (slot {}: {}) ",
-                        self.active_hierarchy_slot + 1,
-                        slot_labels[self.active_hierarchy_slot]
-                    ))
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.border)),
-            )
-            .wrap(Wrap { trim: true });
-        frame.render_widget(hierarchy_panel, layout[3]);
-
         let highlighted = match (
             selected_provider,
             selected_provider.and_then(|provider| provider.models.get(self.selected_model)),
@@ -800,9 +587,9 @@ impl SettingsView {
                 .border_style(Style::default().fg(theme.border)),
         )
         .wrap(Wrap { trim: true });
-        frame.render_widget(notes, layout[4]);
+        frame.render_widget(notes, layout[3]);
 
-        prompt.render(frame, layout[5]);
+        prompt.render(frame, layout[4]);
     }
 
     fn clamp_model_selection(&mut self, providers: &[ProviderInfo]) {
@@ -1062,24 +849,6 @@ fn filtered_providers(context: &Arc<AppContext>) -> Vec<ProviderInfo> {
         .collect()
 }
 
-fn hierarchy_entry_flag(
-    value: &str,
-    disabled_providers: &[String],
-    available_models: &HashSet<String>,
-) -> Option<&'static str> {
-    let provider = value
-        .split_once('/')
-        .map(|(provider, _)| provider)
-        .unwrap_or(value);
-    if disabled_providers.iter().any(|id| id == provider) {
-        return Some("excluded");
-    }
-    if !available_models.is_empty() && !available_models.contains(value) {
-        return Some("unavailable");
-    }
-    None
-}
-
 /// Visible slice of a list that keeps `selected` on screen.
 fn scroll_window(selected: usize, total: usize, visible: usize) -> std::ops::Range<usize> {
     if total == 0 || visible == 0 {
@@ -1279,105 +1048,5 @@ mod tests {
         assert_eq!(view.input_value.chars_before_cursor(), 0);
         assert!(view.apply_edit(TextEdit::Insert('Y')));
         assert_eq!(view.input_value(), "YXbc");
-    }
-
-    fn hierarchy_setup(
-        model: Option<&str>,
-        fallbacks: &[&str],
-        disabled: &[&str],
-    ) -> ProviderSetupInfo {
-        ProviderSetupInfo {
-            model: model.map(str::to_string),
-            fallback_models: fallbacks.iter().map(|value| value.to_string()).collect(),
-            disabled_providers: disabled.iter().map(|value| value.to_string()).collect(),
-            hierarchy_config_path: "/tmp/opencode.jsonc".to_string(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn hierarchy_slots_sync_from_provider_setup_and_show_last_fallback() {
-        let mut view = SettingsView::new();
-        view.set_provider_setup(hierarchy_setup(Some("p1/m1"), &["p2/m2", "p2/m3"], &[]));
-        assert_eq!(
-            view.hierarchy_slots(),
-            &[
-                Some("p1/m1".to_string()),
-                Some("p2/m2".to_string()),
-                Some("p2/m3".to_string())
-            ]
-        );
-        view.set_last_fallback("Provider p1/m1 failed (auth); continued on p2/m2".to_string());
-        assert_eq!(
-            view.last_fallback(),
-            Some("Provider p1/m1 failed (auth); continued on p2/m2")
-        );
-
-        view.apply_saved_hierarchy("p1/m1", &["p2/m2".to_string()]);
-        assert_eq!(
-            view.hierarchy_slots(),
-            &[Some("p1/m1".to_string()), Some("p2/m2".to_string()), None]
-        );
-    }
-
-    #[test]
-    fn hierarchy_rejects_duplicates_enforces_slots_and_clears_fallbacks() {
-        let mut view = SettingsView::new();
-        view.set_provider_setup(hierarchy_setup(Some("p1/m1"), &[], &[]));
-
-        view.cycle_hierarchy_slot();
-        assert_eq!(view.active_hierarchy_slot(), 1);
-        let err = view
-            .assign_selected_to_hierarchy("p1/m1")
-            .expect_err("model duplicate must be rejected");
-        assert!(err.contains("already in the fallback hierarchy"));
-        view.assign_selected_to_hierarchy("p2/m2").unwrap();
-
-        view.cycle_hierarchy_slot();
-        assert_eq!(view.active_hierarchy_slot(), 2);
-        assert!(view
-            .assign_selected_to_hierarchy("p2/m2")
-            .expect_err("fallback duplicate must be rejected")
-            .contains("already"));
-        view.assign_selected_to_hierarchy("p2/m3").unwrap();
-
-        let (model, fallbacks) = view.hierarchy_save_fields().unwrap();
-        assert_eq!(model, "p1/m1");
-        assert_eq!(fallbacks, vec!["p2/m2".to_string(), "p2/m3".to_string()]);
-
-        assert!(view.clear_active_hierarchy_slot().unwrap());
-        let (_, fallbacks) = view.hierarchy_save_fields().unwrap();
-        assert_eq!(fallbacks, vec!["p2/m2".to_string()]);
-        assert!(!view.clear_active_hierarchy_slot().unwrap());
-
-        view.cycle_hierarchy_slot();
-        assert_eq!(view.active_hierarchy_slot(), 0);
-        assert!(view.clear_active_hierarchy_slot().is_err());
-
-        let empty = SettingsView::new();
-        assert!(empty.hierarchy_save_fields().is_err());
-    }
-
-    #[test]
-    fn hierarchy_entry_flags_excluded_and_unavailable_entries() {
-        let available: HashSet<String> = ["p1/m1".to_string(), "p2/m2".to_string()]
-            .into_iter()
-            .collect();
-        let disabled = vec!["excluded".to_string()];
-
-        assert_eq!(
-            hierarchy_entry_flag("excluded/m1", &disabled, &available),
-            Some("excluded")
-        );
-        assert_eq!(
-            hierarchy_entry_flag("p9/m1", &disabled, &available),
-            Some("unavailable")
-        );
-        assert_eq!(hierarchy_entry_flag("p1/m1", &disabled, &available), None);
-        assert_eq!(
-            hierarchy_entry_flag("p9/m1", &disabled, &HashSet::new()),
-            None,
-            "no provider data yet must not flag every entry unavailable"
-        );
     }
 }

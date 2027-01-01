@@ -73,13 +73,6 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub small_model: Option<String>,
 
-    /// Ordered failover models tried when the selected model's provider fails
-    /// at request start (FEAT-110). At most two are honored; the selected
-    /// `model` is slot 0, so the effective chain is default + fallback 1 +
-    /// fallback 2. Replace-merge: a later config source replaces the chain.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub fallback_models: Vec<String>,
-
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_agent: Option<String>,
 
@@ -1384,9 +1377,6 @@ impl Config {
         merge_option_replace(&mut self.autoupdate, other.autoupdate);
         merge_option_replace(&mut self.model, other.model);
         merge_option_replace(&mut self.small_model, other.small_model);
-        if !other.fallback_models.is_empty() {
-            self.fallback_models = other.fallback_models;
-        }
         merge_option_replace(&mut self.default_agent, other.default_agent);
         merge_option_replace(&mut self.subagent_depth, other.subagent_depth);
         merge_option_replace(&mut self.username, other.username);
@@ -1632,30 +1622,6 @@ mod tests {
         base.merge(overlay);
 
         assert_eq!(base.enabled_providers, vec!["anthropic".to_string()]);
-    }
-
-    #[test]
-    fn fallback_models_parse_and_replace_across_sources() {
-        let mut base: Config =
-            serde_json::from_str(r#"{"fallback_models":["opencode-go/iceman-contributor-free"]}"#)
-                .unwrap();
-        assert_eq!(
-            base.fallback_models,
-            vec!["opencode-go/iceman-contributor-free".to_string()]
-        );
-
-        let overlay: Config = serde_json::from_str(
-            r#"{"fallback_models":["sail/deepseek-ai/DeepSeek-V4.1-Flash-1017","anthropic/claude-sonnet-4-6"]}"#,
-        )
-        .unwrap();
-        base.merge(overlay);
-        assert_eq!(
-            base.fallback_models,
-            vec![
-                "sail/deepseek-ai/DeepSeek-V4.1-Flash-1017".to_string(),
-                "anthropic/claude-sonnet-4-6".to_string()
-            ]
-        );
     }
 
     #[test]

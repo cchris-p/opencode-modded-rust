@@ -13,6 +13,11 @@ items: ["FEAT-111", "FEAT-112", "FEAT-104"]
 
 # Provider fallback UI and run-visibility finishes - Handoff
 
+> **Superseded for the fallback portion (2027-01-01).** The owner never
+> requested the fallback hierarchy, and it was removed by `BUG-148` (one model,
+> hard error). The FEAT-112 run-visibility work stands; the FEAT-111 Settings
+> fallback editor is deleted and must not be re-implemented.
+
 ## Objective
 
 Finish the two remaining cards from the provider-exclusion/fallback program:

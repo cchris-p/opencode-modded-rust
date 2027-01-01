@@ -232,26 +232,6 @@ pub struct ProviderSetupInfo {
     pub disabled_providers: Vec<String>,
     #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
-    pub fallback_models: Vec<String>,
-    #[serde(default)]
-    pub hierarchy_config_path: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ModelHierarchyResult {
-    #[serde(default)]
-    pub saved: bool,
-    #[serde(default)]
-    pub model: String,
-    #[serde(default)]
-    pub fallback_models: Vec<String>,
-    #[serde(default)]
-    pub warnings: Vec<String>,
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub effective_chain: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -773,31 +753,6 @@ impl ApiClient {
         }
 
         Ok(response.json::<AppConfig>()?)
-    }
-
-    /// Persist the selected model and up to two fallback models (FEAT-111).
-    pub fn set_model_hierarchy(
-        &self,
-        model: &str,
-        fallback_models: &[String],
-    ) -> anyhow::Result<ModelHierarchyResult> {
-        let url = format!("{}/config/model-hierarchy", self.base_url);
-        let response = self
-            .client
-            .patch(&url)
-            .json(&serde_json::json!({
-                "model": model,
-                "fallback_models": fallback_models,
-            }))
-            .send()?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let text = response.text().unwrap_or_default();
-            anyhow::bail!("Failed to save model hierarchy: {} - {}", status, text);
-        }
-
-        Ok(response.json::<ModelHierarchyResult>()?)
     }
 
     /// Writes the explicit workspace default model to tracked `opencode.jsonc`.
