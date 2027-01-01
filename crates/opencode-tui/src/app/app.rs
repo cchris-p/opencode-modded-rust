@@ -1389,14 +1389,6 @@ impl App {
                     );
                     self.sync_prompt_spinner_state();
                 }
-                CustomEvent::StateChanged(StateChange::FallbackUsed {
-                    session_id,
-                    message,
-                }) => {
-                    let _ = session_id;
-                    self.settings_view.set_last_fallback(message.clone());
-                    self.toast.show(ToastVariant::Warning, &message, 8_000);
-                }
                 CustomEvent::UpdateChecked(outcome) => {
                     self.update_check_in_flight = false;
                     match outcome {
@@ -4387,34 +4379,6 @@ impl App {
                 let _ = self.refresh_settings_auth_state();
                 true
             }
-            KeyCode::Char('f') if key.modifiers.is_empty() => {
-                self.settings_view.cycle_hierarchy_slot();
-                true
-            }
-            KeyCode::Char('s') if key.modifiers.is_empty() => {
-                if let Some((model_ref, _)) = self.settings_view.selected_model_ref(&self.context) {
-                    match self.settings_view.assign_selected_to_hierarchy(&model_ref) {
-                        Ok(()) => self.save_settings_hierarchy(),
-                        Err(err) => {
-                            self.toast.show(ToastVariant::Error, &err, 3200);
-                        }
-                    }
-                }
-                true
-            }
-            KeyCode::Char('c') if key.modifiers.is_empty() => {
-                match self.settings_view.clear_active_hierarchy_slot() {
-                    Ok(true) => self.save_settings_hierarchy(),
-                    Ok(false) => {
-                        self.toast
-                            .show(ToastVariant::Info, "Fallback slot is already empty", 2200);
-                    }
-                    Err(err) => {
-                        self.toast.show(ToastVariant::Warning, &err, 2600);
-                    }
-                }
-                true
-            }
             KeyCode::Char('d') if key.modifiers.is_empty() => {
                 self.pending_settings_confirmation =
                     Some(SettingsConfirmation::ResetWorkspaceDefault);
@@ -4546,47 +4510,6 @@ impl App {
         self.settings_view
             .set_openai_auth_methods(methods.get("openai").cloned().unwrap_or_default());
         Ok(())
-    }
-
-    fn save_settings_hierarchy(&mut self) {
-        let Some(client) = self.context.get_api_client() else {
-            self.toast
-                .show(ToastVariant::Error, "No API client available", 2200);
-            return;
-        };
-        let (model, fallbacks) = match self.settings_view.hierarchy_save_fields() {
-            Ok(fields) => fields,
-            Err(err) => {
-                self.toast.show(ToastVariant::Error, &err, 3200);
-                return;
-            }
-        };
-        match client.set_model_hierarchy(&model, &fallbacks) {
-            Ok(result) => {
-                self.settings_view
-                    .apply_saved_hierarchy(&result.model, &result.fallback_models);
-                self.refresh_model_dialog();
-                let _ = self.refresh_settings_auth_state();
-                if result.warnings.is_empty() {
-                    self.toast.show(
-                        ToastVariant::Success,
-                        &format!("Fallback hierarchy saved to {}", result.path),
-                        2600,
-                    );
-                } else {
-                    self.toast.show(
-                        ToastVariant::Warning,
-                        &format!("Saved with warnings: {}", result.warnings.join("; ")),
-                        5200,
-                    );
-                }
-            }
-            Err(err) => self.toast.show(
-                ToastVariant::Error,
-                &format!("Failed to save fallback hierarchy: {}", err),
-                3600,
-            ),
-        }
     }
 
     fn refresh_agent_dialog(&mut self) {
@@ -7909,41 +7832,6 @@ fn forward_server_event(data_lines: &[String], event_tx: &Sender<Event>) {
                 }
                 _ => {}
             }
-        }
-        Some("session.fallback") => {
-            let Some(session_id) = session_id else {
-                return;
-            };
-            let from = value
-                .get("fromProvider")
-                .and_then(|item| item.as_str())
-                .unwrap_or("provider");
-            let from_model = value.get("fromModel").and_then(|item| item.as_str());
-            let to = value
-                .get("toProvider")
-                .and_then(|item| item.as_str())
-                .unwrap_or("fallback");
-            let to_model = value.get("toModel").and_then(|item| item.as_str());
-            let reason = value
-                .get("reason")
-                .and_then(|item| item.as_str())
-                .unwrap_or("provider failure");
-            let from_label = match from_model {
-                Some(model) if !model.is_empty() => format!("{from}/{model}"),
-                _ => from.to_string(),
-            };
-            let to_label = match to_model {
-                Some(model) if !model.is_empty() => format!("{to}/{model}"),
-                _ => to.to_string(),
-            };
-            let message =
-                format!("Provider {from_label} failed ({reason}); continued on {to_label}");
-            let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
-                StateChange::FallbackUsed {
-                    session_id: session_id.to_string(),
-                    message,
-                },
-            )));
         }
         _ => {}
     }
