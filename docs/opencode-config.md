@@ -81,30 +81,25 @@ fleet/global config for an every-workspace exclusion. The fleet file is
 `~/.config/opencode/opencode.json` by `~/standards/opencode-config`); see
 `invariants/opencode-config-centralized.md`.
 
-## Fallback model hierarchy (`fallback_models`, FEAT-111)
+## One model per turn (no provider fallback)
 
-`fallback_models` is an ordered list of up to two models tried after the
-selected `model` when its provider fails at request start (FEAT-110). Like
-`model`, it uses **replace** merge semantics across config sources, so the
-effective chain is `model -> fallback_models[0] -> fallback_models[1]`.
+A run uses exactly one model: the session's selected `model` (or the
+agent/CLI `--model` for a one-shot run). There is no provider fallback chain
+and no automatic model switch. If that model or its provider fails at request
+start (credits exhausted, missing/invalid key, rate limit, outage, removed
+model), the turn fails and the session shows the provider error
+(`Provider error: ...`, `finish_reason=error`) so the operator can fix the
+provider, the key, or the selection and retry.
 
-The TUI `Settings > Provider` surface includes a **Fallback Hierarchy** panel
-with three editable slots (`Model`, `Fallback 1`, `Fallback 2`) chosen from the
-selectable model list:
+- A legacy `fallback_models` key in any config source is ignored.
+- ORT does not re-select a model on failure, and `Settings > Provider` exposes
+  no fallback slots.
+- Watchdog runners are a separate surface and are out of scope for this rule.
 
-- `f` cycles the active slot, `s` assigns the highlighted provider/model to the
-  active slot and saves, and `c` clears the active fallback slot.
-- Persistence target: the tracked project `<workspace>/opencode.jsonc` when it
-  exists; otherwise the global config file the loader actually reads
-  (`select_global_config_path`, preferring an existing `.jsonc`/`.json`, else
-  creating `.json`). JSONC comments and unrelated keys are preserved.
-- Duplicate entries and more than two fallbacks are rejected. Excluded
-  (`disabled_providers`) or unavailable fallback entries are skipped with a
-  visible warning; the selected model itself must be available.
-- The panel displays the effective chain and the last fallback event (failing
-  provider/model, reason, and the model that continued) captured from the
-  `session.fallback` event; the server also stores `last_fallback` in session
-  metadata.
+Design history: `FEAT-110` (fallback engine) and `FEAT-111` (Settings fallback
+hierarchy) shipped 2026-12-27 without an owner request and were removed in
+`BUG-148` after an unrequested escalation onto `anthropic/claude-sonnet-4-6`
+consumed the owner's Anthropic balance.
 
 ## Usage notes
 

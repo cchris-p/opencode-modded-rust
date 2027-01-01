@@ -5,12 +5,17 @@ priority: "P1"
 type: "feature"
 area: "FEAT"
 spec: "invariants/runtime-lifecycle.md"
-status: "qa"
+status: "done"
 created: "2026-12-27"
-updated: "2026-12-27"
+updated: "2027-01-01"
 ---
 
 # Fallback model/provider hierarchy (default + fallback 1 + fallback 2)
+
+> **Superseded (2027-01-01) — removed.** The owner confirms this feature was
+> never requested. A fleet-wide `fallback_models` chain silently escalated a
+> session onto `anthropic/claude-sonnet-4-6` and consumed the Anthropic
+> balance. ORT now runs one selected model and fails visibly. See `BUG-148`.
 
 ## Summary
 

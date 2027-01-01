@@ -5,12 +5,16 @@ priority: "P2"
 type: "feature"
 area: "FEAT"
 spec: "docs/opencode-config.md"
-status: "qa"
+status: "done"
 created: "2026-12-27"
-updated: "2026-12-28"
+updated: "2027-01-01"
 ---
 
 # Configure the fallback model hierarchy from Settings
+
+> **Superseded (2027-01-01) — removed.** The Settings fallback-hierarchy
+> editor and its `/config/model-hierarchy` endpoint were deleted with the
+> fallback engine. See `BUG-148`.
 
 ## Summary
 

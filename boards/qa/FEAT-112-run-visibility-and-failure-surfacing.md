@@ -35,7 +35,8 @@ silently vanish or leave the TUI with no indication that something failed.
   including failures before the first token.
 - Surface failures as a visible transcript/tost entry and keep the run status
   truthful (no stuck `busy`).
-- Include provider-exclusion and fallback-exhausted failures.
+- Include provider-exclusion failures and the direct provider error surface
+  (the fallback-exhausted path is gone; see `BUG-148`).
 - Reconcile with `FEAT-104` (`loading`) rather than adding a second field.
 
 ## Acceptance criteria

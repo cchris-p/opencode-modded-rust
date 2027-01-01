@@ -116,12 +116,6 @@ pub enum StateChange {
         message: String,
         next: i64,
     },
-    /// A run moved to a fallback model after its primary provider failed
-    /// (FEAT-110). Surfaced as a toast so the switch is visible.
-    FallbackUsed {
-        session_id: String,
-        message: String,
-    },
     SessionDeleted(String),
     ModelChanged(String),
     AgentChanged(String),
