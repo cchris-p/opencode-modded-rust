@@ -118,6 +118,11 @@ Watchdog runners are a separate product surface; this card does not touch them.
 - `FEAT-109` — provider exclusion; keep.
 - Owner evidence: session `ses_dba0174623f34024b73c9673d3e3333d` (2027-01-01).
 
+## Merge
+
+- PR #345 merged into `development` as `fb167e1` (all required checks green:
+  fmt, check, clippy, test, native).
+
 ## Implementation (2027-01-01)
 
 Removed the fallback surface end to end:
