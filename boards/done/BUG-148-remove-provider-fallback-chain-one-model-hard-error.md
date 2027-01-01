@@ -5,7 +5,7 @@ priority: "P1"
 type: "bug"
 area: "BUG"
 spec: "invariants/runtime-lifecycle.md"
-status: "qa"
+status: "done"
 created: "2027-01-01"
 updated: "2027-01-01"
 ---
@@ -169,6 +169,24 @@ Removed the fallback surface end to end:
 
   The authenticated `opencode-go` fallback was **not** used; the 401 surfaced
   directly.
+
+## Release and fleet deploy (2027-01-01)
+
+- Release PR #346 `development -> main` merged as `175da6e`; `v0.1.36`
+  published (Linux + macOS assets, checksums, `.rev`, manifest). The Release
+  workflow run ends `failure` because the hosted `macos-15` leg was cancelled,
+  but `build (macos-oizg fallback)`, `build (ubuntu-22.04)`, and `publish` all
+  succeeded and the release is complete (known `INFRA-018` pattern; the retry
+  workflow skips runs that already published).
+- Fleet deploy (`standards-deploy-ort-poll`): all active machines verified at
+  `175da6e` — jasper, webapps, matrillobase1, matrillosub1, moldavite, dreamxs,
+  j8rsxy, panda-express (xp-farmer not in the active set). Report
+  `standards-deploy-ort-20270101T153731Z.tsv`.
+- Post-deploy QA on the installed stable artifact (`~/.local/share/ort/bin/
+  current`, `channel: stable`, `commit: 175da6e`), same invalid-key case:
+  `Assistant: Error: Provider error: API error: 401 Unauthorized:
+  {"detail":"Invalid API Key"}` — no fallback, error surfaced. `jasper` reports
+  the same stable revision.
 
 ## Fleet config disarmed (2027-01-01)
 
